@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>材料选择框 · 排版参数卡片 (Card 5) 优化效果对比与 1:1 原型</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg-page: #f1f4f8;
+    --bg-card: #ffffff;
+    --bg-subtle: #f8fafc;
+    --border-main: #dbe2ea;
+    --text-primary: #1e293b;
+    --text-secondary: #64748b;
+    --accent-blue: #1677ff;
+    --accent-blue-soft: #e6f4ff;
+    --accent-blue-border: #91caff;
+    --font-ui: "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: Consolas, "JetBrains Mono", Menlo, monospace;
+    --shadow-md: 0 4px 14px rgba(0,0,0,0.08);
+  }
+
+  [data-theme="dark"] {
+    --bg-page: #0d1219;
+    --bg-card: #18202c;
+    --bg-subtle: #202938;
+    --border-main: #334155;
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --accent-blue: #3b82f6;
+    --accent-blue-soft: #1e293b;
+    --accent-blue-border: #3b82f6;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-ui);
+    background: var(--bg-page);
+    color: var(--text-primary);
+    line-height: 1.5;
+    padding: 24px 20px 60px;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+
+  .container {
+    max-width: 1200px;
+    margin: 0 auto;
+  }
+
+  /* 顶部导航 */
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 20px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border-main);
+  }
+  .title-group h1 {
+    font-size: 19px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue);
+    border: 1px solid var(--accent-blue-border);
+  }
+  .sub-desc {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    margin-top: 4px;
+  }
+  .theme-toggle {
+    background: var(--bg-card);
+    border: 1px solid var(--border-main);
+    color: var(--text-primary);
+    padding: 6px 14px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+    font-weight: 500;
+    transition: all 0.15s;
+  }
+  .theme-toggle:hover {
+    border-color: var(--accent-blue);
+    color: var(--accent-blue);
+  }
+
+  /* 控制浮条 */
+  .preset-switchers {
+    background: var(--bg-card);
+    border: 1px solid var(--border-main);
+    padding: 12px 16px;
+    border-radius: 8px;
+    margin-bottom: 22px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  }
+  .switch-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .switch-group label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .seg-btn-group {
+    display: inline-flex;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-main);
+    padding: 2px;
+    border-radius: 6px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    font-size: 12px;
+    color: var(--text-secondary);
+    padding: 4px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: var(--font-ui);
+  }
+  .seg-btn.active {
+    background: var(--bg-card);
+    color: var(--accent-blue);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  }
+
+  /* 三列并排卡片 */
+  .comparison-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+    margin-bottom: 24px;
+  }
+  @media (max-width: 1120px) {
+    .comparison-grid { grid-template-columns: 1fr; }
+  }
+
+  .scenario-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-main);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: var(--shadow-md);
+    display: flex;
+    flex-direction: column;
+  }
+  .scenario-card.recommended {
+    border: 2px solid var(--accent-blue);
+    position: relative;
+  }
+  .rec-badge {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    background: #1677ff;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 12px;
+  }
+  .scenario-header {
+    padding: 12px 16px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border-main);
+  }
+  .scenario-header h3 {
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+  .scenario-header p {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+
+  .workbench-mount {
+    padding: 20px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border-main);
+    min-height: 130px;
+    justify-content: center;
+  }
+
+  /* 真实 WinForms 340px 容器 */
+  .v5-card-shell {
+    width: 340px;
+    background: #ffffff;
+    border: 1px solid #d9d9d9;
+    border-radius: 4px;
+    padding: 4px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  }
+  [data-theme="dark"] .v5-card-shell {
+    background: #1f2530;
+    border-color: #3b4657;
+  }
+
+  /* 顶层控制行 (高 26px) */
+  .control-row {
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+    gap: 4px;
+  }
+  .ctrl-toggle-btn {
+    width: 28px;
+    height: 24px;
+    border-radius: 4px;
+    border: 1px solid #1677ff;
+    background: #1677ff;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .ctrl-temp-btn-wide {
+    width: 111px;
+    height: 24px;
+    border: 1px solid #d9d9d9;
+    background: #fff;
+    color: #1f2429;
+    border-radius: 4px;
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .ctrl-temp-btn-compact {
+    width: 76px;
+    height: 24px;
+    border: 1px solid #d9d9d9;
+    background: #fff;
+    color: #1f2429;
+    border-radius: 4px;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    cursor: pointer;
+    font-weight: 500;
+  }
+  .ctrl-seg-pill {
+    width: 72px;
+    height: 24px;
+    border: 1px solid #d9d9d9;
+    background: #f8fafc;
+    border-radius: 4px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 1px;
+    gap: 1px;
+  }
+  .ctrl-seg-pill span {
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    color: #64748b;
+    cursor: pointer;
+  }
+  .ctrl-seg-pill span.active {
+    background: #fff;
+    color: #1677ff;
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .ctrl-icon-toggle {
+    width: 26px;
+    height: 24px;
+    border: 1px solid #d9d9d9;
+    background: #fff;
+    color: #1677ff;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  [data-theme="dark"] .ctrl-temp-btn-wide,
+  [data-theme="dark"] .ctrl-temp-btn-compact,
+  [data-theme="dark"] .ctrl-icon-toggle {
+    background: #2a3444;
+    border-color: #435269;
+    color: #e2e8f0;
+  }
+  [data-theme="dark"] .ctrl-seg-pill {
+    background: #232c3a;
+    border-color: #435269;
+  }
+  [data-theme="dark"] .ctrl-seg-pill span.active {
+    background: #1677ff;
+    color: #fff;
+  }
+
+  /* =========================================================================
+     100% 精确还原软件代码中 BuildV5MetricsConicGlow 的彩色与黑白边框背景效果
+     ========================================================================= */
+  .v5-software-glow-board {
+    height: 44px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    display: flex;
+    box-shadow: 0 1px 3px rgba(31, 45, 61, 0.06);
+  }
+
+  /* 底层锥形渐变与高斯模糊扩散层 (对应 C# Gaussian Blur 管线) */
+  .v5-software-glow-board::before {
+    content: "";
+    position: absolute;
+    z-index: 0;
+    inset: -190px -30px;
+    border-radius: 0;
+    filter: blur(10px);
+    pointer-events: none;
+    transform: rotate(0deg);
+  }
+
+  /* 1. 彩色模式：6色锥形渐变彩环 (粉-青-蓝-绿-黄-紫-粉, opacity=0.72) */
+  .v5-software-glow-board.mode-color::before {
+    opacity: 0.72;
+    background: conic-gradient(
+      from 0deg,
+      #ff9a9a,
+      #8de2dc,
+      #83cee1,
+      #bde4d2,
+      #ffe08a,
+      #ffc8f2,
+      #ff9a9a
+    );
+  }
+  .v5-software-glow-board.mode-color::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 2px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.82);
+    box-shadow:
+      inset 0 0 11px rgba(255, 255, 255, 0.85),
+      inset 0 0 9px rgba(22, 31, 42, 0.08);
+    filter: blur(0.3px);
+    pointer-events: none;
+  }
+
+  /* 2. 黑白模式：严格还原 C# BuildV5MetricsPalette(true) 8 方位钛冷银+亮银高光耀斑 (opacity=0.85) */
+  .v5-software-glow-board.mode-mono::before {
+    opacity: 0.85;
+    background: conic-gradient(
+      from 0deg,
+      #8a929e 0%,    /* 顶中：钛银阴影 */
+      #c3cad4 6.25%,
+      #ffffff 12.5%,  /* 东北：纯白镜面高光 */
+      #c3cad4 18.75%,
+      #8a929e 25%,    /* 右端：钛银阴影 */
+      #c3cad4 31.25%,
+      #ffffff 37.5%,  /* 东南：纯白镜面高光 */
+      #c3cad4 43.75%,
+      #8a929e 50%,    /* 底中：钛银阴影 */
+      #c3cad4 56.25%,
+      #ffffff 62.5%,  /* 西南：纯白镜面高光 */
+      #c3cad4 68.75%,
+      #8a929e 75%,    /* 左端：钛银阴影 */
+      #c3cad4 81.25%,
+      #ffffff 87.5%,  /* 西北：纯白镜面高光 */
+      #c3cad4 93.75%,
+      #8a929e 100%
+    );
+  }
+  /* 黑白模式内表面收口：对应 C# innerTargetColor=#f8fafc (90% 不透明度) + 0.5px 精细金属倒角微阴影 */
+  .v5-software-glow-board.mode-mono::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 2px;
+    border-radius: 3px;
+    background: rgba(248, 250, 252, 0.90);
+    box-shadow:
+      inset 0 0 5px rgba(138, 146, 158, 0.18),
+      inset 0 1px 1px rgba(255, 255, 255, 0.95);
+    filter: blur(0.3px);
+    pointer-events: none;
+  }
+
+  /* 暗色模式适配 */
+  [data-theme="dark"] .v5-software-glow-board.mode-color::after {
+    background: rgba(25, 32, 42, 0.88);
+    box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.5), inset 0 0 6px rgba(59, 130, 246, 0.15);
+  }
+  [data-theme="dark"] .v5-software-glow-board.mode-mono::after {
+    background: rgba(25, 30, 38, 0.92);
+    box-shadow: inset 0 0 8px rgba(0, 0, 0, 0.55), inset 0 0 4px rgba(138, 146, 158, 0.25);
+  }
+
+  /* 单元格公共样式 */
+  .m-col {
+    position: relative;
+    z-index: 2; /* 浮于发光背景与内层之上 */
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 2px;
+    user-select: none;
+    cursor: pointer;
+  }
+  .m-lbl {
+    font-size: 9px;
+    color: #5c6370;
+    display: flex;
+    align-items: center;
+    gap: 1.5px;
+    line-height: 1;
+    margin-bottom: 2px;
+  }
+  [data-theme="dark"] .m-lbl { color: #8c95a3; }
+  .m-lbl .caret {
+    font-size: 7px;
+    color: #8c95a3;
+  }
+
+  /* 数值行与右下角胶囊容器 */
+  .m-val-wrap {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: center;
+    position: relative;
+    line-height: 1.1;
+  }
+  .m-val {
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    letter-spacing: -0.2px;
+  }
+
+  /* =========================================================================
+     缩小放到右下角的胶囊设计 (严格匹配 DrawCornerMetricValue 的紧凑美学)
+     高度 9.5px，字号 6.5pt / 8px，贴于主数值右下角
+     ========================================================================= */
+  .corner-badge-rb {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 7.5px;
+    height: 9.5px;
+    padding: 0 2.5px;
+    border-radius: 2px;
+    margin-left: 2px;
+    transform: translateY(1.5px); /* 沉降至右下角 */
+    font-weight: 700;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  /* 角度右下角角标 */
+  .badge-angle-auto {
+    background: #f9f0ff;
+    color: #722ed1;
+    border: 1px solid #d3adf7;
+    font-family: var(--font-ui);
+  }
+  /* 尺寸右下角形状胶囊 (直角/圆角/圆形/异形) */
+  .badge-shape-rb {
+    background: #e6f4ff;
+    color: #0958d9;
+    border: 1px solid #91caff;
+    font-family: Consolas, monospace;
+  }
+  .badge-shape-rb.special {
+    background: #f9f0ff;
+    color: #722ed1;
+    border-color: #d3adf7;
+  }
+  [data-theme="dark"] .badge-angle-auto {
+    background: #38244f;
+    color: #d3adf7;
+    border-color: #722ed1;
+  }
+  [data-theme="dark"] .badge-shape-rb {
+    background: #193354;
+    color: #91caff;
+    border-color: #0958d9;
+  }
+
+  /* 1. 现状：机械均等 16.66% 列宽 (宽 55.3px) */
+  .grid-equal .m-col {
+    width: 16.666%;
+  }
+
+  /* 2. 方案 A（推荐）：弹性加宽尺寸列（24% 约 80px）与角度列（18% 约 60px） */
+  .grid-elastic .col-grid   { width: 17%; } /* 约 56px */
+  .grid-elastic .col-layout { width: 13%; } /* 约 43px */
+  .grid-elastic .col-angle  { width: 18%; } /* 约 60px (核心加宽容纳270与胶囊) */
+  .grid-elastic .col-dim    { width: 24%; } /* 约 80px (核心加宽容纳尺寸与胶囊) */
+  .grid-elastic .col-bleed  { width: 13%; } /* 约 43px */
+  .grid-elastic .col-color  { width: 15%; } /* 约 50px */
+
+  /* 数值严格水平居中以垂直对齐标题中心线，胶囊绝对定位贴于右下角 */
+  .m-val-aligned-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    line-height: 1.1;
+  }
+  .m-val-aligned-box .m-val {
+    text-align: center;
+  }
+  .m-val-aligned-box .corner-badge-rb {
+    position: absolute;
+    left: calc(50% + var(--val-half-w, 20px) + 2px);
+    bottom: -1px;
+    margin-left: 0;
+  }
+
+  /* 色彩模式对照：现状 6 色彩虹 vs 方案 A 统一专业字体色 */
+  .c-rb-grid   { color: #1677ff; }
+  .c-rb-layout { color: #fa8c16; }
+  .c-rb-angle  { color: #722ed1; }
+  .c-rb-dim    { color: #0958d9; }
+  .c-rb-bleed  { color: #eb2f96; }
+  .c-rb-color  { color: #08979c; }
+
+  /* 统一文字颜色模式 1：统一深邃经典蓝 (#0958d9) */
+  .c-uni-blue { color: #0958d9 !important; }
+  [data-theme="dark"] .c-uni-blue { color: #60a5fa !important; }
+
+  /* 统一文字颜色模式 2：统一工业深墨阶 (#1e293b) */
+  .c-uni-ink { color: #1e293b !important; }
+  [data-theme="dark"] .c-uni-ink { color: #f1f5f9 !important; }
+
+  /* 截断警戒提示 */
+  .truncated-warning {
+    color: #e11d48 !important;
+    position: relative;
+  }
+  .cut-tag {
+    position: absolute;
+    bottom: -15px;
+    font-size: 8.5px;
+    background: #e11d48;
+    color: #fff;
+    padding: 0 4px;
+    border-radius: 2px;
+    white-space: nowrap;
+    animation: pulse 1.5s infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+
+  .scenario-body {
+    padding: 14px;
+    font-size: 12px;
+    flex: 1;
+  }
+  .feature-list {
+    list-style: none;
+  }
+  .feature-list li {
+    padding: 3px 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    line-height: 1.4;
+  }
+  .feature-list li.bad { color: #e11d48; }
+  .feature-list li.good { color: #16a34a; }
+
+  /* 代码对照 */
+  .code-section {
+    background: var(--bg-card);
+    border: 1px solid var(--border-main);
+    border-radius: 8px;
+    padding: 20px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  }
+  .code-section h2 {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 12px;
+  }
+  .code-box {
+    background: #0f172a;
+    color: #e2e8f0;
+    font-family: var(--font-mono);
+    padding: 12px 14px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    line-height: 1.6;
+    overflow-x: auto;
+  }
+  .code-box .rem { color: #f87171; text-decoration: line-through; }
+  .code-box .add { color: #4ade80; font-weight: 600; }
+  .code-box .cmt { color: #94a3b8; }
+</style>
+</head>
+<body>
+
+<div class="container">
+
+  <!-- 顶部 -->
+  <header class="header">
+    <div class="title-group">
+      <h1>材料选择框 · 排版参数卡片 (Card 5) 优化效果对比</h1>
+      <span class="badge-tag">100% 还原软件彩环/黑白背景效果 · 尺寸/角度右下角缩小胶囊 · 统一文字配色</span>
+    </div>
+    <button class="theme-toggle" id="btnThemeToggle">🌙 切换暗色模式</button>
+  </header>
+
+  <!-- 动态交互控制栏 -->
+  <section class="preset-switchers">
+    <div class="switch-group">
+      <label>1. 工件净尺寸：</label>
+      <div class="seg-btn-group" id="sizeSelector">
+        <button class="seg-btn active" data-val="80×45">常规款 80×45</button>
+        <button class="seg-btn" data-val="105×74">中型款 105×74</button>
+        <button class="seg-btn" data-val="120.5×85.5">长款带小数 120.5×85.5</button>
+        <button class="seg-btn" data-val="45×45">方标 45×45</button>
+      </div>
+    </div>
+
+    <div class="switch-group">
+      <label>2. 尺寸处右下角形状胶囊：</label>
+      <div class="seg-btn-group" id="shapeSelector">
+        <button class="seg-btn active" data-shape="Z">直角 (Z)</button>
+        <button class="seg-btn" data-shape="C">圆形 (C)</button>
+        <button class="seg-btn" data-shape="R3">圆角 (R3)</button>
+        <button class="seg-btn" data-shape="Y">异形 (Y)</button>
+      </div>
+    </div>
+
+    <div class="switch-group">
+      <label>3. 边框背景效果 (完全对应软件)：</label>
+      <div class="seg-btn-group" id="bgModeSelector">
+        <button class="seg-btn active" data-bg="color">彩色柔光彩环</button>
+        <button class="seg-btn" data-bg="mono">黑白亮银金属高光</button>
+      </div>
+    </div>
+
+    <div class="switch-group">
+      <label>4. 统一文字配色：</label>
+      <div class="seg-btn-group" id="fontColorSelector">
+        <button class="seg-btn active" data-col="blue">统一经典蓝 (#0958d9)</button>
+        <button class="seg-btn" data-col="ink">统一工业墨黑 (#1e293b)</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 三方案 1:1 并排比选 -->
+  <div class="comparison-grid">
+
+    <!-- 方案 0：现状实装还原 -->
+    <article class="scenario-card">
+      <div class="scenario-header">
+        <h3>🔴 现状实装 (v2.7.4 实机截断还原)</h3>
+        <p>软件原版背景 · 6 色彩虹字 · 55px 列宽扣除双倍留白导致 8...</p>
+      </div>
+      <div class="workbench-mount">
+        <div class="v5-card-shell">
+          <!-- 顶层控制行 (高 26px) -->
+          <div class="control-row">
+            <div class="ctrl-toggle-btn">▦</div>
+            <div class="ctrl-temp-btn-wide">临时排版</div>
+            <div class="ctrl-seg-pill"><span class="active">平张</span><span>卷装</span></div>
+            <div class="ctrl-seg-pill"><span class="active">连拼</span><span>折手</span></div>
+            <div class="ctrl-icon-toggle">🗎</div>
+          </div>
+          <!-- 6 宫格看板 (100% 还原软件原版彩环背景) -->
+          <div class="v5-software-glow-board mode-color grid-equal" id="board0">
+            <div class="m-col">
+              <span class="m-lbl">网格</span>
+              <span class="m-val c-rb-grid">4×6</span>
+            </div>
+            <div class="m-col">
+              <span class="m-lbl">布局数</span>
+              <span class="m-val c-rb-layout">24</span>
+            </div>
+            <div class="m-col">
+              <span class="m-lbl">角度 <span class="caret">▾</span></span>
+              <div class="m-val-wrap">
+                <span class="m-val c-rb-angle">0°</span>
+                <span class="corner-badge-rb badge-angle-auto">自动</span>
+              </div>
+            </div>
+            <div class="m-col">
+              <span class="m-lbl">尺寸</span>
+              <!-- 现状：双倍扣除角标宽度，导致常规尺寸 80x45 惨遭截断成 8... ⓩ -->
+              <div class="m-val-wrap truncated-warning">
+                <span class="m-val c-rb-dim">8...</span>
+                <span class="corner-badge-rb badge-shape-rb" id="badgeShape0">Z</span>
+                <span class="cut-tag">截断报警</span>
+              </div>
+            </div>
+            <div class="m-col">
+              <span class="m-lbl">出血 <span class="caret">▾</span></span>
+              <span class="m-val c-rb-bleed">2</span>
+            </div>
+            <div class="m-col">
+              <span class="m-lbl">颜色 <span class="caret">▾</span></span>
+              <span class="m-val c-rb-color">彩色</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="scenario-body">
+        <ul class="feature-list">
+          <li class="bad">❌ <strong>截断根因</strong>：列宽仅 55px，代码扣减 <code>2 * (badgeWidth + badgeGap)</code> 预留双倍留白（扣30px），净宽仅剩 21px，常规 <code>80×45</code> 必截断成 <code>8...</code>。</li>
+          <li class="bad">❌ <strong>字色杂乱</strong>：6 列各有颜色，在背景光晕映衬下形成视觉过载。</li>
+          <li class="bad">❌ <strong>出血无单位</strong>：单个数字 <code>2</code> 缺乏物理单位指示。</li>
+        </ul>
+      </div>
+    </article>
+
+    <!-- 方案 A：软件原版背景 + 统一字色 + 弹性加宽尺寸列 (用户确认采纳方案) -->
+    <article class="scenario-card recommended">
+      <span class="rec-badge">方案 A · 采纳修改</span>
+      <div class="scenario-header">
+        <h3>🟢 方案 A · 原版背景不变 + 统一字色 + 弹性列宽</h3>
+        <p>100% 软件背景 · 尺寸/角度胶囊缩小放右下角 · 尺寸宽裕零截断</p>
+      </div>
+      <div class="workbench-mount">
+        <div class="v5-card-shell">
+          <!-- 顶层控制行 (精炼 76px 临时排版按钮) -->
+          <div class="control-row">
+            <div class="ctrl-toggle-btn">▦</div>
+            <div class="ctrl-temp-btn-compact"><span>▦</span> 临时排版</div>
+            <div class="ctrl-seg-pill"><span class="active">平张</span><span>卷装</span></div>
+            <div class="ctrl-seg-pill"><span class="active">连拼</span><span>折手</span></div>
+            <div class="ctrl-icon-toggle">🗎</div>
+          </div>
+          <!-- 6 宫格看板 (100% 软件原版背景不变，弹性列宽) -->
+          <div class="v5-software-glow-board mode-color grid-elastic" id="boardOptA">
+            <div class="m-col col-grid">
+              <span class="m-lbl">网格</span>
+              <span class="m-val c-uni-blue m-val-sync">4×6</span>
+            </div>
+            <div class="m-col col-layout">
+              <span class="m-lbl">布局数</span>
+              <span class="m-val c-uni-blue m-val-sync">24</span>
+            </div>
+            <div class="m-col col-angle">
+              <span class="m-lbl">角度 <span class="caret">▾</span></span>
+              <!-- 数值严格居中垂直对齐标题，胶囊贴于右下角 -->
+              <div class="m-val-aligned-box" style="--val-half-w: 8px;">
+                <span class="m-val c-uni-blue m-val-sync">0°</span>
+                <span class="corner-badge-rb badge-angle-auto">自动</span>
+              </div>
+            </div>
+            <div class="m-col col-dim">
+              <span class="m-lbl">尺寸</span>
+              <!-- 尺寸加宽至 80px，数值严格居中垂直对齐标题，右下角缩小胶囊紧密贴合，文字 100% 不截断 -->
+              <div class="m-val-aligned-box" id="dimWrapA" style="--val-half-w: 22px;">
+                <span class="m-val c-uni-blue m-val-sync" id="dimTextOptA">80×45</span>
+                <span class="corner-badge-rb badge-shape-rb" id="badgeShapeA">Z</span>
+              </div>
+            </div>
+            <div class="m-col col-bleed">
+              <span class="m-lbl">出血 <span class="caret">▾</span></span>
+              <span class="m-val c-uni-blue m-val-sync">2 mm</span>
+            </div>
+            <div class="m-col col-color">
+              <span class="m-lbl">颜色 <span class="caret">▾</span></span>
+              <span class="m-val c-uni-blue m-val-sync">彩色</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="scenario-body">
+        <ul class="feature-list">
+          <li class="good">✔ <strong>原版边框背景效果完全不变</strong>：彩色柔光彩环与黑白亮银金属高光 100% 保持软件原有质感。</li>
+          <li class="good">✔ <strong>尺寸与角度胶囊缩小放在右下角</strong>：保持右下侧挂载习惯，胶囊高仅 9.5px，精巧美观。</li>
+          <li class="good">✔ <strong>文字颜色高度统一</strong>：排版 6 项统一采用经典蓝（黑白模式下统一深灰墨色），沉稳纯净。</li>
+          <li class="good">✔ <strong>彻底根除截断</strong>：尺寸列弹性加宽到 80px，单侧微型贴合胶囊，字号自适应，任何尺寸均 100% 完整显示。</li>
+        </ul>
+      </div>
+    </article>
+
+    <!-- 方案 A+：统一工业深墨色对照 -->
+    <article class="scenario-card">
+      <div class="scenario-header">
+        <h3>🔵 方案 A (深墨黑字版) · 原版背景 + 工业墨黑统一字色</h3>
+        <p>适合偏好低饱和、工业仪器仪表沉稳审美的场景</p>
+      </div>
+      <div class="workbench-mount">
+        <div class="v5-card-shell">
+          <div class="control-row">
+            <div class="ctrl-toggle-btn">▦</div>
+            <div class="ctrl-temp-btn-compact"><span>▦</span> 临时排版</div>
+            <div class="ctrl-seg-pill"><span class="active">平张</span><span>卷装</span></div>
+            <div class="ctrl-seg-pill"><span class="active">连拼</span><span>折手</span></div>
+            <div class="ctrl-icon-toggle">🗎</div>
+          </div>
+          <!-- 6 宫格看板 (软件原版背景 + 弹性列宽 + 工业墨黑统一字色) -->
+          <div class="v5-software-glow-board mode-color grid-elastic" id="boardOptB">
+            <div class="m-col col-grid">
+              <span class="m-lbl">网格</span>
+              <span class="m-val c-uni-ink">4×6</span>
+            </div>
+            <div class="m-col col-layout">
+              <span class="m-lbl">布局数</span>
+              <span class="m-val c-uni-ink">24</span>
+            </div>
+            <div class="m-col col-angle">
+              <span class="m-lbl">角度 <span class="caret">▾</span></span>
+              <div class="m-val-aligned-box" style="--val-half-w: 8px;">
+                <span class="m-val c-uni-ink">0°</span>
+                <span class="corner-badge-rb badge-angle-auto">自动</span>
+              </div>
+            </div>
+            <div class="m-col col-dim">
+              <span class="m-lbl">尺寸</span>
+              <div class="m-val-aligned-box" id="dimWrapB" style="--val-half-w: 22px;">
+                <span class="m-val c-uni-ink" id="dimTextOptB">80×45</span>
+                <span class="corner-badge-rb badge-shape-rb" id="badgeShapeB">Z</span>
+              </div>
+            </div>
+            <div class="m-col col-bleed">
+              <span class="m-lbl">出血 <span class="caret">▾</span></span>
+              <span class="m-val c-uni-ink">2 mm</span>
+            </div>
+            <div class="m-col col-color">
+              <span class="m-lbl">颜色 <span class="caret">▾</span></span>
+              <span class="m-val c-uni-ink">彩色</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="scenario-body">
+        <ul class="feature-list">
+          <li class="good">✔ <strong>原版边框背景效果完全不变</strong>：光泽内凹效果完全一致。</li>
+          <li class="good">✔ <strong>墨黑字色极简沉稳</strong>：与彩环或黑白亮银背景形成柔和与硬朗的平衡。</li>
+          <li class="good">✔ <strong>右下角缩小胶囊无缝嵌合</strong>：尺寸和角度胶囊完全不影响字迹辨析。</li>
+        </ul>
+      </div>
+    </article>
+
+  </div>
+
+  <!-- 代码精准修改说明 -->
+  <section class="code-section">
+    <h2>🛠️ WinForms C# 落地修改清单 (零触碰边框背景算法 · 纯粹优化排版与字色)</h2>
+    <div class="code-box">
+<span class="cmt">// 严格遵循要求：BuildV5MetricsPalette、BuildV5MetricsConicGlow、PaintV5MetricsInsetGlow 完全不作改动！</span>
+
+<span class="cmt">// 1. 列宽分配（方案 A）：尺寸加宽到 24% (80px)，其余格子按字长微调</span>
+<span class="rem">- for (int i = 0; i &lt; 6; i++) tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 6F));</span>
+<span class="add">+ tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18F)); // 网格 (60px)</span>
+<span class="add">+ tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 14F)); // 布局数 (46px)</span>
+<span class="add">+ tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16F)); // 角度 (53px)</span>
+<span class="add">+ tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24F)); // 尺寸 (80px，右下角带胶囊也毫不拥挤！)</span>
+<span class="add">+ tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 13F)); // 出血 (43px)</span>
+<span class="add">+ tlpMetrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 15F)); // 颜色 (50px)</span>
+
+<span class="cmt">// 2. 统一文字颜色：彩色模式统一经典深蓝，黑白模式统一深灰墨色</span>
+<span class="add">+ private Color GetV5MetricUnifiedTextColor(bool isColorPill = false)</span>
+<span class="add">+ {</span>
+<span class="add">+     bool isBlackAndWhite = _v5ColorText.Contains("黑白");</span>
+<span class="add">+     if (isBlackAndWhite) return Color.FromArgb(75, 82, 93);</span>
+<span class="add">+     return Color.FromArgb(9, 88, 217); // 统一经典蓝</span>
+<span class="add">+ }</span>
+
+<span class="cmt">// 3. 彻底修复 DrawCornerMetricValue 中的双倍空间扣减 Bug，保留胶囊在右下角：</span>
+<span class="rem">- int valueWidth = Math.Max(1, availableWidth - (hasBadge ? 2 * (badgeWidth + badgeGap) : 0)); // 扣了双倍导致只剩 21px</span>
+<span class="add">+ // 胶囊缩小到高度 9.5px，字号 6.5F，紧随在文本右下角（badgeTop 靠下），仅单侧扣减：</span>
+<span class="add">+ int valueWidth = Math.Max(1, availableWidth - (hasBadge ? (badgeWidth + badgeGap) : 0));</span>
+<span class="add">+ // 配合 80px 列宽，常规尺寸与带小数长款均 100% 完整显示，永不出现省略号！</span>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  // 主题切换
+  const btnTheme = document.getElementById('btnThemeToggle');
+  btnTheme.addEventListener('click', () => {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    if (isDark) {
+      document.documentElement.removeAttribute('data-theme');
+      btnTheme.innerText = '🌙 切换暗色模式';
+    } else {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      btnTheme.innerText = '☀️ 切换浅色模式';
+    }
+  });
+
+  // 尺寸切换
+  const sizeSelector = document.getElementById('sizeSelector');
+  const dimTextOptA = document.getElementById('dimTextOptA');
+  const dimTextOptB = document.getElementById('dimTextOptB');
+
+  sizeSelector.addEventListener('click', (e) => {
+    if (!e.target.matches('.seg-btn')) return;
+    sizeSelector.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+    e.target.classList.add('active');
+
+    const val = e.target.getAttribute('data-val');
+    dimTextOptA.innerText = val;
+    dimTextOptB.innerText = val;
+
+    // 自适应字号与垂直对齐半宽动态计算 (确保数值绝对水平居中以垂直对齐上方标题)
+    let halfW = 20;
+    if (val.length > 8) {
+      dimTextOptA.style.fontSize = '11px';
+      dimTextOptB.style.fontSize = '11px';
+      halfW = 28;
+    } else if (val.length >= 7) {
+      dimTextOptA.style.fontSize = '12px';
+      dimTextOptB.style.fontSize = '12px';
+      halfW = 24;
+    } else {
+      dimTextOptA.style.fontSize = '12.5px';
+      dimTextOptB.style.fontSize = '12.5px';
+      halfW = val.length <= 5 ? 17 : 21;
+    }
+    const dimWrapA = document.getElementById('dimWrapA');
+    const dimWrapB = document.getElementById('dimWrapB');
+    if (dimWrapA) dimWrapA.style.setProperty('--val-half-w', halfW + 'px');
+    if (dimWrapB) dimWrapB.style.setProperty('--val-half-w', halfW + 'px');
+  });
+
+  // 形状胶囊切换
+  const shapeSelector = document.getElementById('shapeSelector');
+  const badgeShape0 = document.getElementById('badgeShape0');
+  const badgeShapeA = document.getElementById('badgeShapeA');
+  const badgeShapeB = document.getElementById('badgeShapeB');
+
+  shapeSelector.addEventListener('click', (e) => {
+    if (!e.target.matches('.seg-btn')) return;
+    shapeSelector.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+    e.target.classList.add('active');
+
+    const shape = e.target.getAttribute('data-shape');
+    badgeShape0.innerText = shape;
+    badgeShapeA.innerText = shape;
+    badgeShapeB.innerText = shape;
+
+    if (shape === 'Y') {
+      badgeShape0.classList.add('special');
+      badgeShapeA.classList.add('special');
+      badgeShapeB.classList.add('special');
+    } else {
+      badgeShape0.classList.remove('special');
+      badgeShapeA.classList.remove('special');
+      badgeShapeB.classList.remove('special');
+    }
+  });
+
+  // 统一字色切换
+  const fontColorSelector = document.getElementById('fontColorSelector');
+  fontColorSelector.addEventListener('click', (e) => {
+    if (!e.target.matches('.seg-btn')) return;
+    fontColorSelector.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+    e.target.classList.add('active');
+
+    const col = e.target.getAttribute('data-col');
+    const syncEls = document.querySelectorAll('.m-val-sync');
+    syncEls.forEach(el => {
+      if (col === 'blue') {
+        el.classList.remove('c-uni-ink');
+        el.classList.add('c-uni-blue');
+      } else {
+        el.classList.remove('c-uni-blue');
+        el.classList.add('c-uni-ink');
+      }
+    });
+  });
+
+  // 边框背景模式切换 (彩色彩环 vs 黑白亮银金属高光)
+  const bgModeSelector = document.getElementById('bgModeSelector');
+  const board0 = document.getElementById('board0');
+  const boardOptA = document.getElementById('boardOptA');
+  const boardOptB = document.getElementById('boardOptB');
+
+  bgModeSelector.addEventListener('click', (e) => {
+    if (!e.target.matches('.seg-btn')) return;
+    bgModeSelector.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+    e.target.classList.add('active');
+
+    const bgMode = e.target.getAttribute('data-bg');
+    [board0, boardOptA, boardOptB].forEach(board => {
+      if (bgMode === 'mono') {
+        board.classList.remove('mode-color');
+        board.classList.add('mode-mono');
+      } else {
+        board.classList.remove('mode-mono');
+        board.classList.add('mode-color');
+      }
+    });
+  });
+</script>
+
+</body>
+</html>

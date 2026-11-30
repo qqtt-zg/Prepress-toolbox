@@ -1,0 +1,8 @@
+Version=2.7.4.0; Client={Width=880, Height=752}; Preview={Width=360, Height=229}; Font=[Font: Name=Microsoft YaHei UI, Size=9, Units=3, GdiCharSet=134, GdiVerticalFont=False]; Dpi=96
+Column=#; Width=28
+Column=文件名; Width=132
+Column=订单; Width=62
+Column=数量; Width=38
+Column=页数; Width=44
+Column=尺寸 / 选用基准; Width=116
+Column=排版数; Width=78

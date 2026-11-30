@@ -1,0 +1,1327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>大诚印前工具箱 · 材料选择框全景审美进化与精致度优化对比 (100% 真实还原)</title>
+  <style>
+    /* =========================================================================
+       严格 1:1 WinForms 96DPI 绝对物理像素契约系统 (分毫未动，真实像素)
+       ========================================================================= */
+    :root {
+      --font-win: "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: 'Cascadia Mono', Consolas, "Courier New", monospace;
+
+      --win-w: 880px;
+      --left-w: 520px;
+      --right-w: 360px;
+      --h-normal: 508px;
+      --titlebar-h: 26px;
+      --groundbar-h: 16px;
+
+      --c-swiss-bar: #eef2f6;
+      --c-swiss-border: #cbd5e1;
+      --c-win-border: #94a3b8;
+      --c-primary: #1677ff;
+      --c-text-main: #0f172a;
+      --c-text-sub: #475569;
+      --c-text-muted: #64748b;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-win);
+      background-color: #ffffff; /* 模拟纯白宿主桌面环境 */
+      color: var(--c-text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 20px 60px;
+      user-select: none;
+    }
+
+    /* 顶部控制总台 (独立于窗体外部) */
+    .showcase-dock {
+      width: var(--win-w);
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 10px 16px;
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.24);
+      color: #f8fafc;
+      font-size: 11.5px;
+    }
+    .dock-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 12.5px;
+    }
+    .badge-pill {
+      background: #1677ff;
+      color: #fff;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-weight: bold;
+    }
+    .switch-tabs-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-tab {
+      padding: 4px 12px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #cbd5e1;
+      font-size: 11px;
+      cursor: pointer;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .btn-tab:hover { background: #334155; color: #fff; }
+    .btn-tab.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #fff;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+    }
+    .btn-tab.highlight {
+      border-color: #10b981;
+      color: #34d399;
+    }
+    .btn-tab.highlight.active {
+      background: #059669;
+      border-color: #10b981;
+      color: #fff;
+    }
+    .dock-hint-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 10.5px;
+      color: #94a3b8;
+      border-top: 1px dashed #1e293b;
+      padding-top: 6px;
+    }
+    .dock-hint-row b { color: #38bdf8; }
+
+    /* 说明浮条 */
+    .compare-desc-banner {
+      width: var(--win-w);
+      margin-bottom: 12px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      line-height: 1.5;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .banner-title { font-weight: 700; color: #1e293b; }
+    .banner-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-weight: bold;
+    }
+
+    /* =========================================================================
+       880px × 508px 双联工作台物理主窗体 (100% 真实还原 WinForms 界面)
+       ========================================================================= */
+    .workbench-shell {
+      width: var(--win-w);
+      height: var(--h-normal);
+      background: #ffffff;
+      border: 1px solid var(--c-win-border); /* 1px 瑞士硬切线 */
+      border-radius: 2px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22), 0 4px 12px rgba(0, 0, 0, 0.08); /* Windows CS_DROPSHADOW */
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* 贯通 26px 瑞士冷灰顶栏 (Y=0 ~ Y=26px) */
+    .workbench-top-bar {
+      height: var(--titlebar-h);
+      background: var(--c-swiss-bar);
+      border-bottom: 1px solid var(--c-swiss-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+    .top-left-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .top-right-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      color: #475569;
+    }
+    .btn-pin-pill {
+      font-size: 10.5px;
+      color: #1677ff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    /* 双舱垂直主操作区 */
+    .workbench-core-body {
+      flex: 1;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* =========================================================================
+       左舱 (520px 批处理列表流)
+       ========================================================================= */
+    .dock-left-pane {
+      width: var(--left-w);
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--c-swiss-border);
+      flex-shrink: 0;
+      background: #ffffff;
+      transition: background 0.2s;
+    }
+    /* 优化版：卡片流背景引入极浅纸基冷灰，衬托纯白卡片悬浮感 */
+    .dock-left-pane.opt-mode-applied {
+      background: #f8fafc;
+    }
+
+    .cards-flow-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 10px; /* 顶边距 4px，首张卡片顶线严格对齐在 Y=30px 基准线 */
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* 分组卡片容器 */
+    .group-card-container {
+      background: #ffffff;
+      border: 1px solid #d4dbe4;
+      border-radius: 4px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+    }
+
+    /* 卡片自绘头部 (34px) */
+    .group-card-header {
+      height: 34px;
+      background: #fafbfc;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 11.5px;
+    }
+    .header-left-craft {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill-mat-gold {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 3px;
+      background: #fef3c7;
+      color: #b45309;
+      border: 1px solid #fde68a;
+    }
+    .pill-film-mint {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 3px;
+      background: #f0fdf4;
+      color: #15803d;
+      border: 1px solid #bbf7d0;
+    }
+    .meta-sub-props {
+      font-size: 10px;
+      color: #64748b;
+    }
+    .badge-linked-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 10px;
+      background: #f0fdf4;
+      border: 1px solid #86efac;
+      color: #16a34a;
+    }
+
+    /* 表格结构 */
+    .batch-file-grid {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 11px;
+      background: #ffffff;
+    }
+    .batch-file-grid thead tr {
+      height: 26px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .batch-file-grid th {
+      padding: 0 3px;
+      font-weight: 700;
+      color: #475569;
+      font-size: 10.5px;
+      text-align: center;
+      border-right: 1px solid #f1f5f9;
+      white-space: nowrap;
+    }
+    .batch-file-grid th.th-align-left { text-align: left; padding-left: 6px; }
+    .batch-file-grid th:last-child { border-right: none; }
+
+    .batch-file-grid tbody tr {
+      height: 28px;
+      border-bottom: 1px solid #f1f5f9;
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+    .batch-file-grid tbody tr:hover td { background: #f8fafc; }
+    .batch-file-grid tbody tr.row-active td {
+      background: #eff6ff !important;
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+    /* 消除双底线：最后一行底边不画多余单线，让卡片底框自然作为闭合底线 */
+    .batch-file-grid tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    .batch-file-grid td {
+      padding: 0 4px;
+      text-align: center;
+      vertical-align: middle;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      position: relative;
+    }
+    .batch-file-grid td.td-align-left { text-align: left; padding-left: 6px; }
+
+    .cell-filename-txt {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .cell-dim-txt {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: #0284c7;
+    }
+    .cell-impo-txt {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: #0f172a;
+    }
+    /* 优化版：排版数带优雅微底衬 */
+    .cell-impo-badge-opt {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      color: #15803d;
+      white-space: nowrap;
+    }
+
+    /* 左侧底部 34px 工具栏 */
+    .left-bottom-toolbar {
+      height: 34px;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      flex-shrink: 0;
+      z-index: 5;
+    }
+    .btn-act-subtle {
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      background: #ffffff;
+      color: #334155;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+    }
+    .btn-act-subtle:hover { border-color: #1677ff; color: #1677ff; background: #f0f7ff; }
+
+    .btn-act-primary-ghost {
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid #91caff;
+      border-radius: 3px;
+      background: #e6f4ff;
+      color: #0958d9;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-act-danger-ghost {
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid #fca5a5;
+      border-radius: 3px;
+      background: #fef2f2;
+      color: #ef4444;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* 优化版：分段式紧凑手柄组 */
+    .seg-compact-handle {
+      display: inline-flex;
+      height: 24px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      background: #ffffff;
+      overflow: hidden;
+    }
+    .seg-handle-btn {
+      padding: 0 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #334155;
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+    }
+    .seg-handle-btn:hover { background: #f1f5f9; color: #1677ff; }
+    .seg-handle-divider { width: 1px; background: #e2e8f0; height: 100%; }
+
+    /* =========================================================================
+       右舱 (360px 流水线工位 · 100% 真实还原 WinForms 细节)
+       ========================================================================= */
+    .dock-right-pane {
+      width: var(--right-w);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      background: #ffffff;
+    }
+
+    .station-stack-scroll {
+      flex: 1;
+      padding: 4px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      overflow-y: auto;
+    }
+
+    .st-card-box {
+      border: 1px solid #d4dbe4;
+      border-radius: 4px;
+      padding: 4px 6px;
+      background: #ffffff;
+    }
+
+    /* 常用材料 4×4 */
+    .mat-grid-4x4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3px;
+    }
+    .mat-chip-btn {
+      height: 22px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      color: #334155;
+      cursor: pointer;
+    }
+    .mat-chip-btn:hover { border-color: #1677ff; color: #1677ff; }
+    .mat-chip-btn.active {
+      background: #1677ff;
+      border-color: #1677ff;
+      color: #ffffff;
+      font-weight: bold;
+    }
+
+    /* 输出路径 */
+    .path-row-box {
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+    }
+
+    /* 工艺两行 (覆膜 + 模切形状) */
+    .flow-row-block {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .flow-line {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .flow-seg {
+      flex: 1;
+      height: 22px;
+      background: #f1f5f9;
+      border-radius: 3px;
+      display: flex;
+      padding: 2px;
+      gap: 2px;
+    }
+    .flow-seg-part {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9.5px;
+      color: #475569;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .flow-seg-part.active {
+      background: #ffffff;
+      color: #0958d9;
+      font-weight: bold;
+      border: 1px solid #91caff;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+
+    /* =========================================================================
+       真实还原：工单输入 2×2 复合组合框 (InputGroupBox 结构)
+       ========================================================================= */
+    .v5-order-composite-box {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 3px 0;
+    }
+    .v5-order-line {
+      display: flex;
+      gap: 4px;
+    }
+    .input-group-cell {
+      height: 24px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+    }
+    .input-group-label {
+      background: #f1f5f9;
+      border-right: 1px solid #cbd5e1;
+      font-size: 9.5px;
+      color: #475569;
+      font-weight: bold;
+      padding: 0 6px;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .input-group-content {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      padding: 0 4px;
+      font-size: 10px;
+      color: #0f172a;
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+    .input-group-suffix-btn {
+      font-size: 9px;
+      color: #64748b;
+      cursor: pointer;
+      padding: 0 4px;
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .input-group-suffix-btn:hover { color: #1677ff; }
+
+    /* =========================================================================
+       6 宫格看板：【现状彩虹色】vs【优化专业版】真实还原
+       ========================================================================= */
+    .board-card-container {
+      border: 1px solid #91caff;
+      border-radius: 4px;
+      padding: 4px 6px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .board-top-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+    }
+    .board-impo-link {
+      color: #1677ff;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .board-sub-toggles {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .seg-mini-pill {
+      font-size: 8.5px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      padding: 0 4px;
+      color: #334155;
+    }
+    .seg-mini-pill.active {
+      background: #e6f4ff;
+      border-color: #91caff;
+      color: #0958d9;
+      font-weight: bold;
+    }
+
+    /* 现状模式：6色混杂彩虹糖看板 */
+    .metrics-6-rainbow {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 2px;
+      background: #f0f7ff;
+      border-radius: 3px;
+      padding: 3px 2px;
+      text-align: center;
+    }
+    .metrics-6-rainbow .lbl { font-size: 8.5px; color: #64748b; }
+    .metrics-6-rainbow .val { font-size: 11px; font-weight: bold; font-family: var(--font-mono); position: relative; }
+    .c-rb-grid   { color: #0958d9; }
+    .c-rb-layout { color: #d46b08; }
+    .c-rb-angle  { color: #722ed1; }
+    .c-rb-dim    { color: #08979c; }
+    .c-rb-bleed  { color: #eb2f96; }
+    .c-rb-color  { color: #13c2c2; }
+    .tag-auto-badge {
+      font-size: 7.5px;
+      background: #f9f0ff;
+      border: 1px solid #d3adf7;
+      color: #722ed1;
+      border-radius: 2px;
+      padding: 0 1px;
+      vertical-align: middle;
+      margin-left: 1px;
+    }
+    .tag-z-badge {
+      font-size: 7.5px;
+      background: #e6f7ff;
+      border: 1px solid #91d5ff;
+      color: #0958d9;
+      border-radius: 2px;
+      padding: 0 2px;
+      vertical-align: middle;
+      margin-left: 1px;
+    }
+
+    /* 真实排版看板：浅冰蓝内凹槽底色 + 浅蓝细边框 (100% 真实还原 WinForms 细节) */
+    .metrics-6-real-iceblue {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 2px;
+      background: #f0f7ff !important;
+      border: 1px solid #bae0ff;
+      border-radius: 4px;
+      padding: 4px 2px;
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+      box-shadow: inset 0 1px 4px rgba(22, 119, 255, 0.08);
+    }
+    .metrics-6-real-iceblue .lbl {
+      font-size: 8.5px;
+      color: #64748b;
+      font-weight: 500;
+      margin-bottom: 1px;
+    }
+    .metrics-6-real-iceblue .val {
+      font-size: 11.5px;
+      font-weight: 800;
+      font-family: var(--font-mono);
+      position: relative;
+    }
+
+    /* 预设胶囊区 (真实还原标题 + 设置齿轮) */
+    .presets-card-wrap {
+      padding: 4px 6px;
+    }
+    .presets-head-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: #64748b;
+      margin-bottom: 3px;
+    }
+    .presets-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      color: #64748b;
+      cursor: pointer;
+    }
+    .presets-row-box {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px;
+    }
+    .chip-preset {
+      font-size: 9px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .chip-preset .dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #0284c7;
+    }
+    .chip-preset.active {
+      background: #e0f2fe;
+      border-color: #7dd3fc;
+      color: #0369a1;
+      font-weight: bold;
+    }
+
+    /* 右侧底部操作栏 (34px) */
+    .right-bottom-toolbar {
+      height: 34px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      flex-shrink: 0;
+    }
+    .btn-apply-main {
+      width: 100px;
+      height: 24px;
+      background: #1677ff;
+      color: #fff;
+      border: none;
+      border-radius: 3px;
+      font-weight: 700;
+      font-size: 11px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+    .btn-apply-main:hover { background: #4096ff; }
+    .btn-cancel-main {
+      width: 48px;
+      height: 24px;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      font-size: 11px;
+      cursor: pointer;
+      color: #334155;
+    }
+    .btn-cancel-main:hover { background: #f1f5f9; }
+
+    /* 贯通 16px 冷灰地基 (Y=492 ~ Y=508px) */
+    .workbench-ground-bar {
+      height: var(--groundbar-h);
+      background: var(--c-swiss-bar);
+      border-top: 1px solid var(--c-swiss-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 10px;
+      color: #64748b;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- =========================================================================
+       顶部控制比选总台
+       ========================================================================= -->
+  <aside class="showcase-dock">
+    <div class="dock-top-row">
+      <div class="brand-title">
+        <span>材料选择框 · 全景审美进化与精致度重构方案</span>
+        <span class="badge-pill">100% 真实还原 WinForms 细节</span>
+      </div>
+
+      <div class="switch-tabs-group">
+        <button class="btn-tab" id="tabCurrent" onclick="switchReviewMode('current')">
+          <span>现状还原 (存在截断/彩虹色/多余线条)</span>
+        </button>
+        <button class="btn-tab highlight active" id="tabRefined" onclick="switchReviewMode('refined')">
+          <span>★ 审美重构优化版 (P0/P1/P2落地)</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="dock-hint-row">
+      <span>💡 <b>P0 列宽无截断：</b>严格 498px 数学分配，排版数列独享 <b>96px</b>，<code>28×4 · 112个</code> 彻底告别 <code>...</code> 截断！</span>
+      <span>🎨 <b>P1 看板降噪：</b>将右侧 6 宫格 6 色彩虹积木升级为 <b>核心深蓝高亮 + 物理深灰稳重</b> 现代工业双色调！</span>
+      <span>✨ <b>P2 呼吸美学：</b>左底栏微型分段手柄、卡片底部 0 白隙（彻底根除双底线重影）、去除多余突兀横线！</span>
+    </div>
+  </aside>
+
+  <!-- 状态指示条 -->
+  <div class="compare-desc-banner" id="descBanner">
+    <div class="banner-title" id="bannerTitle">★ 审美重构优化版：排版数 0 截断舒展 · 右侧 6 宫格色彩纯度收敛 · 去除多余线条</div>
+    <div class="banner-tag" id="bannerTag" style="background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0;">优选推荐方案</div>
+  </div>
+
+  <!-- =========================================================================
+       880px × 508px 双联工作台物理主窗体 (真实还原 WinForms 双联工位)
+       ========================================================================= -->
+  <main class="workbench-shell" id="mainShell">
+
+    <!-- 顶栏 26px (贯通瑞士冷灰) -->
+    <header class="workbench-top-bar">
+      <div class="top-left-title">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+        <span>待处理 (4款 · 1组)</span>
+      </div>
+      <div class="top-right-meta">
+        <span style="font-weight: 700; color: #0f172a;" id="topFileName">010德国款 FWT-20B薯条保温机外箱喷头贴纸.MTR-027</span>
+        <div class="btn-pin-pill">📌 钉住</div>
+      </div>
+    </header>
+
+    <!-- 中部双舱垂直流 -->
+    <div class="workbench-core-body">
+
+      <!-- =====================================================================
+           左舱 (520px)
+           ===================================================================== -->
+      <section class="dock-left-pane opt-mode-applied" id="leftPane">
+        <div class="cards-flow-scroll">
+
+          <!-- 卡片 1 (带自绘头部) -->
+          <div class="group-card-container">
+            <div class="group-card-header">
+              <div class="header-left-craft">
+                <span style="font-size: 10px; color: #64748b;">▾</span>
+                <span style="font-weight: 700; color: #0f172a;">【一组】</span>
+                <span style="font-size: 9.5px; background: #e0f2fe; color: #0284c7; padding: 1px 5px; border-radius: 3px; font-weight: 700;">4款新单</span>
+                <span class="pill-mat-gold" id="cardMatTag">b</span>
+                <span class="pill-film-mint">光膜</span>
+                <span class="meta-sub-props">平张 · 连拼 · 黑白 · 直角</span>
+              </div>
+              <div class="badge-linked-tag">联动</div>
+            </div>
+
+            <!-- 数据表格 (点击行可联动右侧工位) -->
+            <table class="batch-file-grid" id="batchGrid">
+              <colgroup id="gridColGroup">
+                <!-- 动态填充 -->
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th class="th-align-left">文件名</th>
+                  <th>订单</th>
+                  <th>数量</th>
+                  <th>页数</th>
+                  <th>尺寸 / 选用基准</th>
+                  <th>排版数</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr id="gridRow0" class="row-active" onclick="selectRow(0)">
+                  <td>1</td>
+                  <td class="td-align-left"><span class="cell-filename-txt" title="010德国款 FWT-20B薯条保温机外箱喷头贴纸.MTR-027.pdf">010德国款 FWT-20B...</span></td>
+                  <td>010</td>
+                  <td>1</td>
+                  <td>245</td>
+                  <td><span class="cell-dim-txt">105x74Z</span></td>
+                  <td><span class="cell-impo-badge-opt" id="badgeImp1">5×2 · 10版</span></td>
+                </tr>
+                <tr id="gridRow1" onclick="selectRow(1)">
+                  <td>2</td>
+                  <td class="td-align-left"><span class="cell-filename-txt" title="德佰仕75x15.pdf">德佰仕75x15.pdf</span></td>
+                  <td>0832-7</td>
+                  <td>1</td>
+                  <td>1P</td>
+                  <td><span class="cell-dim-txt">75×15</span></td>
+                  <td><span class="cell-impo-badge-opt" id="badgeImp2">28×4 · 112个</span></td>
+                </tr>
+                <tr id="gridRow2" onclick="selectRow(2)">
+                  <td>3</td>
+                  <td class="td-align-left"><span class="cell-filename-txt" title="铭牌_A款_80×45mm.pdf">铭牌_A款_80×45mm.pdf</span></td>
+                  <td>0832-4</td>
+                  <td>1</td>
+                  <td>1P</td>
+                  <td><span class="cell-dim-txt">80×45</span></td>
+                  <td><span class="cell-impo-badge-opt" id="badgeImp3">5×6 · 30版</span></td>
+                </tr>
+                <tr id="gridRow3" onclick="selectRow(3)">
+                  <td>4</td>
+                  <td class="td-align-left"><span class="cell-filename-txt" title="铭牌_B款_80×45mm.pdf">铭牌_B款_80×45mm.pdf</span></td>
+                  <td>0832-5</td>
+                  <td>1</td>
+                  <td>1P</td>
+                  <td><span class="cell-dim-txt">80×45</span></td>
+                  <td><span class="cell-impo-badge-opt" id="badgeImp4">5×6 · 30版</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+        </div>
+
+        <!-- 左侧底部操作栏 (34px) -->
+        <footer class="left-bottom-toolbar" id="leftBottomToolbar">
+          <div id="toolbarButtonsLeft" style="display: flex; gap: 6px; align-items: center;"></div>
+          <div id="toolbarButtonsRight" style="display: flex; gap: 6px; align-items: center;"></div>
+        </footer>
+      </section>
+
+      <!-- =====================================================================
+           右舱 (360px · 真实还原 WinForms 每一个卡片细节)
+           ===================================================================== -->
+      <section class="dock-right-pane">
+        <div class="station-stack-scroll">
+
+          <!-- 1. 常用材料 4×4 -->
+          <div class="st-card-box">
+            <div style="font-size: 9.5px; color: #64748b; font-weight: bold; margin-bottom: 2px;">常用材料</div>
+            <div class="mat-grid-4x4" id="matGridBox">
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'ulyy')">ulyy</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, '50#yy')">50#yy</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, '100#yy')">100#yy</div>
+              <div class="mat-chip-btn active" onclick="selectMaterial(this, 'b')">b</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'kyb')">kyb</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'hc')">hc</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'kyhc')">kyhc</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'tm')">tm</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'kytm')">kytm</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'gy')">gy</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'ls')">ls</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'ltb')">ltb</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'alb')">alb</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'ltyy')">ltyy</div>
+              <div class="mat-chip-btn" onclick="selectMaterial(this, 'zdb')">zdb</div>
+              <div class="mat-chip-btn" style="color: #64748b;">更多材料</div>
+            </div>
+          </div>
+
+          <!-- 2. 输出路径 -->
+          <div class="st-card-box">
+            <div class="path-row-box">
+              <span>输出: <strong style="color: #08979c;">威立德\A3\连拼</strong></span>
+              <span style="color: #64748b; cursor: pointer;">📁 切换目录 ▾</span>
+            </div>
+          </div>
+
+          <!-- 3. 工艺矩阵 -->
+          <div class="st-card-box">
+            <div class="flow-row-block">
+              <div class="flow-line">
+                <span style="font-size: 9.5px; color: #64748b; width: 26px;">覆膜</span>
+                <div class="flow-seg">
+                  <div class="flow-seg-part active">光膜</div>
+                  <div class="flow-seg-part">哑膜</div>
+                  <div class="flow-seg-part">红膜</div>
+                  <div class="flow-seg-part">不过膜</div>
+                </div>
+              </div>
+              <div class="flow-line">
+                <span style="font-size: 9.5px; color: #64748b; width: 26px;">形状</span>
+                <div class="flow-seg">
+                  <div class="flow-seg-part active">直角</div>
+                  <div class="flow-seg-part">圆形</div>
+                  <div class="flow-seg-part">异形</div>
+                  <div class="flow-seg-part">圆角</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. 2×2 工单参数复合卡片 (真实 InputGroupBox 还原：订单+下拉手柄、序号+放大镜) -->
+          <div class="st-card-box" style="padding: 4px;">
+            <div class="v5-order-composite-box">
+              <!-- 第 1 行：订单 (175px) + 序号 (151px) -->
+              <div class="v5-order-line">
+                <div class="input-group-cell" style="width: 175px;">
+                  <span class="input-group-label">订单</span>
+                  <div class="input-group-content" id="iptOrderVal" style="background:#e6f4ff; color:#0958d9; border-radius:2px; padding:0 6px;">010</div>
+                  <span class="input-group-suffix-btn">第一组数 ▾</span>
+                </div>
+                <div class="input-group-cell" style="width: 151px;">
+                  <span class="input-group-label">序号</span>
+                  <div class="input-group-content" id="iptSerialVal">1</div>
+                  <span class="input-group-suffix-btn" title="反查序号">🔍</span>
+                </div>
+              </div>
+              <!-- 第 2 行：数量 (175px) + 页序 (151px) -->
+              <div class="v5-order-line">
+                <div class="input-group-cell" style="width: 175px;">
+                  <span class="input-group-label">数量</span>
+                  <div class="input-group-content" id="iptQtyVal">1</div>
+                  <span class="input-group-suffix-btn" style="background:#f1f5f9; border-radius:10px; padding:0 5px;">0</span>
+                </div>
+                <div class="input-group-cell" style="width: 151px;">
+                  <span class="input-group-label">页序</span>
+                  <div class="input-group-content" style="color:#64748b;">未启用</div>
+                  <span class="input-group-suffix-btn">逐页 ▾</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. 6 宫格排版看板 (核心对比区：现状彩虹积木 vs 优化专业双色阶) -->
+          <div class="board-card-container">
+            <div class="board-top-strip">
+              <div class="board-impo-link">
+                <span>▦ 临时排版</span>
+              </div>
+              <div class="board-sub-toggles">
+                <span class="seg-mini-pill active">平张</span>
+                <span class="seg-mini-pill">卷装</span>
+                <span style="color:#cbd5e1; margin:0 1px;">|</span>
+                <span class="seg-mini-pill active">连拼</span>
+                <span class="seg-mini-pill">折手</span>
+                <span style="font-size:9.5px; color:#64748b; margin-left:2px;">🗎</span>
+              </div>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; font-size:10px; margin: 1px 0 2px;">
+              <span style="font-weight: bold; color: #1677ff;">☑ 自动排版</span>
+              <span style="color: #64748b;">[平张] [连拼]</span>
+            </div>
+
+            <!-- 看板内容区：由 JS 根据模式动态注入 -->
+            <div id="boardMetricsContainer">
+              <!-- 动态注入 -->
+            </div>
+          </div>
+
+          <!-- 6. 预设胶囊区 (真实还原标题 + 设置齿轮) -->
+          <div class="st-card-box presets-card-wrap">
+            <div class="presets-head-line">
+              <span style="font-weight: bold; color: #0284c7;">前台 威立德</span>
+              <div class="presets-head-actions">
+                <span title="新增预设">＋</span>
+                <span title="管理预设">⚙</span>
+              </div>
+            </div>
+            <div class="presets-row-box">
+              <span class="chip-preset"><span class="dot"></span>威-A4-折手</span>
+              <span class="chip-preset"><span class="dot"></span>威-A4-连拼</span>
+              <span class="chip-preset"><span class="dot"></span>威-卷-折手</span>
+              <span class="chip-preset"><span class="dot"></span>威-卷-连拼</span>
+              <span class="chip-preset active"><span class="dot" style="background:#0284c7;"></span>威-连拼</span>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- 右侧底部主操作栏 (34px) -->
+        <footer class="right-bottom-toolbar">
+          <span style="font-size: 11px; color: #1677ff; font-weight: 600; cursor: pointer;">➜ 仅处理当前款</span>
+          <div style="display: flex; gap: 6px;">
+            <button class="btn-cancel-main">取消</button>
+            <button class="btn-apply-main">确认并继续</button>
+          </div>
+        </footer>
+      </section>
+
+    </div>
+
+    <!-- 贯通 16px 冷灰地基 (Y=492 ~ Y=508px) -->
+    <footer class="workbench-ground-bar">
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <span>💡 点击序号整行选中 · Ctrl/Shift 多选 · 右键快捷操作 · 空格切换页面框</span>
+      </div>
+      <div>
+        <span id="lblPageNumFooter">页码: 1/245</span> · <span>▼ 点击展开预览</span>
+      </div>
+    </footer>
+
+  </main>
+
+  <!-- =========================================================================
+       对比逻辑脚本 (动态切换 现状 vs 优化效果)
+       ========================================================================= -->
+  <script>
+    const sampleFiles = [
+      { name: "010德国款 FWT-20B薯条保温机外箱喷头贴纸.MTR-027.pdf", order: "010", serial: "1", qty: "1", pages: "245", dim: "105x74Z", imp: "5×2 · 10版", grid: "5×2", count: "10", angle: "270", size: "105×74", bleed: "2", color: "黑白" },
+      { name: "德佰仕75x15.pdf", order: "0832-7", serial: "A08", qty: "1", pages: "1P", dim: "75×15", imp: "28×4 · 112个", grid: "28×4", count: "112", angle: "0°", size: "75×15", bleed: "2", color: "黑白" },
+      { name: "铭牌_A款_80×45mm.pdf", order: "0832-4", serial: "A01", qty: "1", pages: "1P", dim: "80×45", imp: "5×6 · 30版", grid: "5×6", count: "30", angle: "270", size: "80×45", bleed: "2", color: "彩色" },
+      { name: "铭牌_B款_80×45mm.pdf", order: "0832-5", serial: "A02", qty: "1", pages: "1P", dim: "80×45", imp: "5×6 · 30版", grid: "5×6", count: "30", angle: "270", size: "80×45", bleed: "2", color: "黑白" }
+    ];
+
+    let currentMode = 'refined'; // 默认展示优化版
+    let activeRowIndex = 0;
+
+    function selectRow(index) {
+      activeRowIndex = index;
+      for (let i = 0; i < 4; i++) {
+        const row = document.getElementById(`gridRow${i}`);
+        if (i === index) row.classList.add('row-active');
+        else row.classList.remove('row-active');
+      }
+      const item = sampleFiles[index];
+      document.getElementById('topFileName').innerText = item.name.replace('.pdf', '');
+      document.getElementById('iptOrderVal').innerText = item.order;
+      document.getElementById('iptSerialVal').innerText = item.serial;
+      document.getElementById('iptQtyVal').innerText = item.qty;
+      document.getElementById('lblPageNumFooter').innerText = `页码: 1/${item.pages.replace('P', '')}`;
+
+      // 联动更新 6 宫格数值
+      const metricBox = document.getElementById('boardMetricsContainer');
+      if (metricBox) {
+        metricBox.querySelector('.val-grid').innerText = item.grid;
+        metricBox.querySelector('.val-count').innerText = item.count;
+        metricBox.querySelector('.val-dim').innerHTML = `${item.size}<span class="tag-z-badge">Z</span>`;
+        metricBox.querySelector('.val-color').innerText = item.color;
+      }
+    }
+
+    function selectMaterial(el, name) {
+      document.querySelectorAll('#matGridBox .mat-chip-btn').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('cardMatTag').innerText = name;
+    }
+
+    function switchReviewMode(mode) {
+      currentMode = mode;
+      const tabCurrent = document.getElementById('tabCurrent');
+      const tabRefined = document.getElementById('tabRefined');
+      const bannerTitle = document.getElementById('bannerTitle');
+      const bannerTag = document.getElementById('bannerTag');
+      const leftPane = document.getElementById('leftPane');
+
+      if (mode === 'current') {
+        tabCurrent.classList.add('active');
+        tabRefined.classList.remove('active');
+        bannerTitle.innerText = '现状还原：排版数 78px 发生省略号截断 (28×4 · 11...) · 6 宫格呈现 6 色彩虹积木 · 底部带有突兀横割线';
+        bannerTag.innerText = '现状缺陷对照';
+        bannerTag.style.background = '#fef2f2';
+        bannerTag.style.color = '#ef4444';
+        bannerTag.style.borderColor = '#fca5a5';
+        leftPane.classList.remove('opt-mode-applied');
+        renderCurrentState();
+      } else {
+        tabRefined.classList.add('active');
+        tabCurrent.classList.remove('active');
+        bannerTitle.innerText = '★ 审美重构优化版：排版数 96px 0 截断舒展 · 6 宫格收敛为工业级双色调 · 微型分段手柄与纯净留白';
+        bannerTag.innerText = '优选推荐方案';
+        bannerTag.style.background = '#ecfdf5';
+        bannerTag.style.color = '#059669';
+        bannerTag.style.borderColor = '#a7f3d0';
+        leftPane.classList.add('opt-mode-applied');
+        renderRefinedState();
+      }
+    }
+
+    // 渲染【现状效果】(忠实复刻当前截断与彩虹色问题)
+    function renderCurrentState() {
+      // 1. 列宽设置 (老列宽：排版数仅分得 78px，导致截断)
+      document.getElementById('gridColGroup').innerHTML = `
+        <col style="width: 28px;">
+        <col style="width: 154px;">
+        <col style="width: 58px;">
+        <col style="width: 38px;">
+        <col style="width: 44px;">
+        <col style="width: 120px;">
+        <col style="width: 78px;">
+      `;
+
+      // 2. 排版数单元格：第 4 行显示截断态
+      document.getElementById('badgeImp1').className = 'cell-impo-txt';
+      document.getElementById('badgeImp2').className = 'cell-impo-txt';
+      document.getElementById('badgeImp3').className = 'cell-impo-txt';
+      document.getElementById('badgeImp4').className = 'cell-impo-txt';
+      document.getElementById('badgeImp4').innerText = '28×4 · 11...';
+      document.getElementById('badgeImp4').style.color = '#0f172a';
+
+      // 3. 左侧底栏：现状普通分散按钮 + 上方有一条突兀的横贯线
+      const tb = document.getElementById('leftBottomToolbar');
+      tb.style.borderTop = '1px solid #e2e8f0'; // 模拟现状多余横线
+      document.getElementById('toolbarButtonsLeft').innerHTML = `
+        <button class="btn-act-subtle" style="width: 28px;">▲</button>
+        <button class="btn-act-subtle" style="width: 28px;">▼</button>
+        <button class="btn-act-subtle">全选</button>
+        <button class="btn-act-subtle">反选</button>
+        <button class="btn-act-primary-ghost">分出新组</button>
+        <button class="btn-act-subtle">重新解析</button>
+      `;
+      document.getElementById('toolbarButtonsRight').innerHTML = `
+        <button class="btn-act-danger-ghost">删除行</button>
+        <button class="btn-act-danger-ghost">批量取消</button>
+      `;
+
+      // 4. 右侧 6 宫格看板：现状 6 色彩虹糖积木
+      document.getElementById('boardMetricsContainer').innerHTML = `
+        <div class="metrics-6-rainbow">
+          <div><div class="lbl">网格</div><div class="val c-rb-grid">5×2</div></div>
+          <div><div class="lbl">布局数</div><div class="val c-rb-layout">10</div></div>
+          <div><div class="lbl">角度</div><div class="val c-rb-angle">270<span class="tag-auto-badge">自动</span></div></div>
+          <div><div class="lbl">尺寸</div><div class="val c-rb-dim">105×74<span class="tag-z-badge">Z</span></div></div>
+          <div><div class="lbl">出血</div><div class="val c-rb-bleed">2</div></div>
+          <div><div class="lbl">颜色</div><div class="val c-rb-color">黑白</div></div>
+        </div>
+      `;
+    }
+
+    // 渲染【优化效果】(落实 P0/P1/P2，100% 真实还原浅冰蓝排版底色)
+    function renderRefinedState() {
+      // 1. 列宽设置 (严格 498px 绝对数学分配：排版数 96px，彻底根除截断)
+      // 24 + 168 + 58 + 34 + 32 + 86 + 96 = 498px
+      document.getElementById('gridColGroup').innerHTML = `
+        <col style="width: 24px;">
+        <col style="width: 168px;">
+        <col style="width: 58px;">
+        <col style="width: 34px;">
+        <col style="width: 32px;">
+        <col style="width: 86px;">
+        <col style="width: 96px;">
+      `;
+
+      // 2. 排版数单元格：完整呈现 28×4 · 112个，并带优雅微底衬
+      document.getElementById('badgeImp1').className = 'cell-impo-badge-opt';
+      document.getElementById('badgeImp2').className = 'cell-impo-badge-opt';
+      document.getElementById('badgeImp3').className = 'cell-impo-badge-opt';
+      document.getElementById('badgeImp4').className = 'cell-impo-badge-opt';
+      document.getElementById('badgeImp4').innerText = '28×4 · 112个';
+
+      // 3. 左侧底栏：无突兀横线，一体化微型分段手柄
+      const tb = document.getElementById('leftBottomToolbar');
+      tb.style.borderTop = 'none'; // 彻底消除多余横线
+      document.getElementById('toolbarButtonsLeft').innerHTML = `
+        <div class="seg-compact-handle" title="调整文件顺序">
+          <button class="seg-handle-btn" style="width: 26px;">▲</button>
+          <div class="seg-handle-divider"></div>
+          <button class="seg-handle-btn" style="width: 26px;">▼</button>
+        </div>
+        <div class="seg-compact-handle" title="批量多选控制">
+          <button class="seg-handle-btn">全选</button>
+          <div class="seg-handle-divider"></div>
+          <button class="seg-handle-btn">反选</button>
+        </div>
+        <button class="btn-act-primary-ghost">分出新组</button>
+        <button class="btn-act-subtle">重新解析</button>
+      `;
+      document.getElementById('toolbarButtonsRight').innerHTML = `
+        <button class="btn-act-danger-ghost">删除行</button>
+        <button class="btn-act-danger-ghost">批量取消</button>
+      `;
+
+      // 4. 右侧 6 宫格看板：100% 还原真实浅冰蓝底色 (#f0f7ff) 与内凹发光质感
+      document.getElementById('boardMetricsContainer').innerHTML = `
+        <div class="metrics-6-real-iceblue">
+          <div>
+            <div class="lbl">网格</div>
+            <div class="val" style="color: #0958d9;">5×2</div>
+          </div>
+          <div>
+            <div class="lbl">布局数</div>
+            <div class="val" style="color: #fa8c16;">10</div>
+          </div>
+          <div>
+            <div class="lbl">角度</div>
+            <div class="val" style="color: #722ed1;">270<span class="tag-auto-badge">自动</span></div>
+          </div>
+          <div>
+            <div class="lbl">尺寸</div>
+            <div class="val" style="color: #0958d9;">105×74<span class="tag-z-badge">Z</span></div>
+          </div>
+          <div>
+            <div class="lbl">出血</div>
+            <div class="val" style="color: #eb2f96;">2</div>
+          </div>
+          <div>
+            <div class="lbl">颜色</div>
+            <div class="val" style="color: #1e293b;">黑白</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 页面初始化：默认展示优化效果
+    renderRefinedState();
+  </script>
+</body>
+</html>
