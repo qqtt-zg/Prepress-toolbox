@@ -33,6 +33,250 @@ namespace WindowsFormsApp3.Tests.Forms
             AppSettings.MaterialFormPreviewExpanded = false;
         }
 
+        [WinFormsFact]
+        public async Task BatchPageCountCheck_ShouldUseActualPdfAndKeepQuantities()
+        {
+            AppSettings.BatchExtractQuantityUnits = "张,个";
+            string match = CreateBatchPdf("正确_1张.pdf", false);
+            string mismatch = CreateBatchPdf("错编_4个.pdf", false);
+            string ambiguous = CreateBatchPdf("多值_2张_1个.pdf", false);
+            string noQuantity = CreateBatchPdf("未编码.pdf", false);
+            string unreadable = Path.Combine(_testRoot, "损坏_3张.pdf");
+            File.WriteAllText(unreadable, "损坏");
+            string[] files = { match, mismatch, ambiguous, noQuantity, unreadable };
+
+            var result = BatchQuantityPageCheckService.Check(files.Select((path, index) =>
+                (index + 1, Path.GetFileName(path), path)).ToList(),
+                BatchQuantityExtractionService.ParseUnits(AppSettings.BatchExtractQuantityUnits));
+            Assert.Equal(BatchQuantityPageCheckStatus.Mismatch, result[0].Status);
+            Assert.Equal("编码比页数多 3", result[0].Detail);
+            Assert.Equal(1, result[0].PageCount);
+            Assert.Equal(BatchQuantityPageCheckStatus.Match, result.Last().Status);
+            Assert.Equal(new[] { "文件名匹配到多个数量", "文件名未匹配到数量", "无法读取 PDF 页数" },
+                result.Where(item => item.Status == BatchQuantityPageCheckStatus.NotChecked).Select(item => item.Detail));
+
+            using var form = new MaterialSelectFormModern(new List<string> { "PET" }, "", "核对页数", 1,
+                "90", "80", null, -1, -1, -1, -1, "1");
+            form.SetPendingFiles(new[] { match, mismatch });
+            form.Location = new Point(-4000, -4000);
+            form.Show();
+            form.ToggleBatchFileListPanel(true);
+            await Task.Yield();
+
+            var grid = GetGroupGrid(form);
+            grid.ClearSelection();
+            grid.Rows[1].Cells[0].Selected = true;
+            var items = form.BatchFileItems;
+            items[1].Quantity = "600";
+            items[1].PageCount = 4; // 模拟列表保留了旧页数。
+            var shown = new TaskCompletionSource<string>();
+            using var observer = new Timer { Interval = 30 };
+            observer.Tick += (s, e) =>
+            {
+                var dialog = Application.OpenForms.Cast<Form>()
+                    .FirstOrDefault(candidate => candidate.Text == "文件名数量与 PDF 页数核对");
+                if (dialog == null) return;
+                observer.Stop();
+                string summary = dialog.Controls.OfType<AntdUI.Label>().Single().Text;
+                dialog.DialogResult = DialogResult.Cancel;
+                shown.TrySetResult(summary);
+            };
+            observer.Start();
+            var button = form.Controls.Find("btnBatchQuantityCheckPages", true).Single();
+            typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(button, new object[] { EventArgs.Empty });
+            Assert.Same(shown.Task, await Task.WhenAny(shown.Task, Task.Delay(5000)));
+            Assert.Contains("共 1 款", await shown.Task);
+            Assert.Contains("不一致 1", await shown.Task);
+            Assert.Equal("600", items[1].Quantity);
+        }
+
+
+        [WinFormsTheory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void BatchQuantityExtraction_ShouldApplyChosenMatchesOnlyAfterConfirmation(bool confirm)
+        {
+            AppSettings.BatchExtractQuantityUnits = "张,个";
+            using var form = new MaterialSelectFormModern(new List<string> { "PET" }, "", "提取数量", 1,
+                "90", "80", null, -1, -1, -1, -1, "1");
+            var names = Enumerable.Range(1, 12).Select(i => $"冲突{i:D2}_10张_{20 + i}个.txt")
+                .Concat(new[] { "唯一_39张.txt", "无匹配.txt" }).ToArray();
+            form.SetPendingFiles(names.Select(name => Path.Combine(_testRoot, name)));
+            form.Location = new Point(-4000, -4000);
+            form.Show();
+            form.ToggleBatchFileListPanel(true);
+            Application.DoEvents();
+
+            var items = form.BatchFileItems;
+            foreach (var item in items) item.Quantity = "5";
+            void Click(string name) => typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(form.Controls.Find(name, true).Single(), new object[] { EventArgs.Empty });
+
+            object[] options = null;
+            string[] beforeConfirm = null;
+            int matchRowCount = 0;
+            bool canScroll = false;
+            using var observer = new Timer { Interval = 40 };
+            observer.Tick += (s, e) =>
+            {
+                var dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(candidate => candidate.Text == "选择提取数量");
+                if (dialog == null) return;
+                observer.Stop();
+                try
+                {
+                    var viewport = dialog.Controls.OfType<Panel>().Single(panel => panel.AutoScroll);
+                    var rows = viewport.Controls.OfType<TableLayoutPanel>().Single();
+                    var selectors = rows.Controls.OfType<AntdUI.Select>().ToArray();
+                    matchRowCount = selectors.Length;
+                    options = Enumerable.Range(0, selectors[0].Items.Count).Select(i => selectors[0].Items[i]).ToArray();
+                    viewport.ScrollControlIntoView(selectors.Last());
+                    canScroll = viewport.VerticalScroll.Visible && viewport.AutoScrollPosition.Y < 0;
+                    selectors[0].SelectedIndex = 2;
+                    selectors.Last().SelectedIndex = 1;
+                    beforeConfirm = items.Select(item => item.Quantity).ToArray();
+                }
+                finally
+                {
+                    (confirm ? dialog.AcceptButton : dialog.CancelButton).PerformClick();
+                }
+            };
+            Click("btnBatchQuantityAllScope");
+            observer.Start();
+            Click("btnExtractQuantityDirect");
+            observer.Stop();
+
+            Assert.Equal(12, matchRowCount);
+            Assert.Equal(new object[] { "保留原数量（5）", "10张", "21个" }, options);
+            Assert.True(canScroll);
+            Assert.All(beforeConfirm, value => Assert.Equal("5", value));
+            var expected = names.Select(_ => "5").ToArray();
+            if (confirm)
+            {
+                expected[0] = "21";
+                expected[11] = "10";
+                expected[12] = "39";
+            }
+            Assert.Equal(expected, names.Select(name => items.Single(item => item.FileName == name).Quantity));
+            if (confirm)
+            {
+                Click("btnBatchUndoQuantity");
+                Assert.All(items, item => Assert.Equal("5", item.Quantity));
+            }
+        }
+
+        [WinFormsFact]
+        public async Task BatchQuantityToolbar_ShouldRespectScopeApplyPreviewAndUndo()
+        {
+            AppSettings.BatchExtractQuantityUnits = "张";
+            AppSettings.BatchAdjustQuantityByPlates = true;
+            AppSettings.BatchAdjustQuantityPlateDelta = 1;
+            using var form = new MaterialSelectFormModern(new List<string> { "PET" }, "", "数量", 1,
+                "90", "80", null, -1, -1, -1, -1, "1");
+            form.SetPendingFiles(new[] { Path.Combine(_testRoot, "甲_100张.pdf"), Path.Combine(_testRoot, "乙_200张.pdf") });
+            form.Location = new Point(-4000, -4000);
+            form.Show();
+            form.ToggleBatchFileListPanel(true);
+            await Task.Yield();
+
+            var items = form.BatchFileItems;
+            var toolbar = form.Controls.Find("pnlBatchQuantityToolbar", true).Single();
+            Control Button(string name) => toolbar.Controls.Find(name, true).Single();
+            void Click(string name) => typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(Button(name), new object[] { EventArgs.Empty });
+
+            var grid = GetGroupGrid(form);
+            grid.ClearSelection();
+            Assert.False(Button("btnExtractQuantityDirect").Enabled);
+            grid.Rows[0].Cells[0].Selected = true;
+            Assert.Equal("选中 1 款", Button("btnBatchQuantitySelectedScope").Text);
+            Click("btnExtractQuantityDirect");
+            Assert.Equal(new[] { "100", "1" }, items.Select(item => item.Quantity));
+            Click("btnBatchQuantityAllScope");
+            Click("btnExtractQuantityDirect");
+            Assert.Equal(new[] { "100", "200" }, items.Select(item => item.Quantity));
+
+            items[0].LayoutInfo = "4×6 · 24版";
+            items[1].LayoutInfo = "3×4 · 12版";
+            string preview = null;
+            using var observer = new Timer { Interval = 60 };
+            observer.Tick += (s, e) =>
+            {
+                var editor = Application.OpenForms.Cast<Form>().FirstOrDefault(candidate => candidate.Text == "按当前数量批量增量");
+                if (editor == null) return;
+                observer.Stop();
+                preview = editor.Controls.OfType<AntdUI.Label>().Single().Text;
+                editor.DialogResult = DialogResult.OK;
+            };
+            observer.Start();
+            Click("btnBatchAdjustQuantity");
+            Assert.Contains("100 → 124", preview);
+            Assert.Contains("200 → 212", preview);
+            Assert.Equal(new[] { "124", "212" }, items.Select(item => item.Quantity));
+            Click("btnBatchUndoQuantity");
+            Assert.Equal(new[] { "100", "200" }, items.Select(item => item.Quantity));
+
+            Assert.True(toolbar.Bottom <= form.Controls.Find("pnlFileList", true).Single().Height);
+            Assert.All(toolbar.Controls.Cast<Control>(), c => Assert.True(c.Right <= toolbar.Width));
+            Assert.Equal(new[] { 12, 34 }, MaterialSelectFormModern.ParseBatchPasteQuantities("12\r\n34", 2));
+            Assert.Null(MaterialSelectFormModern.ParseBatchPasteQuantities("12\r\n34", 1));
+        }
+
+
+        [WinFormsFact]
+        public void BatchColumnWidths_ShouldFollowGroupsAndRestoreAfterReopen()
+        {
+            DataGridView[] OpenGroups(MaterialSelectFormModern form)
+            {
+                form.SetPendingFiles(new[] { Path.Combine(_testRoot, "B.pdf"), Path.Combine(_testRoot, "A&MT-PET.pdf") });
+                form.Location = new Point(-4000, -4000);
+                form.Show();
+                form.ToggleBatchFileListPanel(true);
+                Application.DoEvents();
+                return form.Controls.Find("pnlCardsContainer", true).Single().Controls.Cast<Control>()
+                    .SelectMany(card => card.Controls.OfType<DataGridView>()).ToArray();
+            }
+
+            MaterialSelectFormModern CreateForm() => new MaterialSelectFormModern(new List<string> { "PET" },
+                "", "列宽", 1, "80", "45", null, -1, -1, -1, -1, "1");
+            DataGridViewColumn Column(DataGridView grid, string key) =>
+                grid.Columns.Cast<DataGridViewColumn>().Single(c => c.DataPropertyName == key);
+
+            using (var first = CreateForm())
+            {
+                var grids = OpenGroups(first);
+                Assert.Equal(2, grids.Length);
+                Column(grids[0], "FileName").Width = 240;
+                Column(grids[0], "Quantity").Width = 65;
+                first.SaveBatchColumnWidths(grids[0], restoreDefaults: false);
+                Assert.Equal(240, Column(grids[1], "FileName").Width);
+                Assert.Equal(65, Column(grids[1], "Quantity").Width);
+                Assert.True(grids[0].Controls.OfType<HScrollBar>().Single().Visible);
+                Assert.True(grids[0].Height >= grids[0].ColumnHeadersHeight + grids[0].Rows[0].Height
+                    + SystemInformation.HorizontalScrollBarHeight);
+                first.RebuildProcessGroups();
+                Assert.Equal(240, Column(first.Controls.Find("pnlCardsContainer", true).Single().Controls.Cast<Control>()
+                    .SelectMany(card => card.Controls.OfType<DataGridView>()).First(), "FileName").Width);
+            }
+
+            AppSettings.ResetForTesting();
+            AppSettings.Initialize(new FileLogger(Path.Combine(_testRoot, "reopen.log")));
+            using (var reopened = CreateForm())
+            {
+                var grids = OpenGroups(reopened);
+                Assert.All(grids, grid => Assert.Equal(65, Column(grid, "Quantity").Width));
+                reopened.SaveBatchColumnWidths(grids[0], restoreDefaults: true);
+                Assert.All(grids, grid => Assert.Equal(38, Column(grid, "Quantity").Width));
+            }
+            AppSettings.ResetForTesting();
+            AppSettings.Initialize(new FileLogger(Path.Combine(_testRoot, "defaults.log")));
+            using (var defaults = CreateForm())
+            {
+                Assert.All(OpenGroups(defaults), grid => Assert.Equal(38, Column(grid, "Quantity").Width));
+            }
+        }
+
+
         [StaFact]
         public void OutsideCropBox_ShowsChoiceBetweenImpositionAndPresets()
         {
@@ -109,7 +353,7 @@ namespace WindowsFormsApp3.Tests.Forms
         [StaTheory]
         [InlineData(0, 1.6)]
         [InlineData(1.6, 0)]
-        [InlineData(0.2, -1)]
+        [InlineData(0.4, -1)]
         public void BoxMismatch_ShowsChoiceAndUpdatesDimensionSource(float widthDifference, float heightDifference)
         {
             string file = Path.Combine(_testRoot, "different-frames.pdf");
@@ -129,7 +373,7 @@ namespace WindowsFormsApp3.Tests.Forms
                 Application.DoEvents();
                 var choice = form.Controls["pnlRightStation"].Controls["pnlStationContent"].Controls["pnlPageBoxChoiceCard"];
                 Assert.True(choice.Visible);
-                Assert.Contains(heightDifference < 0 ? "位置差" : "框不同", choice.Controls["lblPageBoxChoiceTitle"].Text);
+                Assert.Contains("框不同", choice.Controls["lblPageBoxChoiceTitle"].Text);
                 Assert.Equal(PdfPageBoxSource.CropBox, form.SelectedPageBoxSource);
                 var heightField = typeof(MaterialSelectFormModern).GetField("_initialHeight", BindingFlags.Instance | BindingFlags.NonPublic);
                 var widthField = typeof(MaterialSelectFormModern).GetField("_initialWidth", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -141,6 +385,153 @@ namespace WindowsFormsApp3.Tests.Forms
                 Assert.Equal(inspection.AllPageBoxes[0].MediaBox.Width * 25.4 / 72, (double)widthField.GetValue(form));
                 Assert.Equal(inspection.AllPageBoxes[0].MediaBox.Height * 25.4 / 72, (double)heightField.GetValue(form));
             }
+        }
+
+        [WinFormsTheory]
+        [InlineData(1, 0, 0)]
+        [InlineData(0, -1, 0)]
+        [InlineData(1, 2, 0)]
+        [InlineData(-0.28f, 0, 0.01f)]
+        public async Task EqualDisplayedSizesWithOffset_DoNotPromptInMaterialDialog(float dx, float dy, float growth)
+        {
+            string file = Path.Combine(_testRoot, "等尺寸偏移.pdf");
+            using (var pdf = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfWriter(file)))
+            {
+                var page = pdf.AddNewPage(new iText.Kernel.Geom.PageSize(200, 120));
+                page.SetCropBox(new iText.Kernel.Geom.Rectangle(dx, dy, 200 + growth, 120 + growth));
+            }
+
+            var inspection = new PdfInspectorService().InspectPdf(file);
+            Assert.Contains(inspection.Issues, issue => issue.Type == IssueType.OutOfBounds && issue.BoxType == "CropBox");
+            using var form = new MaterialSelectFormModern(new List<string> { "PET" },
+                file, "test", 1, "70.6", "42.3", null, -1, -1, -1, -1, "1");
+            form.SetPendingFiles(new[] { file });
+            form.Location = new Point(-4000, -4000);
+            form.Show();
+            form.ToggleBatchFileListPanel(true);
+            await form.LoadBatchPageBoxChoicesAsync(form.BatchFileItems);
+            var item = Assert.Single(form.BatchFileItems);
+            Assert.Equal(PdfPageBoxSource.Automatic, item.PageBoxSource);
+            Assert.Null(item.PageBoxChoicePage);
+            form.UpdatePageBoxChoiceFromInspection(inspection);
+            Assert.Equal(PdfPageBoxSource.Automatic, form.SelectedPageBoxSource);
+            Assert.False(form.Controls.Find("pnlPageBoxChoiceCard", true).Single().Visible);
+        }
+
+        [Fact]
+        public void MixedDocument_UsesLaterSizeMismatchInsteadOfEarlierOffsetOnly()
+        {
+            string file = Path.Combine(_testRoot, "先偏移后尺寸差异.pdf");
+            using (var pdf = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfWriter(file)))
+            {
+                pdf.AddNewPage(new iText.Kernel.Geom.PageSize(200, 120))
+                    .SetCropBox(new iText.Kernel.Geom.Rectangle(1, 0, 200, 120));
+                pdf.AddNewPage(new iText.Kernel.Geom.PageSize(200, 120))
+                    .SetCropBox(new iText.Kernel.Geom.Rectangle(0, 0, 180, 110));
+            }
+            var inspection = new PdfInspectorService().InspectPdf(file);
+            var issue = BatchPageBoxSelectionService.GetChoiceIssue(inspection);
+            Assert.Equal(2, issue.PageNumber);
+            Assert.Equal(IssueType.DifferentPageBoxes, issue.Type);
+        }
+
+        [Fact]
+        public void SameFinishedSize_WithDifferentBoxDimensions_ShowsOriginalBoxSizes()
+        {
+            var page = new PageBoxInfo
+            {
+                MediaBox = new BoxDimension { IsDefined = true, Right = 200, Top = 120 },
+                CropBox = new BoxDimension { IsDefined = true, Right = 120, Top = 200 }
+            };
+            var item = new BatchFileItem { PageBoxChoicePage = page,
+                MediaBoxFinalDimensions = "70.6x42.3", CropBoxFinalDimensions = "70.6x42.3" };
+            Assert.Equal("框 70.6×42.3", BatchPageBoxChoiceCell.GetDimensionText(item, PdfPageBoxSource.MediaBox));
+            Assert.Equal("框 42.3×70.6", BatchPageBoxChoiceCell.GetDimensionText(item, PdfPageBoxSource.CropBox));
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr buttons, IntPtr position);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetKeyboardState(byte[] state);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetKeyboardState(byte[] state);
+
+        [WinFormsTheory]
+        [InlineData(nameof(BatchFileItem.SerialNumber))]
+        [InlineData(nameof(BatchFileItem.FileName))]
+        [InlineData(nameof(BatchFileItem.Quantity))]
+        public void ScrolledBatchClick_ShouldKeepVisibleRowUnderMouse(string property)
+        {
+            using var form = new MaterialSelectFormModern(new List<string> { "PET" },
+                "", "滚动选行", 1, "80", "45", null, -1, -1, -1, -1, "1");
+            form.SetPendingFiles(Enumerable.Range(1, 50).Select(i => Path.Combine(_testRoot, i + ".txt")));
+            form.Location = new Point(-4000, -4000);
+            form.Show();
+            form.ToggleBatchFileListPanel(true);
+            Application.DoEvents();
+
+            var grid = GetGroupGrid(form);
+            var viewport = (Panel)form.Controls.Find("pnlCardsContainer", true).Single();
+            int column = grid.Columns.Cast<DataGridViewColumn>().Single(c => c.DataPropertyName == property).Index;
+            Assert.True(form.Controls.Find("orderNumberTextBox", true).Single().Focus());
+            viewport.AutoScrollPosition = new Point(0, grid.GetCellDisplayRectangle(column, 35, false).Top - 80);
+            Point offset = viewport.AutoScrollPosition;
+            Assert.True(offset.Y < 0);
+
+            void Click(int row, Keys modifier = Keys.None)
+            {
+                var bounds = grid.GetCellDisplayRectangle(column, row, false);
+                var screen = grid.PointToScreen(new Point(bounds.Left + 8, bounds.Top + 10));
+                Assert.True(viewport.ClientRectangle.Contains(viewport.PointToClient(screen)));
+                IntPtr Position()
+                {
+                    Point p = grid.PointToClient(screen);
+                    return (IntPtr)((p.Y << 16) | (p.X & 0xffff));
+                }
+                var original = new byte[256];
+                Assert.True(GetKeyboardState(original));
+                try
+                {
+                    var state = (byte[])original.Clone();
+                    state[(int)Keys.ControlKey] = (byte)(modifier == Keys.ControlKey ? 128 : 0);
+                    state[(int)Keys.ShiftKey] = (byte)(modifier == Keys.ShiftKey ? 128 : 0);
+                    Assert.True(SetKeyboardState(state));
+                    int flags = modifier == Keys.ControlKey ? 8 : modifier == Keys.ShiftKey ? 4 : 0;
+                    SendMessage(grid.Handle, 0x0201, (IntPtr)(flags | 1), Position());
+                    Point pressedOffset = viewport.AutoScrollPosition;
+                    SendMessage(grid.Handle, 0x0202, (IntPtr)flags, Position());
+                    Application.DoEvents();
+                    Assert.Equal(offset, pressedOffset);
+                    Assert.Equal(offset, viewport.AutoScrollPosition);
+                }
+                finally
+                {
+                    SetKeyboardState(original);
+                }
+            }
+
+            Click(35);
+            Assert.Same(grid.Rows[35].Cells[column], grid.CurrentCell);
+            if (property == nameof(BatchFileItem.SerialNumber))
+            {
+                void AssertSelectedRows(params int[] rows)
+                {
+                    Assert.Equal(rows, grid.Rows.Cast<DataGridViewRow>()
+                        .Where(r => ((BatchFileItem)r.DataBoundItem).IsSelected).Select(r => r.Index));
+                    Assert.Equal(rows.Length * grid.ColumnCount, grid.SelectedCells.Count);
+                }
+                AssertSelectedRows(35);
+                Click(36, Keys.ControlKey);
+                AssertSelectedRows(35, 36);
+                Click(36, Keys.ControlKey);
+                AssertSelectedRows(35);
+                Click(39, Keys.ShiftKey);
+                AssertSelectedRows(36, 37, 38, 39);
+            }
+            SendMessage(grid.Handle, 0x0100, (IntPtr)Keys.Down, IntPtr.Zero);
+            Assert.Equal(property == nameof(BatchFileItem.SerialNumber) ? 40 : 36, grid.CurrentCell.RowIndex);
         }
 
         [WinFormsFact]
@@ -670,6 +1061,64 @@ namespace WindowsFormsApp3.Tests.Forms
                 form.ToggleBatchFileListPanel(false);
                 Assert.Equal(PdfPageBoxSource.MediaBox, form.SelectedPageBoxSource);
             }
+        }
+
+        [WinFormsFact]
+        public async Task LockedBatchRows_WriteOwnDirectoryAndRoundedCutline()
+        {
+            string input = CreateBatchPdf("同一源文件.pdf", false);
+            string lockedFolder = Path.Combine(_testRoot, "锁定输出");
+            string linkedFolder = Directory.CreateDirectory(Path.Combine(_testRoot, "联动输出")).FullName;
+            var items = Enumerable.Range(0, 3).Select(i => new BatchFileItem
+            {
+                FilePath = input, FileName = Path.GetFileName(input), Quantity = "1",
+                SerialNumber = "1", PageBoxSource = PdfPageBoxSource.CropBox,
+                IsLocked = i < 2, Material = "PET", Process = "", MaterialType = "平张", LayoutPattern = "折手",
+                Shape = "RoundRect", RoundRadius = "3", LockedShapeSelected = true, ExportPath = lockedFolder
+            }).ToList();
+            var selection = new MaterialSelectionResult
+            {
+                BatchItems = items, ExportPath = linkedFolder, SelectedMaterial = "PP", Process = "覆膜",
+                IsShapeSelected = false, CornerRadius = "0", ImpositionMaterialType = "RollMaterial",
+                Dimensions = "98x49", SelectedTetBleed = 2, CopyCount = 1, DuplicateCount = 1,
+                EnableImposition = true, LayoutMode = LayoutMode.Continuous,
+                TemporaryImpositionParameters = new TemporaryImpositionParameters
+                {
+                    PaperWidth = 320, PaperHeight = 450, FixedWidth = 320, MinLength = 450,
+                    Strategy = ImpositionLayoutStrategy.FixedGrid, RequestedRows = 1, RequestedColumns = 2
+                }
+            };
+            var view = new Moq.Mock<IFileRenamePanelView>();
+            var outputRows = new System.ComponentModel.BindingList<FileRenameInfo>();
+            view.SetupGet(v => v.FileList).Returns(outputRows);
+            using var window = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+                Location = new Point(-4000, -4000) };
+            window.Show();
+            var presenter = new FileRenamePanelPresenter(view.Object);
+            var method = typeof(FileRenamePanelPresenter).GetMethod("ProcessApplyToAllBatchAsync",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            await (Task)method.Invoke(presenter, new object[] { selection });
+            view.Verify(v => v.UpdateStatus(Moq.It.Is<string>(s => s.Contains("成功 3"))), Moq.Times.Once);
+            Assert.Equal(2, Directory.GetFiles(lockedFolder, "*.pdf").Length);
+            Assert.Equal(3, outputRows.Count);
+            Assert.All(outputRows.Where(row => Path.GetDirectoryName(row.FullPath) == lockedFolder), row =>
+            {
+                Assert.Equal("PET", row.Material);
+                Assert.Equal("", row.Process);
+                Assert.Equal("平张", row.ImpositionMode);
+            });
+            foreach (var path in Directory.GetFiles(lockedFolder, "*.pdf"))
+            {
+                using var doc = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfReader(path));
+                Assert.Equal(2, doc.GetNumberOfPages());
+                Assert.NotNull(doc.GetCatalog().GetPdfObject().Get(iText.Kernel.Pdf.PdfName.OCProperties));
+                string commands = System.Text.Encoding.ASCII.GetString(doc.GetPage(1).GetContentBytes());
+                Assert.Contains(" c", commands);
+            }
+            using var linked = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfReader(
+                Assert.Single(Directory.GetFiles(linkedFolder, "*.pdf"))));
+            Assert.Equal(1, linked.GetNumberOfPages());
+            Assert.Null(linked.GetCatalog().GetPdfObject().Get(iText.Kernel.Pdf.PdfName.OCProperties));
         }
 
         [WinFormsFact]

@@ -10,10 +10,19 @@ namespace WindowsFormsApp3.Services
     {
         public static PageBoxIssue GetChoiceIssue(PdfInspectorInfo inspection)
         {
-            return inspection?.Issues?.FirstOrDefault(issue => issue.Type == IssueType.OutOfBounds &&
-                string.Equals(issue.BoxType, "CropBox", StringComparison.OrdinalIgnoreCase))
-                ?? inspection?.Issues?.FirstOrDefault(issue => issue.Type == IssueType.DifferentPageBoxes &&
-                    string.Equals(issue.BoxType, "CropBox", StringComparison.OrdinalIgnoreCase));
+            if (inspection?.Issues == null || inspection.Issues.Count == 0 || inspection.AllPageBoxes == null)
+                return null;
+
+            // 材料选择框只提示成品基准宽高有差异的页。坐标差异仍可在 PDF 检查器中查看。
+            var sizeMismatchPages = inspection.AllPageBoxes
+                .Where(page => page.MediaBox?.IsDefined == true && page.CropBox?.IsDefined == true &&
+                    !PdfInspectorService.HaveSameDisplayedDimensions(page.MediaBox, page.CropBox))
+                .Select(page => page.PageNumber).ToHashSet();
+
+            var candidates = inspection.Issues.Where(issue => sizeMismatchPages.Contains(issue.PageNumber) &&
+                string.Equals(issue.BoxType, "CropBox", StringComparison.OrdinalIgnoreCase));
+            return candidates.FirstOrDefault(issue => issue.Type == IssueType.OutOfBounds)
+                ?? candidates.FirstOrDefault(issue => issue.Type == IssueType.DifferentPageBoxes);
         }
 
         public static void ApplyInspection(BatchFileItem item, PdfInspectorInfo inspection)

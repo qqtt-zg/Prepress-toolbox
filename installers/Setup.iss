@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.7.5
-AppVerName=大诚重命名工具 v2.7.5
+AppVersion=2.7.14
+AppVerName=大诚重命名工具 v2.7.14
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.7.5更新内容：材料选择框排版参数看板(Card 5)审美与可用性重构；落实方案A弹性列宽分配(尺寸列加宽至24%/80px，彻底根治尺寸截断)；角度与尺寸数值水平居中严格垂直对齐标题中心线；形状与角度微型胶囊精巧缩小并稳定停靠于数值右下角；排版参数文字统一沉稳经典蓝与深墨色阶；100%保留软件原版彩色微光与黑白亮银金属高光背景效果。
+AppComments=V2.7.14 更新内容：修复材料选择框批量确认时，右侧按版增量在暂无有效布局数时弹窗拦截的问题。批量处理按左侧列表的数量执行，单款处理继续使用右侧增量。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.7.5_安装包
+OutputBaseFilename=大诚重命名工具_v2.7.14_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

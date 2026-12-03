@@ -79,14 +79,86 @@ namespace WindowsFormsApp3.Tests.Forms
         }
 
         [StaFact]
-        public void NewMaterialTask_ShouldUseSavedDefaultEnabledState()
+        public void NewMaterialTaskWithoutLastChoice_ShouldUseSavedDefaultEnabledState()
         {
-            AppSettings.EnableImpositionChecked = false;
             AppSettings.Set("Imposition_Enabled", true);
             using (var form = new MaterialSelectFormModern(new List<string> { "PET" }, @"C:\test\Job_90x80mm.pdf", "Job", 1,
                 "90", "80", null, -1, -1, -1, -1, "A01"))
             {
                 Assert.True(form.GetIsImpositionEnabled());
+            }
+        }
+
+        [StaTheory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ReopenedMaterialTask_ShouldUseLastConfirmedImpositionChoice(bool lastChoice)
+        {
+            AppSettings.Set("Imposition_Enabled", !lastChoice);
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var save = typeof(MaterialSelectFormModern).GetMethod("SaveImpositionControlStates", flags);
+            var restore = typeof(MaterialSelectFormModern).GetMethod("LoadImpositionControlStates", flags);
+
+            using (var form = new MaterialSelectFormModern(new List<string> { "PET" }, @"C:\test\Job_90x80mm.pdf", "Job", 1,
+                "90", "80", null, -1, -1, -1, -1, "A01"))
+            {
+                var checkbox = Assert.IsType<AntdUI.Checkbox>(form.Controls.Find("enableImpositionCheckbox", true).Single());
+                checkbox.Checked = lastChoice;
+                save.Invoke(form, null);
+            }
+
+            AppSettings.ResetForTesting();
+            AppSettings.Initialize(new FileLogger(Path.Combine(_testRoot, "imposition-reopened.log")));
+
+            Assert.Equal(!lastChoice, new ImpositionSettingsService().Load().Enabled);
+            using (var form = new MaterialSelectFormModern(new List<string> { "PET" }, @"C:\test\Next_90x80mm.pdf", "Next", 1,
+                "90", "80", null, -1, -1, -1, -1, "A02"))
+            {
+                Assert.Equal(lastChoice, form.GetIsImpositionEnabled());
+                restore.Invoke(form, null);
+                Assert.Equal(lastChoice, form.GetIsImpositionEnabled());
+            }
+        }
+
+        [WinFormsTheory]
+        [InlineData(true, true, "")]
+        [InlineData(true, true, "30")]
+        [InlineData(false, false, "30")]
+        public void Confirm_ShouldUseBatchQuantitiesOrSingleFileIncrementAccordingToScope(
+            bool batch, bool byPlates, string rightQuantity)
+        {
+            AppSettings.Set("LastSelectedExportPath", _testRoot);
+            AppSettings.Set("LastSelectedTetBleed", "0");
+            AppSettings.Set("Imposition_Enabled", false);
+            AppSettings.SingleFileIncrementByPlates = byPlates;
+            using var form = new MaterialSelectFormModern(new List<string> { "PET" }, "", "数量确认", 1,
+                "82", "42", null, -1, -1, -1, -1, "1");
+            form.SetPendingFiles(new[] { Path.Combine(_testRoot, "第一款.txt"), Path.Combine(_testRoot, "第二款.txt") });
+            form.Show();
+            form.ToggleBatchFileListPanel(true);
+            if (!batch) form.ToggleBatchFileListPanel(false);
+            Application.DoEvents();
+
+            var items = form.BatchFileItems;
+            items[0].Quantity = "12";
+            items[1].Quantity = "25";
+            Control Find(string name) => form.Controls.Find(name, true).Single();
+            Find("quantityTextBox").Text = rightQuantity;
+            Find("incrementTextBox").Text = "8";
+            Assert.False(form.GetIsImpositionEnabled());
+
+            ((IButtonControl)Find("confirmButton")).PerformClick();
+            Assert.Equal(DialogResult.OK, form.DialogResult);
+            Assert.Equal(batch, form.IsApplyToAll);
+            Assert.Equal(new[] { "12", "25" }, items.Select(item => item.Quantity));
+            if (batch)
+            {
+                Assert.Equal(0, form.Increment);
+            }
+            else
+            {
+                Assert.Equal("38", form.Quantity);
+                Assert.Equal(8, form.Increment);
             }
         }
 

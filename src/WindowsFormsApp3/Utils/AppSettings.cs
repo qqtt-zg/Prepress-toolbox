@@ -347,6 +347,9 @@ namespace WindowsFormsApp3.Utils
             set => Instance.EnableImpositionChecked = value;
         }
 
+        internal static bool MaterialFormImpositionEnabled =>
+            (Get(nameof(EnableImpositionChecked)) as bool?) ?? GetValue<bool>("Imposition_Enabled");
+
         public static string LastMaterialType
         {
             get => Instance.LastMaterialType;
@@ -514,6 +517,53 @@ namespace WindowsFormsApp3.Utils
         {
             get => GetValue<int>("FileReadyTimeoutLargeThresholdMb", 300);
             set => SetValue("FileReadyTimeoutLargeThresholdMb", value);
+        }
+
+        /// <summary>
+        /// 材料选择框“从文件名提取数量”的单位配置（多个单位用英文逗号分隔，默认“张”）
+        /// </summary>
+        public static string BatchExtractQuantityUnits
+        {
+            get => BatchQuantityExtractionService.ResolveUnitsSettingOrDefault(
+                GetValue<string>("BatchExtractQuantityUnits", BatchQuantityExtractionService.DefaultUnitsSetting));
+            set => SetValue("BatchExtractQuantityUnits",
+                BatchQuantityExtractionService.ResolveUnitsSettingOrDefault(value));
+        }
+
+        /// <summary>
+        /// 单文件模式数量增量是否按版数计算（false=按个数，true=按版数×布局数）
+        /// </summary>
+        public static bool SingleFileIncrementByPlates
+        {
+            get => GetValue<bool>("SingleFileIncrementByPlates", false);
+            set => SetValue("SingleFileIncrementByPlates", value);
+        }
+
+        /// <summary>
+        /// 左侧批量列表“按当前数量批量增量”弹窗上次选择的模式（false=按个数，true=按版数）
+        /// </summary>
+        public static bool BatchAdjustQuantityByPlates
+        {
+            get => GetValue<bool>("BatchAdjustQuantityByPlates", false);
+            set => SetValue("BatchAdjustQuantityByPlates", value);
+        }
+
+        /// <summary>
+        /// 左侧批量列表“按当前数量批量增量”弹窗上次输入的按个数增减值
+        /// </summary>
+        public static int BatchAdjustQuantityPieceDelta
+        {
+            get => GetValue<int>("BatchAdjustQuantityPieceDelta", 100);
+            set => SetValue("BatchAdjustQuantityPieceDelta", value);
+        }
+
+        /// <summary>
+        /// 左侧批量列表“按当前数量批量增量”弹窗上次输入的按版数增减值
+        /// </summary>
+        public static int BatchAdjustQuantityPlateDelta
+        {
+            get => GetValue<int>("BatchAdjustQuantityPlateDelta", 1);
+            set => SetValue("BatchAdjustQuantityPlateDelta", value);
         }
 
         /// <summary>

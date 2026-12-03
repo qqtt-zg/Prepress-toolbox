@@ -27,6 +27,62 @@ namespace WindowsFormsApp3
         private bool _batchLayoutRefreshRequested = false;
         private bool _isRenderingGroupCards;
 
+        private sealed class BatchCardsViewport : System.Windows.Forms.Panel
+        {
+            protected override Point ScrollToControl(Control activeControl)
+            {
+                // 鼠标已命中可见行，获得焦点时滚到整张表的顶部会改变松键时命中的文件。
+                if (activeControl is BatchGroupGrid grid && grid.ProcessingMousePress)
+                {
+                    return DisplayRectangle.Location;
+                }
+                return base.ScrollToControl(activeControl);
+            }
+        }
+
+        private sealed class BatchGroupGrid : DataGridView
+        {
+            public bool ProcessingMousePress { get; private set; }
+            public event Action<int, bool> SerialRowPressed;
+
+            protected override void WndProc(ref Message message)
+            {
+                const int leftDown = 0x0201, leftDoubleClick = 0x0203;
+                const int rightDown = 0x0204, rightDoubleClick = 0x0206;
+                if (message.Msg != leftDown && message.Msg != leftDoubleClick &&
+                    message.Msg != rightDown && message.Msg != rightDoubleClick)
+                {
+                    base.WndProc(ref message);
+                    return;
+                }
+
+                ProcessingMousePress = true;
+                try
+                {
+                    base.WndProc(ref message);
+                }
+                finally
+                {
+                    ProcessingMousePress = false;
+                }
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                // 默认的单元格选择会改变序号格；Ctrl 增减选必须读取按下前的整行状态。
+                var hit = HitTest(e.X, e.Y);
+                bool serialPress = e.Button == MouseButtons.Left && hit.RowIndex >= 0 && hit.ColumnIndex >= 0 &&
+                    Columns[hit.ColumnIndex].DataPropertyName == nameof(BatchFileItem.SerialNumber);
+                bool wasSelected = serialPress && (ModifierKeys & Keys.Control) != 0 &&
+                    Rows[hit.RowIndex].Cells.Cast<DataGridViewCell>().All(cell => cell.Selected);
+                base.OnMouseDown(e);
+                if (serialPress)
+                {
+                    SerialRowPressed?.Invoke(hit.RowIndex, wasSelected);
+                }
+            }
+        }
+
         private sealed class GroupDragPayload
         {
             public string SourceGroupId { get; set; }
@@ -454,6 +510,8 @@ namespace WindowsFormsApp3
 
                     if (isPreserve)
                     {
+                        item.LockedShapeSelected = GetIsShapeSelected();
+                        item.RoundRadius = RoundRadius.ToString();
                         item.IsPreserveJob = true;
                         item.IsLocked = true;
                         item.Material = extractedMat;
@@ -485,7 +543,7 @@ namespace WindowsFormsApp3
                                 Shape = item.Shape ?? "RightAngle",
                                 RoundRadius = item.RoundRadius ?? "0",
                                 ImpositionMode = "历史锁定",
-                                ExportPath = SelectedExportPath ?? item.ExportPath ?? ""
+                                ExportPath = string.IsNullOrWhiteSpace(item.ExportPath) ? ResolveBatchExportPath() : item.ExportPath
                             };
                             groupsDict[groupKey] = grp;
                         }
@@ -508,7 +566,7 @@ namespace WindowsFormsApp3
                 if (unassignedItems.Count > 0)
                 {
                     string newGroupKey = "NEW_JOB_GROUP";
-                    var currentMat = SelectedMaterial ?? "未指派材料";
+                    var currentMat = SelectedMaterial ?? "";
                     var currentProc = FixedField ?? "";
                     var currentShape = SelectedShape.ToString();
                     var currentRadius = RoundRadius.ToString();
@@ -732,6 +790,8 @@ namespace WindowsFormsApp3
                 if (item == null) return null;
                 if (enableImpositionCheckbox?.Checked != true) return null;
                 if (!Visible || !item.PageBoxSource.HasValue) return "-";
+                var pageBoxSource = item.PageBoxSource.Value;
+                bool addPdfLayers = item.ResolveShape(SelectedShape, RoundRadius, GetIsShapeSelected()).Selected;
 
                 string materialType = !string.IsNullOrEmpty(item.MaterialType)
                     ? item.MaterialType
@@ -748,7 +808,7 @@ namespace WindowsFormsApp3
                     try
                     {
                         pdfInfo = await _impositionService.AnalyzePdfFileAsync(item.FilePath,
-                            item.PageBoxSource ?? PdfPageBoxSource.Automatic, item.PageBoxReferencePage);
+                            pageBoxSource, item.PageBoxReferencePage);
                     }
                     catch (Exception ex)
                     {
@@ -780,6 +840,8 @@ namespace WindowsFormsApp3
                         Errors = new List<WindowsFormsApp3.Utils.PageBoxError>()
                     };
                 }
+
+                pdfInfo = ImpositionService.GetPdfInfoForOutputLayout(pdfInfo, addPdfLayers, pageBoxSource);
 
                 ImpositionResult result = null;
                 if (config is RollMaterialConfiguration rollConfig)
@@ -822,6 +884,7 @@ namespace WindowsFormsApp3
             }
 
             if (TryRefreshExistingBatchGroups()) return;
+            RefreshBatchQuantityToolbar();
 
             bool redrawSuspended = false;
             try
@@ -944,7 +1007,7 @@ namespace WindowsFormsApp3
 
         private DataGridView CreateGroupDataGridView(BatchProcessGroup grp)
         {
-            var dgv = new DataGridView
+            var dgv = new BatchGroupGrid
             {
                 Tag = grp,
                 BackgroundColor = Color.White,
@@ -964,7 +1027,8 @@ namespace WindowsFormsApp3
                 RowTemplate = { Height = 28 },
                 ColumnHeadersHeight = 26,
                 ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-                ScrollBars = ScrollBars.None
+                AllowUserToResizeColumns = true,
+                ScrollBars = ScrollBars.Horizontal
             };
 
             // 抑制底层 CurrencyManager 换行/删行过程中的越界系统弹框
@@ -988,8 +1052,7 @@ namespace WindowsFormsApp3
                 DataPropertyName = "FileName",
                 HeaderText = "文件名",
                 Width = 160,
-                ReadOnly = true,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
+                ReadOnly = true
             };
             var colOrder = new DataGridViewTextBoxColumn
             {
@@ -1034,6 +1097,7 @@ namespace WindowsFormsApp3
             dgv.Columns.Add(colPageCount);
             dgv.Columns.Add(colDim);
             dgv.Columns.Add(colLayout);
+            InitializeBatchColumnWidths(dgv);
 
             var bindingList = new BindingList<BatchFileItem>(grp.Items.ToList());
             dgv.DataSource = bindingList;
@@ -1045,6 +1109,7 @@ namespace WindowsFormsApp3
                 if (!_isRenderingGroupCards)
                 {
                     SyncBatchGridSelectionState(dgv, bindingList);
+                    RefreshBatchQuantityToolbar();
                 }
             };
 
@@ -1059,6 +1124,29 @@ namespace WindowsFormsApp3
 
             int anchorRowIndex = 0;
             Rectangle dragBox = Rectangle.Empty;
+            dgv.SerialRowPressed += (rowIndex, wasSelected) =>
+            {
+                if ((ModifierKeys & Keys.Shift) != 0)
+                {
+                    SelectBatchGridRows(dgv, anchorRowIndex, rowIndex);
+                }
+                else
+                {
+                    anchorRowIndex = rowIndex;
+                    if ((ModifierKeys & Keys.Control) != 0)
+                    {
+                        foreach (DataGridViewCell cell in dgv.Rows[rowIndex].Cells)
+                        {
+                            cell.Selected = !wasSelected;
+                        }
+                    }
+                    else
+                    {
+                        SelectBatchGridRow(dgv, rowIndex, false);
+                    }
+                }
+                SyncBatchGridSelectionState(dgv, bindingList);
+            };
             dgv.MouseDown += (s, e) =>
             {
                 dragBox = Rectangle.Empty;
@@ -1100,29 +1188,6 @@ namespace WindowsFormsApp3
 
                 if (colProp == nameof(BatchFileItem.SerialNumber))
                 {
-                    // 序号列：整行单选、Shift 连续区域连选、Ctrl 离散增减选
-                    if (isShift)
-                    {
-                        SelectBatchGridRows(dgv, anchorRowIndex, hit.RowIndex);
-                        SyncBatchGridSelectionState(dgv, bindingList);
-                    }
-                    else if (isCtrl)
-                    {
-                        anchorRowIndex = hit.RowIndex;
-                        bool rowAlreadySelected = dgv.Rows[hit.RowIndex].Cells.Cast<DataGridViewCell>().All(c => c.Selected);
-                        foreach (DataGridViewCell c in dgv.Rows[hit.RowIndex].Cells)
-                        {
-                            c.Selected = !rowAlreadySelected;
-                        }
-                        SyncBatchGridSelectionState(dgv, bindingList);
-                    }
-                    else
-                    {
-                        anchorRowIndex = hit.RowIndex;
-                        SelectBatchGridRow(dgv, hit.RowIndex, false);
-                        SyncBatchGridSelectionState(dgv, bindingList);
-                    }
-
                     // 核心修复：按住 Shift 或 Control 进行多选时，绝对禁止启动拖拽，杜绝 OLE 拖拽光标与阴影异常
                     if (keepMultiSelection || grp.IsLocked)
                     {
@@ -1268,32 +1333,7 @@ namespace WindowsFormsApp3
                     bool keepMultiSelection = isShift || isCtrl;
                     string colProp = dgv.Columns[e.ColumnIndex].DataPropertyName;
 
-                    if (colProp == nameof(BatchFileItem.SerialNumber))
-                    {
-                        if (isShift)
-                        {
-                            SelectBatchGridRows(dgv, anchorRowIndex, e.RowIndex);
-                            SyncBatchGridSelectionState(dgv, bindingList);
-                        }
-                        else if (isCtrl)
-                        {
-                            anchorRowIndex = e.RowIndex;
-                            bool rowAlreadySelected = dgv.Rows[e.RowIndex].Cells.Cast<DataGridViewCell>().All(c => c.Selected);
-                            foreach (DataGridViewCell c in dgv.Rows[e.RowIndex].Cells)
-                            {
-                                c.Selected = !rowAlreadySelected;
-                            }
-                            SyncBatchGridSelectionState(dgv, bindingList);
-                        }
-                        else
-                        {
-                            ClearSelectionsOutsideGrid(dgv);
-                            anchorRowIndex = e.RowIndex;
-                            SelectBatchGridRow(dgv, e.RowIndex, false);
-                            SyncBatchGridSelectionState(dgv, bindingList);
-                        }
-                    }
-                    else if (colProp == "Quantity")
+                    if (colProp == "Quantity")
                     {
                         if (!keepMultiSelection)
                         {
@@ -1339,7 +1379,12 @@ namespace WindowsFormsApp3
 
             dgv.ColumnHeaderMouseClick += (s, e) =>
             {
-                if (e.ColumnIndex >= 0 && e.ColumnIndex < dgv.Columns.Count)
+                if (e.ColumnIndex < 0 || e.ColumnIndex >= dgv.Columns.Count) return;
+                if (e.Button == MouseButtons.Right)
+                {
+                    ShowBatchColumnWidthMenu(dgv);
+                }
+                else if (e.Button == MouseButtons.Left)
                 {
                     string prop = dgv.Columns[e.ColumnIndex].DataPropertyName;
                     SortBatchFilesByProperty(prop, GetNextBatchSortDirection(prop));
@@ -1573,30 +1618,33 @@ namespace WindowsFormsApp3
             return selectedList;
         }
 
+        private string ResolveBatchExportPath()
+        {
+            var path = SelectedExportPath ?? AppSettings.LastExportPath;
+            if (!string.IsNullOrWhiteSpace(path)) return path;
+            var defaultPath = AppSettings.Instance.LastOutputDir;
+            return string.IsNullOrWhiteSpace(defaultPath)
+                ? Path.Combine(AppDataPathManager.AppRootDirectory, "Output") : defaultPath;
+        }
+
         public void ToggleGroupLock(BatchProcessGroup grp)
         {
-            if (grp == null) return;
+            if (grp == null || grp.IsPreserveGroup) return;
             try
             {
-                grp.IsLocked = !grp.IsLocked;
-                if (string.IsNullOrEmpty(grp.ExportPath))
+                if (!grp.IsLocked)
                 {
-                    grp.ExportPath = SelectedExportPath ?? "";
+                    SyncCurrentSelectionsToActiveGroup();
+                    grp.ExportPath = ResolveBatchExportPath();
                 }
+                grp.IsLocked = !grp.IsLocked;
                 foreach (var item in grp.Items)
                 {
+                    if (grp.IsLocked) item.ExportPath = grp.ExportPath;
                     item.IsLocked = grp.IsLocked;
-                    if (string.IsNullOrEmpty(item.ExportPath))
-                    {
-                        item.ExportPath = grp.ExportPath;
-                    }
-                    var globalItem = _batchItems.FirstOrDefault(b => b.FilePath == item.FilePath);
-                    if (globalItem != null)
-                    {
-                        globalItem.IsLocked = grp.IsLocked;
-                        globalItem.ExportPath = item.ExportPath;
-                    }
+                    item.LockedShapeSelected = grp.IsLocked ? GetIsShapeSelected() : (bool?)null;
                 }
+                if (!grp.IsLocked) SyncCurrentSelectionsToActiveGroup();
                 RefreshGroupSummaryHeader();
                 RenderGroupCards();
                 dgvBatchFiles?.Refresh();
@@ -1709,73 +1757,30 @@ namespace WindowsFormsApp3
                 var selectedItems = GetSelectedBatchItems();
                 if (selectedItems.Count == 0) return;
 
-                var currentMat = SelectedMaterial ?? "未指派材料";
-                var currentProc = FixedField ?? "";
-                var currentShape = SelectedShape.ToString();
-                var currentRadius = RoundRadius.ToString();
-                var currentExportPath = SelectedExportPath ?? "";
-                var currentColorMode = string.IsNullOrEmpty(ColorMode) ? "彩色" : ColorMode;
-                var currentFilmType = FilmType ?? "";
-                var currentMaterialType = (rollMaterialRadioButton != null && rollMaterialRadioButton.Checked) ? "卷装" : "平张";
-                var currentLayoutPattern = (foldingLayoutRadioButton != null && foldingLayoutRadioButton.Checked) ? "折手" : "连拼";
-
-                var newGroup = new BatchProcessGroup
+                var selected = new HashSet<BatchFileItem>(selectedItems);
+                if (selected.Any(item => item.IsLocked || item.IsPreserveJob) ||
+                    _processGroups.Any(group => (group.IsLocked || group.IsPreserveGroup) && group.Items.Any(selected.Contains)))
                 {
-                    GroupId = Guid.NewGuid().ToString("N"),
-                    GroupName = $"【{ToChineseNumber(_processGroups.Count + 1)}组】",
-                    IsPreserveGroup = false,
-                    IsLocked = true,
-                    Material = currentMat,
-                    Process = currentProc,
-                    ColorMode = currentColorMode,
-                    FilmType = currentFilmType,
-                    MaterialType = currentMaterialType,
-                    LayoutPattern = currentLayoutPattern,
-                    Shape = currentShape,
-                    RoundRadius = currentRadius,
-                    ImpositionMode = "",
-                    ExportPath = currentExportPath
-                };
+                    if (Visible) AntdUI.Message.warn(this, "选中项包含锁定文件，请只选择联动组中的文件", autoClose: 3);
+                    return;
+                }
 
-                foreach (var sel in selectedItems)
+                var newGroup = CreateLinkedProcessGroup();
+                newGroup.Material = SelectedMaterial ?? "";
+                newGroup.IsLocked = true;
+                newGroup.ExportPath = ResolveBatchExportPath();
+                // 同一 PDF 可以匹配多行 Excel；分组以行对象为单位。
+                foreach (var group in _processGroups)
                 {
-                    foreach (var g in _processGroups)
-                    {
-                        g.Items.RemoveAll(i => i.FilePath == sel.FilePath);
-                    }
-
-                    sel.GroupId = newGroup.GroupId;
-                    sel.GroupName = newGroup.GroupName;
-                    sel.Material = currentMat;
-                    sel.Process = currentProc;
-                    sel.ColorMode = currentColorMode;
-                    sel.FilmType = currentFilmType;
-                    sel.MaterialType = currentMaterialType;
-                    sel.LayoutPattern = currentLayoutPattern;
-                    sel.Shape = currentShape;
-                    sel.RoundRadius = currentRadius;
-                    sel.ExportPath = currentExportPath;
-                    sel.IsLocked = true;
-                    sel.IsSelected = false; // 分组后取消选中
-                    newGroup.Items.Add(sel);
-
-                    var globalItem = _batchItems.FirstOrDefault(b => b.FilePath == sel.FilePath);
-                    if (globalItem != null)
-                    {
-                        globalItem.GroupId = sel.GroupId;
-                        globalItem.GroupName = sel.GroupName;
-                        globalItem.Material = sel.Material;
-                        globalItem.Process = sel.Process;
-                        globalItem.ColorMode = sel.ColorMode;
-                        globalItem.FilmType = sel.FilmType;
-                        globalItem.MaterialType = sel.MaterialType;
-                        globalItem.LayoutPattern = sel.LayoutPattern;
-                        globalItem.Shape = sel.Shape;
-                        globalItem.RoundRadius = sel.RoundRadius;
-                        globalItem.ExportPath = sel.ExportPath;
-                        globalItem.IsLocked = true;
-                        globalItem.IsSelected = false;
-                    }
+                    group.Items.RemoveAll(selected.Contains);
+                }
+                foreach (var item in selectedItems)
+                {
+                    ApplyGroupValues(item, newGroup);
+                    item.IsLocked = true;
+                    item.LockedShapeSelected = GetIsShapeSelected();
+                    item.IsSelected = false;
+                    newGroup.Items.Add(item);
                 }
 
                 _processGroups.RemoveAll(g => g.Items.Count == 0);
@@ -1800,12 +1805,10 @@ namespace WindowsFormsApp3
 
                 foreach (var item in selectedItems)
                 {
+                    if (item.IsPreserveJob || _processGroups.Any(g => g.IsLocked && g.Items.Contains(item))) continue;
                     item.IsLocked = !item.IsLocked;
-                    var globalItem = _batchItems.FirstOrDefault(b => b.FilePath == item.FilePath);
-                    if (globalItem != null)
-                    {
-                        globalItem.IsLocked = item.IsLocked;
-                    }
+                    if (item.IsLocked) item.ExportPath = ResolveBatchExportPath();
+                    item.LockedShapeSelected = item.IsLocked ? GetIsShapeSelected() : (bool?)null;
                 }
                 RefreshGroupSummaryHeader();
                 RenderGroupCards();
@@ -1930,9 +1933,12 @@ namespace WindowsFormsApp3
 
             if (colProp == "Quantity")
             {
+                string savedUnits = AppSettings.BatchExtractQuantityUnits;
+                menuItems.Add(new ContextMenuItemSpec("batch-extract-quantity", "从文件名提取数量") { ShortcutText = savedUnits });
+                menuItems.Add(new ContextMenuItemSpec("batch-config-extract-units", "设置提取单位..."));
+                menuItems.Add(ContextMenuItemSpec.Divider());
                 menuItems.Add(new ContextMenuItemSpec("batch-set-custom", "自定义数量..."));
                 menuItems.Add(new ContextMenuItemSpec("batch-adjust-quantity", "按当前数量批量增量..."));
-                menuItems.Add(new ContextMenuItemSpec("batch-extract-quantity", "从文件名提取数量..."));
                 menuItems.Add(ContextMenuItemSpec.Divider());
                 menuItems.Add(new ContextMenuItemSpec("batch-paste-quantity", "从剪贴板批量粘贴数量") { ShortcutText = "Ctrl+V" });
             }
@@ -1967,7 +1973,10 @@ namespace WindowsFormsApp3
                         ShowBatchAdjustQuantityDialog();
                         break;
                     case "batch-extract-quantity":
-                        ShowBatchExtractQuantityDialog();
+                        ExtractQuantitiesFromFileNamesDirect();
+                        break;
+                    case "batch-config-extract-units":
+                        ShowConfigureExtractQuantityUnitsDialog();
                         break;
                     case "batch-paste-quantity":
                         PasteQuantitiesFromClipboard();

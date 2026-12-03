@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using WindowsFormsApp3.Forms.Controls;
 using WindowsFormsApp3.Forms.Main;
@@ -11,6 +12,7 @@ using Xunit;
 
 namespace WindowsFormsApp3.Tests.Forms
 {
+    [Collection("AppSettingsSerial")]
     public class MaterialSelectFormThemeTests
     {
         public MaterialSelectFormThemeTests()
@@ -170,6 +172,82 @@ namespace WindowsFormsApp3.Tests.Forms
             }
         }
 
+        [StaFact]
+        public void EnsureTopMostOnOpen_WhenPreferenceDisabled_ShouldNotLeaveFormTopMost()
+        {
+            var previous = WindowsFormsApp3.Utils.AppSettings.MaterialFormTopMost;
+            try
+            {
+                WindowsFormsApp3.Utils.AppSettings.MaterialFormTopMost = false;
+                using (var form = CreateForm())
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-32000, -32000);
+                    form.Show();
+                    InvokeEnsureTopMostOnOpen(form);
+
+                    Assert.False(form.TopMost);
+                    Assert.False(IsNativeTopMost(form));
+                    Assert.True(form.ShowInTaskbar);
+                    Assert.True(HasAppWindowStyle(form));
+                }
+            }
+            finally
+            {
+                WindowsFormsApp3.Utils.AppSettings.MaterialFormTopMost = previous;
+                WindowsFormsApp3.Utils.AppSettings.CommitChanges();
+            }
+        }
+
+        [StaFact]
+        public void EnsureTopMostOnOpen_WhenPreferenceEnabled_ShouldKeepFormTopMost()
+        {
+            var previous = WindowsFormsApp3.Utils.AppSettings.MaterialFormTopMost;
+            try
+            {
+                WindowsFormsApp3.Utils.AppSettings.MaterialFormTopMost = true;
+                using (var form = CreateForm())
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-32000, -32000);
+                    form.Show();
+                    InvokeEnsureTopMostOnOpen(form);
+
+                    Assert.True(form.TopMost);
+                    Assert.True(IsNativeTopMost(form));
+                    Assert.True(form.ShowInTaskbar);
+                    Assert.True(HasAppWindowStyle(form));
+                }
+            }
+            finally
+            {
+                WindowsFormsApp3.Utils.AppSettings.MaterialFormTopMost = previous;
+                WindowsFormsApp3.Utils.AppSettings.CommitChanges();
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        private static bool IsNativeTopMost(Form form)
+        {
+            return (GetWindowLong(form.Handle, -20) & 0x00000008) != 0;
+        }
+
+        private static bool HasAppWindowStyle(Form form)
+        {
+            return (GetWindowLong(form.Handle, -20) & 0x00040000) != 0;
+        }
+
+        private static void InvokeEnsureTopMostOnOpen(MaterialSelectFormModern form)
+        {
+            var method = typeof(MaterialSelectFormModern).GetMethod(
+                "EnsureTopMostOnOpen",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(method);
+            method.Invoke(form, null);
+        }
+
         private static MaterialSelectFormModern CreateForm()
         {
             return new MaterialSelectFormModern(
@@ -256,7 +334,7 @@ namespace WindowsFormsApp3.Tests.Forms
             where T : class
         {
             var field = instance.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
-            return Assert.IsType<T>(field?.GetValue(instance));
+            return Assert.IsAssignableFrom<T>(field?.GetValue(instance));
         }
     }
 }

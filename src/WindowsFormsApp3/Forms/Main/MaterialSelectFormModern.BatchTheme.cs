@@ -115,6 +115,8 @@ namespace WindowsFormsApp3
                     btnNewGroupDirect.ForeColor = GetReadableThemeTextColor(theme.Primary, theme.TextPrimary);
                 }
 
+                ApplyBatchQuantityToolbarTheme(theme, isDark);
+
                 // 强化底部危险操作按钮的属性感知（显式 BorderWidth=1F 柔和线框，杜绝刺眼实心红块）
                 if (btnDeleteBatchRows != null)
                 {

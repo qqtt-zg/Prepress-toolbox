@@ -36,6 +36,17 @@ namespace WindowsFormsApp3.Models
         public string RoundRadius { get; set; } = "";
         public string ImpositionMode { get; set; } = "";
         public string LayoutInfo { get; set; } = "";
+        // 锁定时记录是否真正选择了形状；未选形状和显式直角的 PDF 加工方式不同。
+        public bool? LockedShapeSelected { get; set; }
+
+        internal (ShapeType Type, double Radius, bool Selected) ResolveShape(ShapeType type, double radius, bool selected)
+        {
+            if (!IsLocked) return (type, radius, selected);
+            if (System.Enum.TryParse(Shape, out ShapeType lockedType)) type = lockedType;
+            if (double.TryParse(RoundRadius, out double lockedRadius)) radius = lockedRadius;
+            return (type, radius, LockedShapeSelected ?? selected);
+        }
+
         public bool IsPreserveJob { get; set; } = false;
         public string PreservePrefix { get; set; } = "";
         public double RawPdfWidth { get; set; } = 0;

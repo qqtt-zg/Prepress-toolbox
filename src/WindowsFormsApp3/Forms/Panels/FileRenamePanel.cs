@@ -3947,7 +3947,7 @@ namespace WindowsFormsApp3.Forms.Panels
         {
             if (string.IsNullOrWhiteSpace(filePath)) return;
             var dialog = _activeMaterialDialog;
-            if (dialog != null && !dialog.IsDisposed && dialog.Visible)
+            if (dialog != null && !dialog.IsDisposed && dialog.Visible && File.Exists(filePath))
             {
                 dialog.QueuePendingBatchFile(filePath);
             }
@@ -4008,11 +4008,22 @@ namespace WindowsFormsApp3.Forms.Panels
                     isColumnCombineMode: isColumnCombineMode);
 
                 var dialog = _activeMaterialDialog;
+                dialog.BatchFilesCancelled += _presenter.OnBatchFilesCancelled;
                 if (pendingBatchFiles != null && pendingBatchFiles.Count > 0)
                 {
                     dialog.SetPendingFiles(pendingBatchFiles);
                 }
 
+                var floating = _floatingDropZone;
+                void KeepFloatingDropZoneInteractive(object sender, EventArgs args)
+                {
+                    if (floating != null && !floating.IsDisposed)
+                    {
+                        floating.SetMaterialSelectionActive(dialog.Visible && floating.Visible);
+                    }
+                }
+
+                dialog.VisibleChanged += KeepFloatingDropZoneInteractive;
                 try
                 {
                     if (dialog.ShowDialog() == DialogResult.OK)
@@ -4067,6 +4078,9 @@ namespace WindowsFormsApp3.Forms.Panels
                 }
                 finally
                 {
+                    dialog.VisibleChanged -= KeepFloatingDropZoneInteractive;
+                    if (floating != null && !floating.IsDisposed) floating.SetMaterialSelectionActive(false);
+                    dialog.BatchFilesCancelled -= _presenter.OnBatchFilesCancelled;
                     _activeMaterialDialog?.Dispose();
                     _activeMaterialDialog = null;
                 }

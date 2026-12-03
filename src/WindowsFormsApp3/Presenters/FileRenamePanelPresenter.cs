@@ -51,6 +51,7 @@ namespace WindowsFormsApp3.Presenters
         private readonly Dictionary<string, DateTime> _recentEnqueueTimes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _recentArrivals = new List<string>();
         private bool _isFileQueueWorkerRunning;
+        private string _activeQueuePath;
 
         // 数据存储
         private Dictionary<string, string> _regexPatterns;
@@ -283,44 +284,23 @@ namespace WindowsFormsApp3.Presenters
         /// <summary>
         /// 获取材料类型字符串
         /// </summary>
-        private string GetImpositionModeString()
+        private string GetImpositionModeString(string materialType = null)
         {
-            // 只要有排版材料类型，就返回对应的中文描述，不再强校验 _currentEnableImposition
-            // 因为有时用户可能没有勾选"启用排版"（那个复选框可能只控制是否进行PDF拼版），
-            // 但仍然希望在文件名中体现是"平张"还是"卷装"
-            if (!string.IsNullOrEmpty(_currentImpositionMaterialType))
+            switch (materialType ?? _currentImpositionMaterialType)
             {
-                if (_currentImpositionMaterialType == "FlatSheet")
-                {
-                    return "平张";
-                }
-                else if (_currentImpositionMaterialType == "RollMaterial")
-                {
-                    return "卷装";
-                }
+                case "FlatSheet": return "平张";
+                case "RollMaterial": return "卷装";
+                default: return "";
             }
-            
-            // 兼容旧逻辑
-            if (_currentEnableImposition)
-            {
-                if (_currentImpositionMaterialType == "FlatSheet")
-                {
-                    return "平张";
-                }
-                else if (_currentImpositionMaterialType == "RollMaterial")
-                {
-                    return "卷装";
-                }
-            }
-            return "";
         }
 
         /// <summary>
         /// 从缓存读取并更新两种排版模式的布局数量
         /// </summary>
         /// <param name="fileInfo">文件信息</param>
-        private void UpdateBothLayoutCountsAsync(FileRenameInfo fileInfo)
+        private void UpdateBothLayoutCountsAsync(FileRenameInfo fileInfo, string materialType = null)
         {
+            materialType ??= _currentImpositionMaterialType;
             // 使用INFO级别日志确保能看见
             _logger?.LogInformation($"[UpdateBothLayoutCountsAsync] 从缓存读取布局数 - AlwaysOutputBothLayoutCounts={AppSettings.AlwaysOutputBothLayoutCounts}");
 
@@ -349,12 +329,12 @@ namespace WindowsFormsApp3.Presenters
                     fileInfo.RollMaterialLayoutColumns = rollCols > 0 ? rollCols.ToString() : "";
 
                     // 根据用户选择的模式设置 LayoutRows/LayoutColumns 用于重命名输出
-                    if (_currentImpositionMaterialType == "FlatSheet")
+                    if (materialType == "FlatSheet")
                     {
                         fileInfo.LayoutRows = flatSheetRows > 0 ? flatSheetRows.ToString() : "";
                         fileInfo.LayoutColumns = flatSheetCols > 0 ? flatSheetCols.ToString() : "";
                     }
-                    else if (_currentImpositionMaterialType == "RollMaterial")
+                    else if (materialType == "RollMaterial")
                     {
                         fileInfo.LayoutRows = rollRows > 0 ? rollRows.ToString() : "";
                         fileInfo.LayoutColumns = rollCols > 0 ? rollCols.ToString() : "";
@@ -368,7 +348,7 @@ namespace WindowsFormsApp3.Presenters
                 else
                 {
                     // 未启用同时输出：只在对应列显示布局数
-                    if (_currentImpositionMaterialType == "FlatSheet")
+                    if (materialType == "FlatSheet")
                     {
                         fileInfo.FlatSheetLayoutCount = flatSheetCount > 0 ? flatSheetCount.ToString() : "";
                         fileInfo.FlatSheetLayoutRows = flatSheetRows > 0 ? flatSheetRows.ToString() : "";
@@ -379,7 +359,7 @@ namespace WindowsFormsApp3.Presenters
                         fileInfo.LayoutRows = flatSheetRows > 0 ? flatSheetRows.ToString() : "";
                         fileInfo.LayoutColumns = flatSheetCols > 0 ? flatSheetCols.ToString() : "";
                     }
-                    else if (_currentImpositionMaterialType == "RollMaterial")
+                    else if (materialType == "RollMaterial")
                     {
                         fileInfo.FlatSheetLayoutCount = ""; // 平张列清空
                         fileInfo.FlatSheetLayoutRows = "";
@@ -687,6 +667,39 @@ namespace WindowsFormsApp3.Presenters
             }
         }
 
+        public void OnBatchFilesCancelled(IReadOnlyCollection<string> paths)
+        {
+            ReleaseQueuedPaths(paths, clearDebounce: true);
+            if (_fileMonitor?.IsMonitoring != true) return;
+            // 移动在后台执行。若用户已抢先放回同名文件，原先的监控通知可能被旧记录拦截。
+            foreach (var path in paths)
+            {
+                if (File.Exists(path)) EnqueueMonitoredFile(path);
+            }
+        }
+
+        private void ReleaseQueuedPaths(IEnumerable<string> paths, bool clearDebounce)
+        {
+            var released = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+            lock (_fileQueueLock)
+            {
+                int count = _pendingFiles.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    var path = _pendingFiles.Dequeue();
+                    if (!released.Contains(path)) _pendingFiles.Enqueue(path);
+                }
+
+                _enqueuedFiles.ExceptWith(released);
+                _recentArrivals.RemoveAll(released.Contains);
+                if (released.Contains(_activeQueuePath)) _activeQueuePath = null;
+                if (clearDebounce)
+                {
+                    foreach (var path in released) _recentEnqueueTimes.Remove(path);
+                }
+            }
+        }
+
         private void EnqueueMonitoredFile(string filePath)
         {
             if (string.IsNullOrWhiteSpace(filePath)) return;
@@ -697,6 +710,8 @@ namespace WindowsFormsApp3.Presenters
 
                 lock (_fileQueueLock)
                 {
+                    // 可能收到移走前延迟送达的 Changed 通知，避免将失效路径重新排队。
+                    if (!File.Exists(filePath)) return;
                     if (_recentEnqueueTimes.TryGetValue(filePath, out var lastTime))
                     {
                         if ((now - lastTime).TotalSeconds < 2)
@@ -764,6 +779,7 @@ namespace WindowsFormsApp3.Presenters
                     }
 
                     filePath = _pendingFiles.Dequeue();
+                    _activeQueuePath = filePath;
                 }
 
                 try
@@ -779,8 +795,13 @@ namespace WindowsFormsApp3.Presenters
                 {
                     lock (_fileQueueLock)
                     {
-                        _enqueuedFiles.Remove(filePath);
-                        _recentArrivals.RemoveAll(r => string.Equals(r, filePath, StringComparison.OrdinalIgnoreCase));
+                        // 旧弹窗可能刚结束，而同一路径已经再次入队，不能释放新一轮的记录。
+                        if (_activeQueuePath != null)
+                        {
+                            _enqueuedFiles.Remove(filePath);
+                            _recentArrivals.RemoveAll(r => string.Equals(r, filePath, StringComparison.OrdinalIgnoreCase));
+                            _activeQueuePath = null;
+                        }
                     }
                 }
             }
@@ -991,20 +1012,7 @@ namespace WindowsFormsApp3.Presenters
                 _logger?.LogInformation($"[ProcessApplyToAllBatchAsync] 开始按列表顺序批量处理 {batchItems.Count} 款文件");
 
                 // 从待处理队列中移除这批文件，防止重复弹窗
-                lock (_fileQueueLock)
-                {
-                    var remaining = _pendingFiles.Where(p => !batchItems.Any(item => string.Equals(item.FilePath, p, StringComparison.OrdinalIgnoreCase))).ToList();
-                    _pendingFiles.Clear();
-                    foreach (var r in remaining)
-                    {
-                        _pendingFiles.Enqueue(r);
-                    }
-                    foreach (var item in batchItems)
-                    {
-                        _enqueuedFiles.Remove(item.FilePath);
-                        _recentArrivals.RemoveAll(r => string.Equals(r, item.FilePath, StringComparison.OrdinalIgnoreCase));
-                    }
-                }
+                ReleaseQueuedPaths(batchItems.Select(item => item.FilePath), clearDebounce: false);
 
                 // 保存共用的形状与排版信息
                 if (!string.IsNullOrEmpty(selectionResult.ExportPath))
@@ -1031,13 +1039,18 @@ namespace WindowsFormsApp3.Presenters
                 _currentAddIdentifierPage = selectionResult.AddIdentifierPage;
                 _currentIdentifierPageContent = selectionResult.IdentifierPageContent;
 
-                var (dim, shape) = ParseDimensionsAndShape(selectionResult.Dimensions ?? "");
+                var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var stagedItems = new List<StagedBatchItem>();
 
                 // 阶段一：在独立临时工作区中逐一完成所有文件的 PDF 处理并落盘验证保存
                 for (int i = 0; i < batchItems.Count; i++)
                 {
                     var item = batchItems[i];
+                    var shape = item.ResolveShape(_currentShapeType, _currentRoundRadius, _currentIsShapeSelected);
+                    string materialType = item.IsLocked && item.MaterialType == "卷装" ? "RollMaterial"
+                        : item.IsLocked && item.MaterialType == "平张" ? "FlatSheet" : _currentImpositionMaterialType;
+                    LayoutMode layoutMode = item.IsLocked && item.LayoutPattern == "折手" ? LayoutMode.Folding
+                        : item.IsLocked && item.LayoutPattern == "连拼" ? LayoutMode.Continuous : _currentLayoutMode;
                     var itemPageBoxSource = BatchPageBoxSelectionService.ResolveSource(item, selectionResult);
                     int itemPageBoxReferencePage = BatchPageBoxSelectionService.ResolveReferencePage(item, selectionResult);
                     _view.UpdateProgress(i + 1, batchItems.Count, $"正在处理并保存 ({i + 1}/{batchItems.Count}): {item.FileName}");
@@ -1054,7 +1067,7 @@ namespace WindowsFormsApp3.Presenters
                     }
 
                     // 填充参数：优先采用分组赋权或返单工艺，未锁定时回退全局选参
-                    currentFileInfo.Material = (!string.IsNullOrEmpty(item.Material) && item.IsLocked) ? item.Material : selectionResult.SelectedMaterial;
+                    currentFileInfo.Material = item.IsLocked ? item.Material : selectionResult.SelectedMaterial;
                     currentFileInfo.OrderNumber = item.OrderNumber ?? "";
                     currentFileInfo.Quantity = item.Quantity ?? "";
                     currentFileInfo.SerialNumber = item.SerialNumber ?? (i + 1).ToString();
@@ -1069,13 +1082,14 @@ namespace WindowsFormsApp3.Presenters
                     }
                     // ✅ 关键修复：以各自文件的实际原始尺寸为基准计算成品尺寸与裁切线
                     // 如果文件自身解析到了有效宽高，按该文件自身尺寸减去出血计算成品尺寸；否则兜底使用弹窗尺寸
-                    string itemFinalDimensions = selectionResult.Dimensions ?? "";
+                    string itemFinalDimensions = item.IsLocked && !string.IsNullOrWhiteSpace(item.Dimensions)
+                        ? item.Dimensions : selectionResult.Dimensions ?? "";
                     if (double.TryParse(currentFileInfo.Width, out double fileW) && double.TryParse(currentFileInfo.Height, out double fileH) && fileW > 0 && fileH > 0)
                     {
                         double bleed = selectionResult.SelectedTetBleed;
                         var dimensionService = ServiceLocator.Instance.GetDimensionCalculationService();
-                        string cornerRadius = selectionResult.CornerRadius ?? "0";
-                        bool enableShapeProcessing = selectionResult.IsShapeSelected;
+                        string cornerRadius = item.IsLocked ? PdfProcessingOptions.GetCompatibleCornerRadius(shape.Type, shape.Radius) : selectionResult.CornerRadius ?? "0";
+                        bool enableShapeProcessing = shape.Selected;
 
                         // 单个文件弹窗处理时，在计算出血和成品尺寸前已根据 SwapWidthHeightForDisplay 进行了大数在前交换：
                         if (AppSettings.SwapWidthHeightForDisplay && fileW < fileH)
@@ -1094,11 +1108,10 @@ namespace WindowsFormsApp3.Presenters
                     }
                     else
                     {
-                        currentFileInfo.Dimensions = dim;
-                        currentFileInfo.Shape = shape;
+                        (currentFileInfo.Dimensions, currentFileInfo.Shape) = ParseDimensionsAndShape(itemFinalDimensions);
                     }
-                    currentFileInfo.Process = (!string.IsNullOrEmpty(item.Process) && item.IsLocked) ? item.Process : (selectionResult.Process ?? "");
-                    currentFileInfo.ImpositionMode = GetImpositionModeString();
+                    currentFileInfo.Process = item.IsLocked ? item.Process : (selectionResult.Process ?? "");
+                    currentFileInfo.ImpositionMode = GetImpositionModeString(materialType);
 
                     // ✅ 对齐单个文件：从Excel匹配列组合数据（若有匹配行则赋值，确保文件名和表格完整一致）
                     if (_view.ExcelData != null)
@@ -1113,7 +1126,7 @@ namespace WindowsFormsApp3.Presenters
                             {
                                 currentFileInfo.CompositeColumn = matchData.CompositeColumn;
                             }
-                            if (string.IsNullOrEmpty(currentFileInfo.Material) && !string.IsNullOrEmpty(matchData.Material))
+                            if (!item.IsLocked && string.IsNullOrEmpty(currentFileInfo.Material) && !string.IsNullOrEmpty(matchData.Material))
                             {
                                 currentFileInfo.Material = matchData.Material;
                             }
@@ -1163,6 +1176,9 @@ namespace WindowsFormsApp3.Presenters
                             };
                         }
 
+                        pdfInfo = ImpositionService.GetPdfInfoForOutputLayout(pdfInfo,
+                            shape.Selected, itemPageBoxSource);
+
                         // 2. 结合弹窗的临时参数或全局设置获取排版配置（完全对齐单文件弹窗逻辑）
                         var flatConfig = GetCurrentFlatSheetConfiguration(selectionResult.TemporaryImpositionParameters);
                         var rollConfig = GetCurrentRollMaterialConfiguration(selectionResult.TemporaryImpositionParameters);
@@ -1195,17 +1211,17 @@ namespace WindowsFormsApp3.Presenters
                         }
 
                         // 3. 确定该文件的当前排版模式、行列数与版数
-                        var activeLayout = _currentImpositionMaterialType == "FlatSheet" ? flatRes : rollRes;
+                        var activeLayout = materialType == "FlatSheet" ? flatRes : rollRes;
                         if (activeLayout != null && !activeLayout.Success)
                             throw new InvalidOperationException(activeLayout.ErrorMessage);
-                        if (_currentImpositionMaterialType == "FlatSheet" && flatRes != null && flatRes.Success)
+                        if (materialType == "FlatSheet" && flatRes != null && flatRes.Success)
                         {
                             currentFileInfo.LayoutRows = flatRes.Rows > 0 ? flatRes.Rows.ToString() : "";
                             currentFileInfo.LayoutColumns = flatRes.Columns > 0 ? flatRes.Columns.ToString() : "";
                             itemLayoutQuantity = flatRes.OptimalLayoutQuantity;
                             itemRotationAngle = flatRes.RotationAngle;
                         }
-                        else if (_currentImpositionMaterialType == "RollMaterial" && rollRes != null && rollRes.Success)
+                        else if (materialType == "RollMaterial" && rollRes != null && rollRes.Success)
                         {
                             currentFileInfo.LayoutRows = rollRes.Rows > 0 ? rollRes.Rows.ToString() : "";
                             currentFileInfo.LayoutColumns = rollRes.Columns > 0 ? rollRes.Columns.ToString() : "";
@@ -1229,7 +1245,7 @@ namespace WindowsFormsApp3.Presenters
                     {
                         currentFileInfo.LayoutRows = selectionResult.LayoutRows ?? "";
                         currentFileInfo.LayoutColumns = selectionResult.LayoutColumns ?? "";
-                        UpdateBothLayoutCountsAsync(currentFileInfo);
+                        UpdateBothLayoutCountsAsync(currentFileInfo, materialType);
                     }
 
                     // 生成该文件专属的新文件名
@@ -1243,12 +1259,15 @@ namespace WindowsFormsApp3.Presenters
 
                     bool itemNeedsRotation = itemRotationAngle != 0;
                     bool isPdfFile = item.FilePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
-                    bool needsPdfProcessing = isPdfFile && (NeedsPageRepetition(_currentCopyType, _currentCopyCount, _currentDuplicateCount) || _currentIsShapeSelected || itemPageBoxSource != PdfPageBoxSource.Automatic || itemNeedsRotation || _currentAddIdentifierPage ||
-                        (_currentEnableImposition && _currentLayoutMode == LayoutMode.Folding && itemLayoutQuantity > 0));
+                    bool needsPdfProcessing = isPdfFile && (NeedsPageRepetition(_currentCopyType, _currentCopyCount, _currentDuplicateCount) || shape.Selected || itemPageBoxSource != PdfPageBoxSource.Automatic || itemNeedsRotation || _currentAddIdentifierPage ||
+                        (_currentEnableImposition && layoutMode == LayoutMode.Folding && itemLayoutQuantity > 0));
 
                     // 准备最终目标文件路径（处理重命名冲突）
-                    string targetDestPath = Path.Combine(_exportPath, currentFileInfo.NewName);
-                    targetDestPath = HandleFileNameConflict(targetDestPath);
+                    string outputDirectory = item.IsLocked && !string.IsNullOrWhiteSpace(item.ExportPath) ? item.ExportPath : _exportPath;
+                    Directory.CreateDirectory(outputDirectory);
+                    string targetDestPath = Path.GetFullPath(Path.Combine(outputDirectory, currentFileInfo.NewName));
+                    targetDestPath = HandleFileNameConflict(targetDestPath, reservedPaths);
+                    reservedPaths.Add(targetDestPath);
                     currentFileInfo.NewName = Path.GetFileName(targetDestPath);
 
                     // 暂存文件路径
@@ -1260,16 +1279,16 @@ namespace WindowsFormsApp3.Presenters
                         var pdfOptions = new PdfProcessingOptions
                         {
                             IsPdfFile = true,
-                            AddPdfLayers = _currentIsShapeSelected,
-                            ShapeType = _currentShapeType,
-                            RoundRadius = _currentRoundRadius,
+                            AddPdfLayers = shape.Selected,
+                            ShapeType = shape.Type,
+                            RoundRadius = shape.Radius,
                             TetBleed = _currentTetBleed,
                             PageBoxSource = itemPageBoxSource,
                             PageBoxReferencePage = itemPageBoxReferencePage,
                             FinalDimensions = itemFinalDimensions,
                             RotationAngle = itemRotationAngle,
-                            LayoutMode = _currentLayoutMode,
-                            LayoutQuantity = itemLayoutQuantity,
+                            LayoutMode = layoutMode,
+                            LayoutQuantity = _currentEnableImposition ? itemLayoutQuantity : 0,
                             CopyCount = _currentCopyCount,
                             CopyType = _currentCopyType,
                             DuplicateCount = _currentDuplicateCount,
@@ -1337,11 +1356,11 @@ namespace WindowsFormsApp3.Presenters
                     {
                         if (_isCopyMode)
                         {
-                            File.Copy(staged.StagedFilePath, staged.FinalDestPath, overwrite: true);
+                            File.Copy(staged.StagedFilePath, staged.FinalDestPath, overwrite: false);
                         }
                         else
                         {
-                            File.Copy(staged.StagedFilePath, staged.FinalDestPath, overwrite: true);
+                            File.Copy(staged.StagedFilePath, staged.FinalDestPath, overwrite: false);
                             if (!string.Equals(staged.OriginalFilePath, staged.FinalDestPath, StringComparison.OrdinalIgnoreCase) && File.Exists(staged.OriginalFilePath))
                             {
                                 try { File.Delete(staged.OriginalFilePath); } catch (Exception delEx) { _logger?.LogWarning($"删除原文件失败: {delEx.Message}"); }
@@ -2275,9 +2294,9 @@ namespace WindowsFormsApp3.Presenters
         /// </summary>
         /// <param name="filePath">文件路径</param>
         /// <returns>处理后的文件路径</returns>
-        private string HandleFileNameConflict(string filePath)
+        private string HandleFileNameConflict(string filePath, HashSet<string> reservedPaths = null)
         {
-            if (!File.Exists(filePath))
+            if (!File.Exists(filePath) && reservedPaths?.Contains(filePath) != true)
             {
                 return filePath;
             }
@@ -2292,7 +2311,7 @@ namespace WindowsFormsApp3.Presenters
             {
                 newPath = Path.Combine(directory, $"{fileNameWithoutExtension} ({counter}){extension}");
                 counter++;
-            } while (File.Exists(newPath));
+            } while (File.Exists(newPath) || reservedPaths?.Contains(newPath) == true);
 
             return newPath;
         }

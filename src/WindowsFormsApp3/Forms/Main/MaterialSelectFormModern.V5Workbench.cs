@@ -300,16 +300,11 @@ namespace WindowsFormsApp3
                 _pageBoxChoicePage = page;
                 _pageBoxChoiceReason = issue.Type == IssueType.OutOfBounds
                     ? "CropBox 超出 MediaBox" : "媒体框与裁剪框不一致";
-                btnMediaBoxChoice.Text = $"媒体 {FormatCompactPageBoxSize(page.MediaBox)}";
-                btnCropBoxChoice.Text = $"裁剪 {FormatCompactPageBoxSize(page.CropBox)}";
-                btnMediaBoxChoice.AccessibleName = $"按媒体框 {FormatPageBoxSize(page.MediaBox)} 统一全部页面框";
-                btnCropBoxChoice.AccessibleName = $"按裁剪框 {FormatPageBoxSize(page.CropBox)} 统一全部页面框";
-                bool positionDiffers = PdfTools.GetPageDimensionForDisplay(page.MediaBox.Left * 25.4 / 72) !=
-                    PdfTools.GetPageDimensionForDisplay(page.CropBox.Left * 25.4 / 72) ||
-                    PdfTools.GetPageDimensionForDisplay(page.MediaBox.Bottom * 25.4 / 72) !=
-                    PdfTools.GetPageDimensionForDisplay(page.CropBox.Bottom * 25.4 / 72);
-                lblPageBoxChoiceTitle.Text = issue.Type == IssueType.OutOfBounds ? "⚠ 超界" :
-                    positionDiffers ? "⚠ 位置差" : "⚠ 框不同";
+                btnMediaBoxChoice.Text = $"媒体 {Forms.Controls.PageBoxChoiceText.Format(page, PdfPageBoxSource.MediaBox)}";
+                btnCropBoxChoice.Text = $"裁剪 {Forms.Controls.PageBoxChoiceText.Format(page, PdfPageBoxSource.CropBox)}";
+                btnMediaBoxChoice.AccessibleName = FormatPageBoxDetails("媒体框", page.MediaBox) + "，统一全部页面框";
+                btnCropBoxChoice.AccessibleName = FormatPageBoxDetails("裁剪框", page.CropBox) + "，统一全部页面框";
+                lblPageBoxChoiceTitle.Text = issue.Type == IssueType.OutOfBounds ? "⚠ 超界" : "⚠ 框不同";
                 folderTreeViewToolTip?.SetToolTip(btnMediaBoxChoice,
                     $"第{page.PageNumber}页 MediaBox：{FormatPageBoxSize(page.MediaBox)}；左下角 ({page.MediaBox.Left:0.####}, {page.MediaBox.Bottom:0.####}) pt。点击后统一所有页面框，框外内容将不可见。");
                 folderTreeViewToolTip?.SetToolTip(btnCropBoxChoice,
@@ -329,11 +324,6 @@ namespace WindowsFormsApp3
         private static string FormatPageBoxSize(BoxDimension box)
         {
             return $"{box.Width * 25.4 / 72:0.####} × {box.Height * 25.4 / 72:0.####} mm";
-        }
-
-        private static string FormatCompactPageBoxSize(BoxDimension box)
-        {
-            return $"{PdfTools.GetPageDimensionForDisplay(box.Width * 25.4 / 72):0.#}×{PdfTools.GetPageDimensionForDisplay(box.Height * 25.4 / 72):0.#}";
         }
 
         private void ShowPageBoxDetails()
@@ -779,7 +769,7 @@ namespace WindowsFormsApp3
                 BackColor = Color.Transparent
             };
 
-            // (3) 数量组合框 (InputGroupBox: 左侧浅灰标签 [数量] + 数量无缝输入 + 增量步长)
+            // (3) 数量组合框 (InputGroupBox: 左侧浅灰标签 [数量] + 数量输入 + 增量输入 + 迷你「个/版」切换，总宽仍严格保持 175px)
             var pnlBoxQty = new InputGroupBox("数量")
             {
                 Location = new Point(0, 0),
@@ -789,7 +779,7 @@ namespace WindowsFormsApp3
             if (quantityTextBox != null)
             {
                 quantityTextBox.Location = new Point(36, 1);
-                quantityTextBox.Size = new Size(100, 22);
+                quantityTextBox.Size = new Size(82, 22);
                 quantityTextBox.Font = new Font("Microsoft YaHei UI", 9F);
                 quantityTextBox.BorderWidth = 0F;
                 quantityTextBox.WaveSize = 0;
@@ -799,16 +789,51 @@ namespace WindowsFormsApp3
             }
             if (incrementTextBox != null)
             {
-                incrementTextBox.Location = new Point(138, 1);
-                incrementTextBox.Size = new Size(35, 22);
+                incrementTextBox.Location = new Point(119, 1);
+                incrementTextBox.Size = new Size(31, 22);
                 incrementTextBox.Font = new Font("Microsoft YaHei UI", 8.5F);
                 incrementTextBox.BorderWidth = 0F;
                 incrementTextBox.WaveSize = 0;
                 incrementTextBox.PlaceholderText = "+1";
                 incrementTextBox.ForeColor = Color.FromArgb(148, 163, 184);
-                folderTreeViewToolTip?.SetToolTip(incrementTextBox, "序号/数量自动递增步长（如 1）");
                 pnlBoxQty.Controls.Add(incrementTextBox);
             }
+
+            _btnIncrementModeChip = new System.Windows.Forms.Label
+            {
+                Name = "btnIncrementModeChip",
+                Location = new Point(151, 1),
+                Size = new Size(23, 22),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                BorderStyle = BorderStyle.None
+            };
+            _btnIncrementModeChip.Click += (s, e) => ToggleSingleFileIncrementMode();
+            _btnIncrementModeChip.MouseEnter += (s, e) => RefreshSingleFileIncrementToolTip();
+            _btnIncrementModeChip.Paint += (s, e) =>
+            {
+                Color lineColor = _isSingleFileIncrementByPlates
+                    ? Color.FromArgb(145, 202, 255)
+                    : Color.FromArgb(226, 232, 240);
+                using (var pen = new Pen(lineColor, 1F))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, 0, _btnIncrementModeChip.Height);
+                }
+            };
+            pnlBoxQty.Controls.Add(_btnIncrementModeChip);
+
+            if (incrementTextBox != null)
+            {
+                incrementTextBox.MouseEnter += (s, e) => RefreshSingleFileIncrementToolTip();
+                incrementTextBox.TextChanged += (s, e) => RefreshSingleFileIncrementToolTip();
+            }
+            if (quantityTextBox != null)
+            {
+                quantityTextBox.TextChanged += (s, e) => RefreshSingleFileIncrementToolTip();
+            }
+
+            ApplySingleFileIncrementModeUi();
             pnlRow2.Controls.Add(pnlBoxQty);
 
             // PDF 页序复制：左侧次数，右侧逐页/整套方式。

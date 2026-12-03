@@ -57,7 +57,7 @@ namespace WindowsFormsApp3.Models
         [Obsolete("请使用ShapeType和RoundRadius属性")]
         public string CornerRadius
         {
-            get => GetCompatibleCornerRadius();
+            get => GetCompatibleCornerRadius(ShapeType, RoundRadius);
             set => SetFromLegacyCornerRadius(value);
         }
 
@@ -65,16 +65,16 @@ namespace WindowsFormsApp3.Models
         /// 根据新的形状属性生成兼容的CornerRadius字符串
         /// </summary>
         /// <returns>兼容旧版本的CornerRadius值</returns>
-        private string GetCompatibleCornerRadius()
+        internal static string GetCompatibleCornerRadius(ShapeType shape, double radius)
         {
-            switch (ShapeType)
+            switch (shape)
             {
                 case global::WindowsFormsApp3.ShapeType.Circle:
                     return "R"; // 旧版本用"R"表示圆形
                 case global::WindowsFormsApp3.ShapeType.Special:
                     return "Y"; // 旧版本用"Y"表示异形
                 case global::WindowsFormsApp3.ShapeType.RoundRect:
-                    return RoundRadius.ToString(); // 圆角矩形用数字
+                    return radius.ToString(); // 圆角矩形用数字
                 case global::WindowsFormsApp3.ShapeType.RightAngle:
                 default:
                     return "0"; // 直角用"0"

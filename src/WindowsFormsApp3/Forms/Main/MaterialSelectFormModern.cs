@@ -78,6 +78,9 @@ namespace WindowsFormsApp3
         private const uint SWP_NOACTIVATE = 0x0010;
 
         private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TOPMOST = 0x00000008;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_APPWINDOW = 0x00040000;
         private const int WS_EX_LAYERED = 0x80000;
         private const int LWA_COLORKEY = 0x1;
         private const int LWA_ALPHA = 0x2;
@@ -201,18 +204,7 @@ namespace WindowsFormsApp3
         /// <returns>兼容旧版本的CornerRadius值</returns>
         public string GetCompatibleCornerRadius()
         {
-            switch (SelectedShape)
-            {
-                case ShapeType.Circle:
-                    return "R"; // 旧版本用"R"表示圆形
-                case ShapeType.Special:
-                    return "Y"; // 旧版本用"Y"表示异形
-                case ShapeType.RoundRect:
-                    return RoundRadius.ToString(); // 圆角矩形用数字
-                case ShapeType.RightAngle:
-                default:
-                    return "0"; // 直角用"0"
-        }
+            return PdfProcessingOptions.GetCompatibleCornerRadius(SelectedShape, RoundRadius);
         }
 
         /// <summary>
@@ -291,6 +283,7 @@ namespace WindowsFormsApp3
         private AntdUI.Button btnSelectAll;
         private AntdUI.Button btnInvertSelect;
         private AntdUI.Button btnNewGroupDirect;
+        private AntdUI.Button btnExtractQuantityDirect;
         private AntdUI.Button btnDeleteBatchRows;
         private AntdUI.Button btnCancelAllBatchRows;
         private AntdUI.Button btnRefreshBatch;
@@ -299,6 +292,7 @@ namespace WindowsFormsApp3
 
         private BindingList<BatchFileItem> _batchItems = new BindingList<BatchFileItem>();
         private string _batchMonitorDirectory;
+        internal event Action<IReadOnlyCollection<string>> BatchFilesCancelled;
         private System.Windows.Forms.Panel pnlPreviewFooter;
         private System.Windows.Forms.Label lblPreviewFooterTip;
         private System.Windows.Forms.Label lblPreviewFooterCollapse;
@@ -306,6 +300,8 @@ namespace WindowsFormsApp3
         private bool _isBatchPanelExpanded = false;
         private int? _singleStationWindowLeft;
         private ThemeDefinition _activeTheme;
+        private System.Windows.Forms.Label _btnIncrementModeChip;
+        private bool _isSingleFileIncrementByPlates = false;
 
         public bool IsApplyToAll { get; private set; } = false;
         public List<BatchFileItem> BatchFileItems => _batchItems.ToList();
@@ -435,6 +431,9 @@ namespace WindowsFormsApp3
                 var cp = base.CreateParams;
                 // 为无边框窗体注入 Windows 桌面原生系统阴影 (CS_DROPSHADOW)，在纯白环境下形成立体悬浮感
                 cp.ClassStyle |= 0x20000;
+                // 强制在 Windows 任务栏显示独立入口，避免 ShowDialog 模态或不置顶首次打开时任务栏无图标
+                cp.ExStyle |= WS_EX_APPWINDOW;
+                cp.ExStyle &= ~WS_EX_TOOLWINDOW;
                 return cp;
             }
         }
@@ -1051,8 +1050,16 @@ namespace WindowsFormsApp3
         {
             InitializeComponent();
             EnableOptimizedWindowPainting();
+            this.ShowInTaskbar = true;
 
             ApplySavedTopMostPreference();
+
+            // 设置窗口图标（确保任务栏显示应用图标）
+            string iconPath = GetIconPath();
+            if (!string.IsNullOrEmpty(iconPath) && System.IO.File.Exists(iconPath))
+            {
+                this.Icon = new Icon(iconPath);
+            }
 
             // 🔧 关键修复：添加预定位调用，确保无视觉跳跃且位置记忆正常
             PrePositionWindow();
@@ -1508,6 +1515,7 @@ namespace WindowsFormsApp3
         {
             try
             {
+                bool wasShapeSelected = _isShapeExplicitlySelected;
                 // 检查是否点击了已选中的项（用于取消选择）
                 if (_isShapeExplicitlySelected && SelectedShape == shapeType)
                 {
@@ -1536,6 +1544,7 @@ namespace WindowsFormsApp3
                     // 更新尺寸显示（形状变化可能影响最终尺寸）
                     UpdateDimensionsWithBleed();
                     SyncCurrentSelectionsToActiveGroup();
+                    RefreshImpositionAfterShapeChange(wasShapeSelected);
                     return;
                 }
 
@@ -1572,6 +1581,9 @@ namespace WindowsFormsApp3
                                 SelectedShape = ShapeType.RightAngle;
                                 _isShapeExplicitlySelected = false;
                                 UpdateShapeButtonStates(-1);
+                                RefreshImpositionAfterShapeChange(wasShapeSelected);
+                                if (wasShapeSelected)
+                                    UpdateBatchLayoutColumns();
                                 return;
                             }
                         }
@@ -1622,6 +1634,7 @@ namespace WindowsFormsApp3
                 // 更新尺寸显示（形状变化可能影响最终尺寸）
                 UpdateDimensionsWithBleed();
                 SyncCurrentSelectionsToActiveGroup();
+                RefreshImpositionAfterShapeChange(wasShapeSelected);
             }
             catch (Exception ex)
             {
@@ -2412,7 +2425,8 @@ namespace WindowsFormsApp3
                     LogHelper.Debug($"形状状态恢复后更新尺寸显示: {AdjustedDimensions}");
                 }
 
-                // 恢复增量值
+                // 恢复增量值与增量模式（按个 / 按版）
+                _isSingleFileIncrementByPlates = AppSettings.SingleFileIncrementByPlates;
                 string lastIncrement = AppSettings.Get("LastIncrementValue")?.ToString();
                 if (!string.IsNullOrEmpty(lastIncrement) && int.TryParse(lastIncrement, out int increment))
                 {
@@ -2422,6 +2436,7 @@ namespace WindowsFormsApp3
                         incrementTextBox.Text = lastIncrement;
                     }
                 }
+                ApplySingleFileIncrementModeUi();
 
                 // 恢复标识页状态
                 bool markPageEnabled = AppSettings.GetValue<bool>("MarkPageEnabled");
@@ -2539,7 +2554,8 @@ namespace WindowsFormsApp3
                     AntdUI.Message.warn(this, "部分 PDF 尚未写入完成或无法读取，请等待文件就绪后再次确认", autoClose: 4);
                     return;
                 }
-                if (ValidateForm())
+                bool applyToAll = IsBatchConfirmation;
+                if (ValidateForm(applyToAll))
                 {
                     if (enableImpositionCheckbox?.Checked == true &&
                         (_currentImpositionResult == null || !_currentImpositionResult.Success))
@@ -2547,8 +2563,7 @@ namespace WindowsFormsApp3
                         AntdUI.Message.warn(this, _currentImpositionResult?.ErrorMessage ?? "布局正在计算，请稍后确认", autoClose: 4);
                         return;
                     }
-                    // 若左侧待处理列表处于打开状态，点击确认即执行批量处理；折叠时为单文件确认
-                    IsApplyToAll = _isBatchPanelExpanded;
+                    IsApplyToAll = applyToAll;
 
                     // 保存所有数据到属性
                     SaveFormData();
@@ -2651,8 +2666,8 @@ namespace WindowsFormsApp3
                 SerialNumber = serialNumberTextBox.Text;
             }
 
-            // 获取数量数据
-            if (quantityTextBox != null)
+            // 批量处理直接读取列表中各文件的数量。
+            if (!IsApplyToAll && quantityTextBox != null)
             {
                 string quantityText = quantityTextBox.Text;
                 if (!string.IsNullOrEmpty(quantityText))
@@ -2678,11 +2693,17 @@ namespace WindowsFormsApp3
                         return;
                     }
 
-                    // 应用增量
+                    // 应用增量（支持按个数或按版数 × 布局数）
                     if (incrementTextBox != null && int.TryParse(incrementTextBox.Text, out int increment))
                     {
                         Increment = increment;
-                        if (Quantities != null)
+                        int effectiveLayoutCount = ResolveSingleFileEffectiveLayoutCount();
+                        if (BatchQuantityExtractionService.TryResolveSingleFileIncrementDelta(
+                            increment,
+                            _isSingleFileIncrementByPlates,
+                            GetIsImpositionEnabled(),
+                            effectiveLayoutCount,
+                            out int actualIncrementDelta) && Quantities != null)
                         {
                             for (int i = 0; i < Quantities.Count; i++)
                             {
@@ -2690,7 +2711,7 @@ namespace WindowsFormsApp3
                                 {
                                     if (int.TryParse(Quantities[i], out int quantity))
                                     {
-                                        Quantities[i] = (quantity + increment).ToString();
+                                        Quantities[i] = Math.Max(1, quantity + actualIncrementDelta).ToString();
                                     }
                                 }
                                 catch (Exception ex)
@@ -2734,13 +2755,14 @@ namespace WindowsFormsApp3
                 }
             }
 
-            // 保存增量设置
-            if (incrementTextBox != null && int.TryParse(incrementTextBox.Text, out int incrementValue))
+            // 保存增量设置与增量模式
+            if (!IsApplyToAll && incrementTextBox != null && int.TryParse(incrementTextBox.Text, out int incrementValue))
             {
                 Increment = incrementValue;
                 try
                 {
                     AppSettings.Set("LastIncrementValue", Increment.ToString());
+                    AppSettings.SingleFileIncrementByPlates = _isSingleFileIncrementByPlates;
                     AppSettings.Save();
                 }
                 catch (Exception ex)
@@ -2933,8 +2955,12 @@ namespace WindowsFormsApp3
             return formData;
         }
 
+        private bool IsBatchConfirmation => _isBatchPanelExpanded && _batchItems.Count > 0;
+
         // 表单验证
-        public bool ValidateForm()
+        public bool ValidateForm() => ValidateForm(IsBatchConfirmation);
+
+        private bool ValidateForm(bool applyToAll)
         {
             // 材料选择现在是可选的
             // 移除了材料选择的必填验证
@@ -2984,9 +3010,27 @@ namespace WindowsFormsApp3
                 }
             }
 
-            // 订单号现在是可选的
-            // 移除了订单号的必填验证
+            if (!applyToAll && !ValidateSingleFileQuantity()) return false;
 
+            // 验证出血位选择
+            if (bleedDropdown == null || string.IsNullOrEmpty(bleedDropdown.Text))
+            {
+                MessageBox.Show("请选择出血位", "验证失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            // 验证出血位值是否有效
+            if (!double.TryParse(bleedDropdown.Text, out double bleedValue) || bleedValue < 0)
+            {
+                MessageBox.Show("出血位必须是正数", "验证失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool ValidateSingleFileQuantity()
+        {
             // 验证数量格式
             string quantityText = quantityTextBox?.Text ?? "";
             if (!string.IsNullOrEmpty(quantityText))
@@ -3019,20 +3063,21 @@ namespace WindowsFormsApp3
                     incrementTextBox.Focus();
                     return false;
                 }
-            }
 
-            // 验证出血位选择
-            if (bleedDropdown == null || string.IsNullOrEmpty(bleedDropdown.Text))
-            {
-                MessageBox.Show("请选择出血位", "验证失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return false;
-            }
-
-            // 验证出血位值是否有效
-            if (!double.TryParse(bleedDropdown.Text, out double bleedValue) || bleedValue < 0)
-            {
-                MessageBox.Show("出血位必须是正数", "验证失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return false;
+                if (_isSingleFileIncrementByPlates && increment > 0)
+                {
+                    int effectiveLayoutCount = ResolveSingleFileEffectiveLayoutCount();
+                    if (!GetIsImpositionEnabled() || effectiveLayoutCount <= 0)
+                    {
+                        MessageBox.Show(
+                            "当前未启用拼版或暂无有效布局数，无法按版数增量。\n请先开启智能拼版，或点击数量增量右侧的「版」切回按个数增量。",
+                            "无法按版数增量",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                        incrementTextBox.Focus();
+                        return false;
+                    }
+                }
             }
 
             return true;
@@ -3837,13 +3882,13 @@ namespace WindowsFormsApp3
                     Dock = DockStyle.Bottom,
                     Height = 34,
                     BackColor = Color.White,
-                    Padding = new Padding(10, 4, 10, 4)
+                    Padding = new Padding(8, 4, 8, 4)
                 };
                 btnMoveUp = new AntdUI.Button
                 {
                     Text = "▲",
-                    Location = new Point(10, 4),
-                    Size = new Size(30, 26),
+                    Location = new Point(8, 4),
+                    Size = new Size(24, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F),
@@ -3860,8 +3905,8 @@ namespace WindowsFormsApp3
                 btnMoveDown = new AntdUI.Button
                 {
                     Text = "▼",
-                    Location = new Point(42, 4),
-                    Size = new Size(30, 26),
+                    Location = new Point(34, 4),
+                    Size = new Size(24, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F),
@@ -3878,8 +3923,8 @@ namespace WindowsFormsApp3
                 btnSelectAll = new AntdUI.Button
                 {
                     Text = "全选",
-                    Location = new Point(74, 4),
-                    Size = new Size(42, 26),
+                    Location = new Point(62, 4),
+                    Size = new Size(38, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F),
@@ -3896,8 +3941,8 @@ namespace WindowsFormsApp3
                 btnInvertSelect = new AntdUI.Button
                 {
                     Text = "反选",
-                    Location = new Point(118, 4),
-                    Size = new Size(42, 26),
+                    Location = new Point(102, 4),
+                    Size = new Size(38, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F),
@@ -3914,8 +3959,8 @@ namespace WindowsFormsApp3
                 btnNewGroupDirect = new AntdUI.Button
                 {
                     Text = "分出新组",
-                    Location = new Point(162, 4),
-                    Size = new Size(74, 26),
+                    Location = new Point(144, 4),
+                    Size = new Size(62, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold),
@@ -3929,11 +3974,14 @@ namespace WindowsFormsApp3
                 btnNewGroupDirect.Click += (s, e) => CreateGroupFromSelectedFiles();
                 folderTreeViewToolTip?.SetToolTip(btnNewGroupDirect, "将选中的多款文件切分创建为新工艺组");
 
+                // 方案 B 分裂按钮：左半边按已持久化单位一键提取（无确认弹窗），右半边 ▾ 展开更多数量操作与单位设置
+                InitializeBatchQuantityToolbar();
+
                 btnRefreshBatch = new AntdUI.Button
                 {
                     Text = "重新解析",
-                    Location = new Point(238, 4),
-                    Size = new Size(74, 26),
+                    Location = new Point(220, 4),
+                    Size = new Size(62, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F),
@@ -3950,8 +3998,8 @@ namespace WindowsFormsApp3
                 btnDeleteBatchRows = new AntdUI.Button
                 {
                     Text = "删除行",
-                    Location = new Point(348, 4),
-                    Size = new Size(72, 26),
+                    Location = new Point(384, 4),
+                    Size = new Size(56, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold),
@@ -3969,8 +4017,8 @@ namespace WindowsFormsApp3
                 {
                     Name = "btnCancelAllBatchRows",
                     Text = "批量取消",
-                    Location = new Point(422, 4),
-                    Size = new Size(74, 26),
+                    Location = new Point(444, 4),
+                    Size = new Size(68, 26),
                     Radius = 3,
                     BorderWidth = 1F,
                     Font = new Font("Microsoft YaHei UI", 8F),
@@ -4020,7 +4068,7 @@ namespace WindowsFormsApp3
                 bottomHelpPanel.Controls.Add(lblBatchHelp);
 
                 // 4. 流式卡片组容器（纯白背景，与右侧 V5 工作台一体化无缝融合）
-                pnlCardsContainer = new System.Windows.Forms.Panel
+                pnlCardsContainer = new BatchCardsViewport
                 {
                     Name = "pnlCardsContainer",
                     Dock = DockStyle.Fill,
@@ -4109,6 +4157,7 @@ namespace WindowsFormsApp3
                 pnlFileList.Controls.Add(_batchProgressPanel);
                 pnlFileList.Controls.Add(pnlCardsContainer);
                 pnlFileList.Controls.Add(pnlTopBatchHeader);
+                pnlFileList.Controls.Add(_batchQuantityToolbar);
                 pnlFileList.Controls.Add(pnlBottomToolbar);
                 pnlFileList.Controls.Add(bottomHelpPanel);
                 pnlFileList.Controls.Add(dgvBatchFiles);
@@ -4181,6 +4230,7 @@ namespace WindowsFormsApp3
                     lblBatchTitle.Text = $"待处理 ({totalFiles}款 · {groupsCount}组)";
                 }
                 UpdateBatchMetadataProgress();
+                RefreshBatchQuantityToolbar();
             }
             catch { }
         }
@@ -4676,10 +4726,13 @@ namespace WindowsFormsApp3
                     return;
                 }
 
+                // 同一物理文件可对应多行 Excel，只移动一次。
+                var selectedPaths = selectedItems.Select(item => item.FilePath)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 DialogResult confirmation = AntdUiModalRenderer.Show(new ModalRequest(
                     this,
                     "取消处理文件",
-                    $"确定取消{(cancelAll ? "全部" : "选中的")} {selectedItems.Count} 个文件吗？\n文件将移动到监控目录下的“{CancelledFileService.CancelledFolderName}”文件夹。",
+                    $"确定取消{(cancelAll ? "全部" : "选中的")} {selectedPaths.Count} 个文件吗？\n文件将移动到监控目录下的“{CancelledFileService.CancelledFolderName}”文件夹。",
                     new[]
                     {
                         new ModalButtonSpec("move", "取消并移动", DialogResult.Yes, AntdUI.TTypeMini.Error)
@@ -4698,8 +4751,8 @@ namespace WindowsFormsApp3
 
                 _realPdfPreviewControl?.ClosePdf();
                 var service = new CancelledFileService();
-                List<CancelledFileMoveResult> moveResults = await Task.Run(() => selectedItems
-                    .Select(item => service.MoveToCancelledFolder(item.FilePath, _batchMonitorDirectory))
+                List<CancelledFileMoveResult> moveResults = await Task.Run(() => selectedPaths
+                    .Select(path => service.MoveToCancelledFolder(path, _batchMonitorDirectory))
                     .ToList());
 
                 var movedPaths = new HashSet<string>(
@@ -4730,6 +4783,13 @@ namespace WindowsFormsApp3
                 }
 
                 BatchFileItemCollectionService.RemoveByPaths(_batchItems, _processGroups, movedPaths);
+                foreach (var path in movedPaths)
+                {
+                    _batchPageBoxInspections.Remove(path);
+                    _pendingBatchArrivals.Remove(path);
+                }
+                _pendingBatchArrivalOrder.RemoveAll(movedPaths.Contains);
+                if (movedPaths.Count > 0) BatchFilesCancelled?.Invoke(movedPaths);
 
                 UpdateBatchOrderNumbers();
                 ReorderExistingGroupItems();
@@ -4928,6 +4988,7 @@ namespace WindowsFormsApp3
                     BoundsSpecified.X | BoundsSpecified.Width | BoundsSpecified.Height);
 
                 UpdateFormSizeBasedOnPreviewState(updateWindowSize: false);
+                RefreshSingleFileIncrementToolTip();
 
                 if (btnApplyToAll != null)
                 {
@@ -5086,16 +5147,86 @@ namespace WindowsFormsApp3
         }
 
         /// <summary>
-        /// 从文件名提取数量对话框（支持自定义单位，如'张'、'个'、'pcs'）
+        /// 刷新底部“提取数量”分裂按钮的提示语，显示当前持久化生效的提取单位
         /// </summary>
-        private void ShowBatchExtractQuantityDialog()
+        private void UpdateExtractQuantityButtonToolTip()
+        {
+            string savedUnits = AppSettings.BatchExtractQuantityUnits;
+            if (btnExtractQuantityDirect != null)
+            {
+                folderTreeViewToolTip?.SetToolTip(
+                    btnExtractQuantityDirect,
+                    $"从文件名提取数量（当前单位：{savedUnits}，匹配多个时可选择）");
+            }
+
+        }
+
+        /// <summary>
+        /// 按已保存的单位提取数量。发现多个匹配时，先确认选择，再统一写入。
+        /// </summary>
+        private void ExtractQuantitiesFromFileNamesDirect(IReadOnlyList<BatchFileItem> scopedItems = null)
         {
             if (_batchItems.Count == 0) return;
 
+            string normalizedUnits = AppSettings.BatchExtractQuantityUnits;
+            var units = BatchQuantityExtractionService.ParseUnits(normalizedUnits);
+            if (units.Count == 0)
+            {
+                ShowConfigureExtractQuantityUnitsDialog();
+                return;
+            }
+
+            var matches = (scopedItems ?? GetLegacyQuantityTargets()).Where(_batchItems.Contains)
+                .Select(item => (Item: item, Result: BatchQuantityExtractionService.ExtractSingleQuantity(item.FileName, units)))
+                .Where(match => match.Result.Status != QuantityExtractionStatus.NoMatch)
+                .ToList();
+            if (matches.Count == 0)
+            {
+                AntdUI.Message.warn(this, $"未从文件名中提取到匹配单位（{normalizedUnits}）的数量", autoClose: 3);
+                return;
+            }
+
+            var ambiguous = matches.Where(match => match.Result.Status == QuantityExtractionStatus.MultipleMatches).ToList();
+            var choices = new Dictionary<BatchFileItem, string>();
+            if (ambiguous.Count > 0 && !TryChooseBatchExtractedQuantities(ambiguous, matches.Count - ambiguous.Count, choices))
+            {
+                return;
+            }
+
+            int appliedCount = 0;
+            foreach (var match in matches.Where(match => _batchItems.Contains(match.Item)))
+            {
+                string quantity = match.Result.Quantity;
+                if (quantity == null && !choices.TryGetValue(match.Item, out quantity)) continue;
+                match.Item.Quantity = quantity;
+                appliedCount++;
+            }
+
+            int skippedCount = ambiguous.Count - choices.Count;
+            if (appliedCount > 0)
+            {
+                dgvBatchFiles?.Refresh();
+                RefreshAllCardsData();
+            }
+            string summary = $"已提取 {appliedCount} 款，{skippedCount} 款多值文件保留原数量";
+            LogHelper.Info($"[MaterialSelectFormModern] 按单位 '{normalizedUnits}' 提取数量：{summary}");
+            if (appliedCount > 0)
+                AntdUI.Message.success(this, skippedCount > 0 ? summary : $"已提取 {appliedCount} 款文件的数量", autoClose: 2);
+            else
+                AntdUI.Message.warn(this, "未选用候选数量，已保留原数量", autoClose: 3);
+        }
+
+        /// <summary>
+        /// 配置“从文件名提取数量”的固定单位（支持英文/中文逗号分隔多个单位，保存后持久记忆）
+        /// </summary>
+        private void ShowConfigureExtractQuantityUnitsDialog()
+        {
+            string savedUnits = AppSettings.BatchExtractQuantityUnits;
+
             using (var inputForm = new Form())
             {
-                inputForm.Text = "从文件名提取数量";
-                inputForm.ClientSize = new Size(340, 155);
+                inputForm.Text = "设置提取单位";
+                inputForm.ClientSize = new Size(375, 172);
                 inputForm.StartPosition = FormStartPosition.CenterParent;
                 inputForm.FormBorderStyle = FormBorderStyle.FixedDialog;
                 inputForm.MaximizeBox = false;
@@ -5106,28 +5237,28 @@ namespace WindowsFormsApp3
 
                 var label = new System.Windows.Forms.Label
                 {
-                    Text = "请输入单位字符 (如 '张', '个', 'pcs')：\n系统将从文件名中提取紧邻该单位前的一组数字。",
+                    Text = "多个单位用逗号分隔（如：张,个,pcs）。\n匹配一个时直接填入，匹配多个时可选择。",
                     Location = new Point(20, 14),
-                    Size = new Size(300, 34),
+                    Size = new Size(335, 38),
                     Font = new Font("Microsoft YaHei UI", 9F),
                     ForeColor = Color.FromArgb(51, 65, 85)
                 };
 
                 var txtInput = new AntdUI.Input
                 {
-                    Location = new Point(20, 52),
-                    Size = new Size(300, 32),
+                    Location = new Point(20, 58),
+                    Size = new Size(335, 32),
                     Radius = 4,
-                    Text = "张",
-                    PlaceholderText = "输入单位字符 (如: 张、个、pcs)",
+                    Text = savedUnits,
+                    PlaceholderText = "输入单位字符，多个用逗号分隔 (如: 张,个,pcs)",
                     Font = new Font("Microsoft YaHei UI", 9.5F)
                 };
 
                 var btnOk = new AntdUI.Button
                 {
-                    Text = "确定",
+                    Text = "保存",
                     Type = AntdUI.TTypeMini.Primary,
-                    Location = new Point(148, 100),
+                    Location = new Point(183, 114),
                     Size = new Size(82, 32),
                     Radius = 4,
                     Font = new Font("Microsoft YaHei UI", 9F)
@@ -5142,7 +5273,7 @@ namespace WindowsFormsApp3
                 {
                     Text = "取消",
                     Type = AntdUI.TTypeMini.Default,
-                    Location = new Point(238, 100),
+                    Location = new Point(273, 114),
                     Size = new Size(82, 32),
                     Radius = 4,
                     Font = new Font("Microsoft YaHei UI", 9F)
@@ -5167,59 +5298,56 @@ namespace WindowsFormsApp3
                     }
                 };
 
+                inputForm.Shown += (s, e) =>
+                {
+                    txtInput.Focus();
+                    txtInput.SelectAll();
+                };
+
                 inputForm.Controls.AddRange(new Control[] { label, txtInput, btnOk, btnCancel });
 
                 if (inputForm.ShowDialog(this) == DialogResult.OK)
                 {
-                    string unit = txtInput.Text?.Trim();
-                    if (string.IsNullOrEmpty(unit))
+                    var units = BatchQuantityExtractionService.ParseUnits(txtInput.Text);
+                    if (units.Count == 0)
                     {
-                        AntdUI.Message.warn(this, "单位字符不能为空", autoClose: 3);
+                        AntdUI.Message.warn(this, "请至少输入一个有效的单位字符", autoClose: 3);
                         return;
                     }
 
-                    var targetRows = GetSelectedBatchRows();
-                    if (targetRows.Count == 0)
-                    {
-                        targetRows = Enumerable.Range(0, _batchItems.Count).ToList();
-                    }
-
-                    string pattern = $@"(?<=^|[^\d])(\d+)\s*{Regex.Escape(unit)}";
-                    int successCount = 0;
-
-                    foreach (int r in targetRows)
-                    {
-                        if (r >= 0 && r < _batchItems.Count)
-                        {
-                            var item = _batchItems[r];
-                            var match = Regex.Match(item.FileName ?? "", pattern, RegexOptions.IgnoreCase);
-                            if (match.Success)
-                            {
-                                item.Quantity = match.Groups[1].Value;
-                                successCount++;
-                            }
-                        }
-                    }
-
-                    dgvBatchFiles?.Refresh();
-                    RefreshAllCardsData();
-                    LogHelper.Info($"[MaterialSelectFormModern] 自定义单位 '{unit}' 从文件名提取完成，更新了 {successCount} 款文件的数量");
-                    AntdUI.Message.success(this, $"成功更新了 {successCount} 款文件的印刷数量", autoClose: 2);
+                    string normalizedUnits = BatchQuantityExtractionService.NormalizeUnitsSetting(txtInput.Text);
+                    AppSettings.BatchExtractQuantityUnits = normalizedUnits;
+                    AppSettings.Save();
+                    UpdateExtractQuantityButtonToolTip();
+                    LogHelper.Info($"[MaterialSelectFormModern] 已更新提取数量单位配置: '{normalizedUnits}'");
+                    AntdUI.Message.success(this, $"已保存提取单位：{normalizedUnits}", autoClose: 2);
                 }
             }
         }
 
         /// <summary>
-        /// 按当前数量批量增量
+        /// 底部“提取数量 | ▾”分裂按钮右侧下拉菜单（向上弹出，展示作用范围、单位设置及更多数量操作）
         /// </summary>
-        private void ShowBatchAdjustQuantityDialog()
+        /// <summary>
+        /// 按当前数量批量增量（支持“按个数”或“按版数 = 版数 × 布局数”，自动持久化上次选择的模式与数值）
+        /// </summary>
+        private void ShowBatchAdjustQuantityDialog(IReadOnlyList<BatchFileItem> scopedItems = null)
         {
             if (_batchItems.Count == 0) return;
+
+            var items = scopedItems ?? GetLegacyQuantityTargets();
+            // 让预览与提交使用同一批布局数，后台刷新列表时也不会改变本次换算。
+            var layouts = scopedItems?.ToDictionary(item => item, item => item.LayoutInfo ?? "");
+            int? ResolveQuantity(BatchFileItem item, int delta, bool byPlates) =>
+                CalculateBatchQuantity(item, delta, byPlates, layouts?[item]);
+            bool savedByPlates = AppSettings.BatchAdjustQuantityByPlates;
+            int savedPieceDelta = AppSettings.BatchAdjustQuantityPieceDelta;
+            int savedPlateDelta = AppSettings.BatchAdjustQuantityPlateDelta;
 
             using (var inputForm = new Form())
             {
                 inputForm.Text = "按当前数量批量增量";
-                inputForm.ClientSize = new Size(340, 155);
+                inputForm.ClientSize = new Size(375, 206);
                 inputForm.StartPosition = FormStartPosition.CenterParent;
                 inputForm.FormBorderStyle = FormBorderStyle.FixedDialog;
                 inputForm.MaximizeBox = false;
@@ -5228,32 +5356,87 @@ namespace WindowsFormsApp3
                 inputForm.Font = new Font("Microsoft YaHei UI", 9F);
                 inputForm.KeyPreview = true;
 
+                var rbByPieces = new AntdUI.Radio
+                {
+                    Text = "按个数增减",
+                    Location = new Point(20, 14),
+                    Size = new Size(105, 24),
+                    Checked = !savedByPlates,
+                    Font = new Font("Microsoft YaHei UI", 9F)
+                };
+
+                var rbByPlates = new AntdUI.Radio
+                {
+                    Text = "按版数增减（版数 × 布局数）",
+                    Location = new Point(132, 14),
+                    Size = new Size(225, 24),
+                    Checked = savedByPlates,
+                    Font = new Font("Microsoft YaHei UI", 9F)
+                };
+
                 var label = new System.Windows.Forms.Label
                 {
-                    Text = "请输入数量增减值 (正数增加，负数减少，如 100 或 -50):",
-                    Location = new Point(20, 14),
-                    Size = new Size(300, 32),
+                    Location = new Point(20, 46),
+                    Size = new Size(335, 36),
                     Font = new Font("Microsoft YaHei UI", 9F),
                     ForeColor = Color.FromArgb(51, 65, 85)
                 };
 
                 var numInput = new AntdUI.InputNumber
                 {
-                    Location = new Point(20, 50),
-                    Size = new Size(300, 32),
+                    Location = new Point(20, 88),
+                    Size = new Size(335, 34),
                     Radius = 4,
-                    Value = 100M,
                     Minimum = -1000000M,
                     Maximum = 1000000M,
                     DecimalPlaces = 0,
                     Font = new Font("Microsoft YaHei UI", 9.5F)
                 };
 
+                void SyncModeUi(bool byPlates, bool updateValue)
+                {
+                    if (byPlates)
+                    {
+                        label.Text = "请输入增减版数（正数增加，负数减少，如 2 或 -1）：\n每款文件将按「增减版数 × 该文件布局数」自动换算为个数。";
+                        if (updateValue)
+                        {
+                            numInput.Value = Math.Max(-1000000, Math.Min(1000000, savedPlateDelta));
+                        }
+                    }
+                    else
+                    {
+                        label.Text = "请输入数量增减值（正数增加，负数减少，如 100 或 -50）：";
+                        if (updateValue)
+                        {
+                            numInput.Value = Math.Max(-1000000, Math.Min(1000000, savedPieceDelta));
+                        }
+                    }
+                }
+
+                SyncModeUi(savedByPlates, updateValue: true);
+
+                rbByPieces.CheckedChanged += (s, e) =>
+                {
+                    if (rbByPieces.Checked)
+                    {
+                        savedPlateDelta = (int)numInput.Value;
+                        SyncModeUi(false, updateValue: true);
+                    }
+                };
+                rbByPlates.CheckedChanged += (s, e) =>
+                {
+                    if (rbByPlates.Checked)
+                    {
+                        savedPieceDelta = (int)numInput.Value;
+                        SyncModeUi(true, updateValue: true);
+                    }
+                };
+
                 var btnOk = new AntdUI.Button
                 {
                     Text = "确定",
                     Type = AntdUI.TTypeMini.Primary,
-                    Location = new Point(148, 100),
+                    Location = new Point(183, 148),
                     Size = new Size(82, 32),
                     Radius = 4,
                     Font = new Font("Microsoft YaHei UI", 9F)
@@ -5268,7 +5451,7 @@ namespace WindowsFormsApp3
                 {
                     Text = "取消",
                     Type = AntdUI.TTypeMini.Default,
-                    Location = new Point(238, 100),
+                    Location = new Point(273, 148),
                     Size = new Size(82, 32),
                     Radius = 4,
                     Font = new Font("Microsoft YaHei UI", 9F)
@@ -5293,36 +5476,79 @@ namespace WindowsFormsApp3
                     }
                 };
 
-                inputForm.Controls.AddRange(new Control[] { label, numInput, btnOk, btnCancel });
+                inputForm.Shown += (s, e) => numInput.Focus();
+
+                inputForm.Controls.AddRange(new Control[] { rbByPieces, rbByPlates, label, numInput, btnOk, btnCancel });
+
+                if (scopedItems != null)
+                {
+                    var preview = AddBatchQuantityPreview(inputForm, 128, btnOk, btnCancel);
+                    void RefreshPreview() => PreviewBatchQuantities(preview, items,
+                        item => ResolveQuantity(item, (int)numInput.Value, rbByPlates.Checked));
+                    numInput.ValueChanged += (s, e) => RefreshPreview();
+                    rbByPlates.CheckedChanged += (s, e) => RefreshPreview();
+                    RefreshPreview();
+                }
 
                 if (inputForm.ShowDialog(this) == DialogResult.OK)
                 {
                     int delta = (int)numInput.Value;
-                    if (delta == 0) return;
+                    bool byPlates = rbByPlates.Checked;
 
-                    var targetRows = GetSelectedBatchRows();
-                    if (targetRows.Count == 0)
+                    // 持久化本次选择的模式与增减数值，便于下次直接沿用
+                    AppSettings.BatchAdjustQuantityByPlates = byPlates;
+                    if (byPlates)
                     {
-                        targetRows = Enumerable.Range(0, _batchItems.Count).ToList();
+                        AppSettings.BatchAdjustQuantityPlateDelta = delta;
                     }
-
-                    int updated = 0;
-                    foreach (int r in targetRows)
+                    else
                     {
-                        if (r >= 0 && r < _batchItems.Count)
+                        AppSettings.BatchAdjustQuantityPieceDelta = delta;
+                    }
+                    AppSettings.Save();
+
+                    if (delta == 0) return;
+                    int updated = 0;
+                    int skippedNoLayout = 0;
+                    foreach (var item in items.Where(_batchItems.Contains))
+                    {
+                        int? quantity = ResolveQuantity(item, delta, byPlates);
+                        if (quantity.HasValue)
                         {
-                            var item = _batchItems[r];
-                            int.TryParse(item.Quantity, out int curQty);
-                            int newQty = Math.Max(1, curQty + delta);
-                            item.Quantity = newQty.ToString();
+                            item.Quantity = quantity.Value.ToString();
                             updated++;
+                        }
+                        else
+                        {
+                            skippedNoLayout++;
                         }
                     }
 
                     dgvBatchFiles?.Refresh();
                     RefreshAllCardsData();
-                    LogHelper.Info($"[MaterialSelectFormModern] 批量增量 {delta} 完成，更新了 {updated} 款文件");
-                    AntdUI.Message.success(this, $"已对选中的 {updated} 项完成增量调整 ({(delta > 0 ? "+" + delta : delta.ToString())})", autoClose: 2);
+
+                    string signedDelta = delta > 0 ? "+" + delta : delta.ToString();
+                    if (byPlates)
+                    {
+                        LogHelper.Info($"[MaterialSelectFormModern] 按版数批量增量 {signedDelta}版 完成，更新 {updated} 款，跳过无布局数 {skippedNoLayout} 款");
+                        if (updated == 0 && skippedNoLayout > 0)
+                        {
+                            AntdUI.Message.warn(this, $"所选范围内的 {skippedNoLayout} 款文件均暂无有效布局数，无法按版数增减（请先开启拼版并等待布局计算完成）", autoClose: 4);
+                        }
+                        else if (skippedNoLayout > 0)
+                        {
+                            AntdUI.Message.warn(this, $"已按版数({signedDelta}版)更新 {updated} 款，另有 {skippedNoLayout} 款暂无有效布局数已跳过", autoClose: 4);
+                        }
+                        else
+                        {
+                            AntdUI.Message.success(this, $"已对 {updated} 款文件按版数完成增量调整 ({signedDelta}版)", autoClose: 2);
+                        }
+                    }
+                    else
+                    {
+                        LogHelper.Info($"[MaterialSelectFormModern] 批量增量 {delta} 完成，更新了 {updated} 款文件");
+                        AntdUI.Message.success(this, $"已对 {updated} 项完成增量调整 ({signedDelta})", autoClose: 2);
+                    }
                 }
             }
         }
@@ -5330,19 +5556,13 @@ namespace WindowsFormsApp3
         /// <summary>
         /// 批量覆盖设置数量
         /// </summary>
-        private void ShowBatchSetQuantityDialog()
+        private void ShowBatchSetQuantityDialog(IReadOnlyList<BatchFileItem> scopedItems = null)
         {
             if (_batchItems.Count == 0) return;
 
-            var targetRows = GetSelectedBatchRows();
-            decimal initialQty = 500M;
-            if (targetRows.Count > 0 && targetRows[0] >= 0 && targetRows[0] < _batchItems.Count)
-            {
-                if (decimal.TryParse(_batchItems[targetRows[0]].Quantity, out decimal parsed) && parsed > 0)
-                {
-                    initialQty = parsed;
-                }
-            }
+            var items = scopedItems ?? GetLegacyQuantityTargets();
+            decimal initialQty = decimal.TryParse(items.FirstOrDefault()?.Quantity, out decimal parsed) && parsed > 0
+                ? Math.Min(parsed, 1000000M) : 500M;
 
             using (var inputForm = new Form())
             {
@@ -5423,27 +5643,25 @@ namespace WindowsFormsApp3
 
                 inputForm.Controls.AddRange(new Control[] { label, numInput, btnOk, btnCancel });
 
+                if (scopedItems != null)
+                {
+                    var preview = AddBatchQuantityPreview(inputForm, 83, btnOk, btnCancel);
+                    void RefreshPreview() => PreviewBatchQuantities(preview, items, _ => (int)numInput.Value);
+                    numInput.ValueChanged += (s, e) => RefreshPreview();
+                    RefreshPreview();
+                }
+
                 if (inputForm.ShowDialog(this) == DialogResult.OK)
                 {
                     int num = (int)numInput.Value;
                     if (num > 0)
                     {
-                        if (targetRows.Count == 0)
-                        {
-                            targetRows = Enumerable.Range(0, _batchItems.Count).ToList();
-                        }
-
-                        foreach (int r in targetRows)
-                        {
-                            if (r >= 0 && r < _batchItems.Count)
-                            {
-                                _batchItems[r].Quantity = num.ToString();
-                            }
-                        }
+                        var existingItems = items.Where(_batchItems.Contains).ToList();
+                        foreach (var item in existingItems) item.Quantity = num.ToString();
 
                         dgvBatchFiles?.Refresh();
                         RefreshAllCardsData();
-                        AntdUI.Message.success(this, $"已将选中的 {targetRows.Count} 项数量设置为 {num}", autoClose: 2);
+                        AntdUI.Message.success(this, $"已将 {existingItems.Count} 项数量设置为 {num}", autoClose: 2);
                     }
                 }
             }
@@ -5481,7 +5699,7 @@ namespace WindowsFormsApp3
                         }
                         foreach (int r in rowIndices)
                         {
-                            int globalIndex = _batchItems.ToList().FindIndex(b => b.FilePath == itemsInDgv[r].FilePath);
+                            int globalIndex = _batchItems.IndexOf(itemsInDgv[r]);
                             if (globalIndex >= 0)
                             {
                                 rows.Add(globalIndex);
@@ -5562,13 +5780,16 @@ namespace WindowsFormsApp3
 
         private void ShowBatchContextMenu(Control target, Point location)
         {
+            string savedUnits = AppSettings.BatchExtractQuantityUnits;
             AntdUiContextMenuRenderer.Show(new ContextMenuRequest(target, new[]
             {
-                new ContextMenuItemSpec("batch-extract-quantity", "从文件名提取数量..."),
+                new ContextMenuItemSpec("batch-extract-quantity", "从文件名提取数量") { ShortcutText = savedUnits },
+                new ContextMenuItemSpec("batch-config-extract-units", "设置提取单位..."),
+                ContextMenuItemSpec.Divider(),
                 new ContextMenuItemSpec("batch-adjust-quantity", "按当前数量批量增量..."),
                 new ContextMenuItemSpec("batch-set-quantity", "批量设置数量..."),
                 ContextMenuItemSpec.Divider(),
-                new ContextMenuItemSpec("batch-paste-quantity", "从剪贴板批量粘贴数量")
+                new ContextMenuItemSpec("batch-paste-quantity", "从剪贴板批量粘贴数量") { ShortcutText = "Ctrl+V" }
             })
             {
                 Location = location,
@@ -5581,7 +5802,10 @@ namespace WindowsFormsApp3
             switch (item.Id)
             {
                 case "batch-extract-quantity":
-                    ShowBatchExtractQuantityDialog();
+                    ExtractQuantitiesFromFileNamesDirect();
+                    break;
+                case "batch-config-extract-units":
+                    ShowConfigureExtractQuantityUnitsDialog();
                     break;
                 case "batch-adjust-quantity":
                     ShowBatchAdjustQuantityDialog();
@@ -6039,6 +6263,11 @@ namespace WindowsFormsApp3
             ApplyTopMostState(newTopMost, true);
         }
 
+        private static bool IsWindowNativeTopMost(IntPtr hWnd)
+        {
+            return hWnd != IntPtr.Zero && (GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        }
+
         private void ApplyTopMostState(bool isTopMost, bool persist)
         {
             TopMost = isTopMost;
@@ -6047,7 +6276,7 @@ namespace WindowsFormsApp3
                 if (IsHandleCreated)
                 {
                     IntPtr insertAfter = isTopMost ? HWND_TOPMOST : HWND_NOTOPMOST;
-                    SetWindowPos(this.Handle, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetWindowPos(this.Handle, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
             catch { }
@@ -6083,7 +6312,8 @@ namespace WindowsFormsApp3
         }
 
         /// <summary>
-        /// 确保主界面始终处于普通非置顶层级，杜绝随材料选择框被置顶
+        /// 确保主界面始终处于普通非置顶层级，杜绝随材料选择框被置顶；
+        /// 仅在主界面确实处于置顶状态时才降级，避免无条件调用 HWND_NOTOPMOST 将其拽到其他软件前面。
         /// </summary>
         private static void EnsureMainWindowNotTopMost()
         {
@@ -6091,13 +6321,17 @@ namespace WindowsFormsApp3
             {
                 foreach (Form form in Application.OpenForms)
                 {
-                    if (form is MainShellForm && form.IsHandleCreated)
+                    if (form is MainShellForm && !form.IsDisposed && form.IsHandleCreated)
                     {
-                        if (form.TopMost)
+                        bool isNativeTopMost = IsWindowNativeTopMost(form.Handle);
+                        if (form.TopMost || isNativeTopMost)
                         {
-                            form.TopMost = false;
+                            if (form.TopMost)
+                            {
+                                form.TopMost = false;
+                            }
+                            SetWindowPos(form.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         }
-                        SetWindowPos(form.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
                 }
             }
@@ -6105,7 +6339,8 @@ namespace WindowsFormsApp3
         }
 
         /// <summary>
-        /// 确保窗口在打开时绝对置顶并前台呈现（即使未开启常驻置顶，打开时也要置顶显示）
+        /// 确保窗口在打开时前台呈现，同时严格遵守用户的置顶偏好：
+        /// 开启置顶时保持 HWND_TOPMOST；未开启置顶时先瞬时置顶再立即解除置顶，避免首次切换其他软件被遮挡。
         /// </summary>
         private void EnsureTopMostOnOpen()
         {
@@ -6119,22 +6354,40 @@ namespace WindowsFormsApp3
                     dialog.RestoreOwnerWindowLayer();
                     return;
                 }
+
                 // 1. 确保主界面绝不随材料选择框进入 TopMost 层级
                 EnsureMainWindowNotTopMost();
 
-                // 2. 打开时无论配置是否常驻置顶，均强制材料选择框置于最前台
-                this.TopMost = true;
-                if (IsHandleCreated)
+                bool keepTopMost = AppSettings.MaterialFormTopMost;
+
+                // 2. 按用户偏好设置层级并推到前台
+                if (keepTopMost)
                 {
-                    SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-                    SetForegroundWindow(this.Handle);
-                    BringWindowToTop(this.Handle);
+                    this.TopMost = true;
+                    if (IsHandleCreated)
+                    {
+                        SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                        SetForegroundWindow(this.Handle);
+                        BringWindowToTop(this.Handle);
+                    }
                 }
+                else
+                {
+                    if (IsHandleCreated)
+                    {
+                        SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        SetWindowPos(this.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                        SetForegroundWindow(this.Handle);
+                        BringWindowToTop(this.Handle);
+                    }
+                    this.TopMost = false;
+                }
+
                 this.BringToFront();
                 this.Activate();
 
                 // 3. 根据用户配置的“常驻置顶”偏好，设置图钉按钮的显示外观（蓝钉/灰钉）
-                UpdatePinButtonAppearance(AppSettings.MaterialFormTopMost);
+                UpdatePinButtonAppearance(keepTopMost);
 
                 // 4. 再次确保主窗体保持非置顶普通层级
                 EnsureMainWindowNotTopMost();
@@ -6148,28 +6401,17 @@ namespace WindowsFormsApp3
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            // 当用户未配置“常驻置顶”时，打开后若用户切换到其他应用程序（窗口失焦），
-            // 则解除 HWND_TOPMOST 置顶层级，允许其他软件自由覆盖，避免强行霸屏。
-            if (!AppSettings.MaterialFormTopMost && this.TopMost)
-            {
-                try
-                {
-                    if (IsHandleCreated)
-                    {
-                        SetWindowPos(this.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    }
-                    this.TopMost = false;
-                }
-                catch { }
-            }
+            // 不再在失焦时对本窗体调用 HWND_NOTOPMOST（否则会把本窗体重新抬升到普通窗口最顶层，遮挡刚切换的目标软件）。
             EnsureMainWindowNotTopMost();
         }
 
         protected override void OnActivated(EventArgs e)
         {
             base.OnActivated(e);
-            // 如果用户开启了常驻置顶，确保置顶层级生效
-            if (AppSettings.MaterialFormTopMost && !this.TopMost)
+            // 按用户偏好同步置顶状态（仅在状态不一致时修正，避免多余的 Z-Order 操作）
+            bool shouldTopMost = AppSettings.MaterialFormTopMost;
+            bool isNativeTopMost = IsHandleCreated && IsWindowNativeTopMost(this.Handle);
+            if (shouldTopMost && (!this.TopMost || !isNativeTopMost))
             {
                 try
                 {
@@ -6177,6 +6419,18 @@ namespace WindowsFormsApp3
                     if (IsHandleCreated)
                     {
                         SetWindowPos(this.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                }
+                catch { }
+            }
+            else if (!shouldTopMost && (this.TopMost || isNativeTopMost))
+            {
+                try
+                {
+                    this.TopMost = false;
+                    if (IsHandleCreated)
+                    {
+                        SetWindowPos(this.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
                 }
                 catch { }
@@ -7086,6 +7340,96 @@ namespace WindowsFormsApp3
         }
 
         /// <summary>
+        /// 获取单文件模式下当前有效布局数（优先取最优布局数，其次按行列乘积兜底）
+        /// </summary>
+        private int ResolveSingleFileEffectiveLayoutCount()
+        {
+            int layoutQty = GetLayoutQuantity();
+            if (layoutQty > 0)
+            {
+                return layoutQty;
+            }
+            int rows = GetRows();
+            int cols = GetColumns();
+            return (rows > 0 && cols > 0) ? rows * cols : 0;
+        }
+
+        /// <summary>
+        /// 切换单文件数量增量模式（按个数 / 按版数）并持久化记忆
+        /// </summary>
+        internal void ToggleSingleFileIncrementMode()
+        {
+            _isSingleFileIncrementByPlates = !_isSingleFileIncrementByPlates;
+            try
+            {
+                AppSettings.SingleFileIncrementByPlates = _isSingleFileIncrementByPlates;
+                AppSettings.Save();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"[MaterialSelectFormModern] 保存增量模式失败: {ex.Message}");
+            }
+            ApplySingleFileIncrementModeUi();
+        }
+
+        /// <summary>
+        /// 刷新数量增量迷你「个/版」切换标签样式与悬停换算提示
+        /// </summary>
+        private void ApplySingleFileIncrementModeUi()
+        {
+            if (_btnIncrementModeChip != null && !_btnIncrementModeChip.IsDisposed)
+            {
+                _btnIncrementModeChip.Text = _isSingleFileIncrementByPlates ? "版" : "个";
+                if (_isSingleFileIncrementByPlates)
+                {
+                    _btnIncrementModeChip.BackColor = Color.FromArgb(230, 244, 255);
+                    _btnIncrementModeChip.ForeColor = Color.FromArgb(9, 88, 217);
+                }
+                else
+                {
+                    _btnIncrementModeChip.BackColor = Color.FromArgb(241, 245, 249);
+                    _btnIncrementModeChip.ForeColor = Color.FromArgb(71, 85, 105);
+                }
+                _btnIncrementModeChip.Invalidate();
+            }
+
+            if (incrementTextBox != null && !incrementTextBox.IsDisposed)
+            {
+                incrementTextBox.ForeColor = _isSingleFileIncrementByPlates
+                    ? Color.FromArgb(9, 88, 217)
+                    : Color.FromArgb(100, 116, 139);
+            }
+
+            RefreshSingleFileIncrementToolTip();
+        }
+
+        /// <summary>
+        /// 实时刷新单文件数量增量悬停提示（不增加任何界面高度，悬停即看换算结果）
+        /// </summary>
+        private void RefreshSingleFileIncrementToolTip()
+        {
+            string tip = _isBatchPanelExpanded
+                ? "仅处理当前款时使用此增量。批量数量请在左侧列表中调整。"
+                : BatchQuantityExtractionService.BuildSingleFileIncrementToolTip(
+                    quantityTextBox?.Text,
+                    incrementTextBox?.Text,
+                    _isSingleFileIncrementByPlates,
+                    GetIsImpositionEnabled(),
+                    ResolveSingleFileEffectiveLayoutCount());
+
+            if (incrementTextBox != null && !incrementTextBox.IsDisposed)
+            {
+                folderTreeViewToolTip?.SetToolTip(incrementTextBox, tip);
+                _toolTip?.SetToolTip(incrementTextBox, tip);
+            }
+            if (_btnIncrementModeChip != null && !_btnIncrementModeChip.IsDisposed)
+            {
+                folderTreeViewToolTip?.SetToolTip(_btnIncrementModeChip, tip);
+                _toolTip?.SetToolTip(_btnIncrementModeChip, tip);
+            }
+        }
+
+        /// <summary>
         /// 增量文本框失去焦点事件处理
         /// </summary>
         private void IncrementTextBox_LostFocus(object sender, EventArgs e)
@@ -7095,8 +7439,9 @@ namespace WindowsFormsApp3
                 if (incrementTextBox != null)
                 {
                     AppSettings.Set("LastIncrementValue", incrementTextBox.Text);
+                    AppSettings.SingleFileIncrementByPlates = _isSingleFileIncrementByPlates;
                     AppSettings.Save();
-                    LogHelper.Debug($"保存增量值: {incrementTextBox.Text}");
+                    LogHelper.Debug($"保存增量值: {incrementTextBox.Text}, 按版模式: {_isSingleFileIncrementByPlates}");
                 }
             }
             catch (Exception ex)
@@ -7112,7 +7457,7 @@ namespace WindowsFormsApp3
         {
             try
             {
-                if (quantityTextBox != null)
+                if (!IsBatchConfirmation && quantityTextBox != null)
                 {
                     // 验证数量格式
                     string quantityText = quantityTextBox.Text;
@@ -7571,7 +7916,8 @@ namespace WindowsFormsApp3
             parameters.StoreLayout(isFlatSheet);
             var previewInfo = await WindowsFormsApp3.Presenters.TemporaryImpositionParametersPresenter.AnalyzePreviewAsync(
                 _impositionService, _activeBatchPageBoxItem?.FilePath ?? CurrentFileName,
-                SelectedPageBoxSource, SelectedPageBoxReferencePage, (float)_initialWidth, (float)_initialHeight);
+                SelectedPageBoxSource, SelectedPageBoxReferencePage, (float)_initialWidth, (float)_initialHeight,
+                GetIsShapeSelected());
             if (IsDisposed || Disposing) return;
             using (var form = new TemporaryImpositionParametersForm(isFlatSheet, parameters, focusRotation,
                 previewInfo, _impositionService, focusLayoutQuantity, focusLayoutGrid))
@@ -8317,6 +8663,7 @@ namespace WindowsFormsApp3
 
             try
             {
+                bool wasShapeSelected = _isShapeExplicitlySelected;
                 // 加载材料 - 直接调用 SelectMaterialByName 选中对应材料并同步
                 if (!string.IsNullOrEmpty(preset.SelectedMaterial) && !ignoreOptions.HasFlag(PresetIgnoreOptions.Material))
                 {
@@ -8601,6 +8948,7 @@ namespace WindowsFormsApp3
                 UpdateCopyCountPillDisplay();
                 SyncCurrentSelectionsToActiveGroup();
                 UpdateAllFileDimensionsWithBleed();
+                RefreshImpositionAfterShapeChange(wasShapeSelected);
                 LogHelper.Info($"[预设] 已加载预设: {presetName}");
             }
             catch (Exception ex)
@@ -9630,7 +9978,7 @@ namespace WindowsFormsApp3
                 // 设置默认值
                 if (enableImpositionCheckbox != null)
                 {
-                    enableImpositionCheckbox.Checked = AppSettings.GetValue<bool>("Imposition_Enabled", AppSettings.EnableImpositionChecked);
+                    enableImpositionCheckbox.Checked = AppSettings.MaterialFormImpositionEnabled;
                 }
 
                 if (flatSheetRadioButton != null && rollMaterialRadioButton != null)
@@ -9852,6 +10200,8 @@ namespace WindowsFormsApp3
                         Errors = new List<Utils.PageBoxError>()
                     };
                 }
+
+                pdfInfo = ImpositionService.GetPdfInfoForOutputLayout(pdfInfo, GetIsShapeSelected(), SelectedPageBoxSource);
 
                 // 使用实际的ImpositionService进行计算
                 ImpositionResult result = null;
@@ -10741,6 +11091,17 @@ namespace WindowsFormsApp3
             }
         }
 
+        private void RefreshImpositionAfterShapeChange(bool wasShapeSelected)
+        {
+            if (wasShapeSelected == _isShapeExplicitlySelected ||
+                enableImpositionCheckbox?.Checked != true || SelectedPageBoxSource != PdfPageBoxSource.Automatic)
+                return;
+
+            // 等待新尺寸算完前禁止确认，避免提交上一次的行列数。
+            ClearLayoutDisplay();
+            _ = CalculateAndUpdateLayout();
+        }
+
         /// <summary>
         /// 重新加载排版配置并更新显示
         /// </summary>
@@ -10967,7 +11328,7 @@ namespace WindowsFormsApp3
                 // 恢复启用排版复选框状态
                 if (enableImpositionCheckbox != null)
                 {
-                    bool enableImposition = AppSettings.GetValue<bool>("Imposition_Enabled", AppSettings.EnableImpositionChecked);
+                    bool enableImposition = AppSettings.MaterialFormImpositionEnabled;
                     enableImpositionCheckbox.Checked = enableImposition;
                     LogHelper.Debug($"[MaterialSelectFormModern] 恢复启用排版状态: {enableImposition}");
                 }

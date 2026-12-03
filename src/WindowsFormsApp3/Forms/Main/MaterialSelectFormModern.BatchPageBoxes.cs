@@ -112,8 +112,9 @@ namespace WindowsFormsApp3
                                 item.RawPdfWidth = metadata.Height;
                                 item.RawPdfHeight = metadata.Width;
                             }
+                            var shape = item.ResolveShape(SelectedShape, RoundRadius, GetIsShapeSelected());
                             item.Dimensions = ServiceLocator.Instance.GetDimensionCalculationService().CalculateFinalDimensions(
-                                item.RawPdfWidth, item.RawPdfHeight, SelectedTetBleed, GetCompatibleCornerRadius(), GetIsShapeSelected());
+                                item.RawPdfWidth, item.RawPdfHeight, SelectedTetBleed, PdfProcessingOptions.GetCompatibleCornerRadius(shape.Type, shape.Radius), shape.Selected);
                         }
                         CompleteMissingBatchPageCounts(item.FilePath, inspection.TotalPages);
                         BatchPageBoxSelectionService.ApplyInspection(item, inspection);
@@ -146,8 +147,9 @@ namespace WindowsFormsApp3
 
         private void UpdateBatchPageBoxDimensions(BatchFileItem item)
         {
+            var shape = item.ResolveShape(SelectedShape, RoundRadius, GetIsShapeSelected());
             BatchPageBoxSelectionService.UpdateDimensions(item, ServiceLocator.Instance.GetDimensionCalculationService(),
-                SelectedTetBleed, GetCompatibleCornerRadius(), GetIsShapeSelected(), AppSettings.SwapWidthHeightForDisplay);
+                SelectedTetBleed, PdfProcessingOptions.GetCompatibleCornerRadius(shape.Type, shape.Radius), shape.Selected, AppSettings.SwapWidthHeightForDisplay);
         }
 
         /// <summary>列表每项独立切换，不改写其他项或分组的工艺参数。</summary>
@@ -237,7 +239,7 @@ namespace WindowsFormsApp3
                 string details = $"第{item.PageBoxReferencePage}页 · {reason}\n" +
                     FormatPageBoxDetails("媒体框", item.PageBoxChoicePage.MediaBox) + "\n" +
                     FormatPageBoxDetails("裁剪框", item.PageBoxChoicePage.CropBox) +
-                    "\n行内显示扣除当前出血后的成品尺寸；点击选用，空格键切换基准。";
+                    "\n行内优先显示成品尺寸；相同时显示原框宽高（毫米）。空格键切换基准。";
                 foreach (DataGridViewColumn column in grid.Columns)
                 {
                     if (column.DataPropertyName == nameof(BatchFileItem.Dimensions) ||
@@ -245,7 +247,14 @@ namespace WindowsFormsApp3
                         grid.Rows[index].Cells[column.Index].ToolTipText = details;
                 }
             }
-            grid.Height = grid.ColumnHeadersHeight + grid.Rows.Cast<DataGridViewRow>().Sum(row => row.Height) + 2;
+            UpdateBatchGridHeight(grid);
+        }
+
+        private void UpdateBatchGridHeight(DataGridView grid)
+        {
+            int scrollHeight = grid.Columns.GetColumnsWidth(DataGridViewElementStates.Visible) > grid.ClientSize.Width
+                ? SystemInformation.HorizontalScrollBarHeight : 0;
+            grid.Height = grid.ColumnHeadersHeight + grid.Rows.GetRowsHeight(DataGridViewElementStates.Visible) + 2 + scrollHeight;
             if (grid.Parent is Panel card)
             {
                 var header = card.Controls.OfType<Forms.Controls.BatchGroupHeaderCard>().FirstOrDefault();

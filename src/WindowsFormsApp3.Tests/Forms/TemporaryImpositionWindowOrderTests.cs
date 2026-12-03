@@ -14,6 +14,7 @@ using Xunit;
 
 namespace WindowsFormsApp3.Tests.Forms
 {
+    [Collection("AppSettingsSerial")]
     public class TemporaryImpositionWindowOrderTests : IDisposable
     {
         private readonly string _previousRoot;
@@ -51,6 +52,57 @@ namespace WindowsFormsApp3.Tests.Forms
             PaperWidth = 320, PaperHeight = 464, FixedWidth = 320, MinLength = 420,
             FlatSheetRotationMode = RollRotationMode.Auto, RollMaterialRotationMode = RollRotationMode.Auto
         });
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [WinFormsTheory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void MainHotkey_ShouldHideOnlyMainWindowWhileSelectingMaterial(bool pinned)
+        {
+            AppSettings.MaterialFormTopMost = pinned;
+            AppSettings.ToggleMinimizeHotkey = string.Empty;
+            using (var main = new MainShellForm())
+            using (var material = MaterialOwner())
+            {
+                main.Show();
+                main.Activate();
+                Exception failure = null;
+                bool completed = false;
+                material.Shown += (sender, args) => material.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        var input = Assert.Single(material.Controls.Find("orderNumberTextBox", true));
+                        input.Text = "HOTKEY-123";
+                        IntPtr handle = material.Handle;
+                        Assert.Equal(main.Handle, GetWindow(handle, 4));
+                        MainShellForm.SendMessage(main.Handle, 0x0312, 1, 0);
+                        Assert.False(IsWindowVisible(main.Handle));
+                        Assert.True(IsWindowVisible(handle), "隐藏主界面后材料选择框也消失了");
+                        Assert.Equal(DialogResult.None, material.DialogResult);
+
+                        MainShellForm.SendMessage(main.Handle, 0x0312, 1, 0);
+                        Assert.True(IsWindowVisible(main.Handle));
+                        Assert.True(IsWindowVisible(handle));
+                        Assert.True(IsWindowEnabled(handle));
+                        Assert.False(IsWindowEnabled(main.Handle));
+                        Assert.Equal(handle, material.Handle);
+                        Assert.Equal("HOTKEY-123", input.Text);
+                        Assert.Equal(pinned, material.TopMost);
+                        completed = true;
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    finally { material.DialogResult = DialogResult.Cancel; }
+                }));
+                material.ShowDialog();
+                Assert.True(failure == null, failure?.ToString());
+                Assert.True(completed);
+                Assert.True(IsWindowEnabled(main.Handle));
+            }
+        }
+
 
         [WinFormsFact]
         public async Task UnpinnedMaterialDialog_ShouldKeepTaskbarIdentityAfterDeactivation()

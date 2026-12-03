@@ -1352,7 +1352,7 @@ namespace WindowsFormsApp3.Services
                 LogHelper.Debug($"=== 最终步骤：统一页面框尺寸 ===");
                 bool finalSetPageBoxesSuccess = PdfTools.SetAllPageBoxesToCropBox(
                     tempFileInfo.FullPath,
-                    normalizeDisplayedSize: pdfOptions.AddPdfLayers && pdfOptions.PageBoxSource == PdfPageBoxSource.Automatic);
+                    normalizeDisplayedSize: PdfTools.ShouldAlignPageSizeToDisplay(pdfOptions.AddPdfLayers, pdfOptions.PageBoxSource));
                 if (!finalSetPageBoxesSuccess)
                 {
                     LogHelper.Debug($"✗ 最终页面统一处理失败: {tempFileInfo.FullPath}");

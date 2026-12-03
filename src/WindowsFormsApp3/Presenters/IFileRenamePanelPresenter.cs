@@ -62,6 +62,9 @@ namespace WindowsFormsApp3.Presenters
         /// </summary>
         void StopMonitoring();
 
+        /// <summary>释放已成功移出监控目录的文件，使原路径可以再次入队。</summary>
+        void OnBatchFilesCancelled(IReadOnlyCollection<string> paths);
+
         #endregion
 
         #region 模式切换

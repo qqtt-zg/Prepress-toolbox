@@ -29,11 +29,8 @@ namespace WindowsFormsApp3.Forms.Controls
 
         internal static string GetDimensionText(BatchFileItem item, PdfPageBoxSource source)
         {
-            string dimensions = source == PdfPageBoxSource.MediaBox
-                ? item.MediaBoxFinalDimensions : item.CropBoxFinalDimensions;
-            if (!string.IsNullOrEmpty(dimensions)) return dimensions.Replace("x", "×");
-            var box = source == PdfPageBoxSource.MediaBox ? item.PageBoxChoicePage.MediaBox : item.PageBoxChoicePage.CropBox;
-            return $"{PdfTools.GetPageDimensionForDisplay(box.Width * 25.4 / 72):0.#}×{PdfTools.GetPageDimensionForDisplay(box.Height * 25.4 / 72):0.#}";
+            return PageBoxChoiceText.Format(item.PageBoxChoicePage, source,
+                item.MediaBoxFinalDimensions, item.CropBoxFinalDimensions);
         }
 
         protected override void Paint(Graphics graphics, Rectangle clipBounds, Rectangle cellBounds,

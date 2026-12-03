@@ -236,6 +236,54 @@ namespace WindowsFormsApp3.Tests.Forms
         }
 
         [StaFact]
+        public void PreserveGroup_ShouldRejectUnlockAndMixedSelectionSplit()
+        {
+            using var form = CreateGroupTestForm();
+            form.SetPendingFiles(new[] { @"C:\test\old&MT-PET&DP-光膜.pdf", @"C:\test\job.pdf" });
+            var historical = form.ProcessGroups.Single(group => group.IsPreserveGroup);
+            var original = form.BatchFileItems.Select(item => item.GroupId).ToArray();
+            form.ToggleGroupLock(historical);
+            form.SelectMaterialByName("PP");
+            foreach (var item in form.BatchFileItems) item.IsSelected = true;
+            form.CreateGroupFromSelectedFiles();
+
+            Assert.True(historical.IsLocked);
+            Assert.True(historical.Items.Single().IsLocked);
+            Assert.Equal("PET", historical.Items.Single().Material);
+            Assert.Equal(original, form.BatchFileItems.Select(item => item.GroupId));
+        }
+
+        [StaFact]
+        public void SplitAndUnlock_ShouldPreserveEachExcelRowWithSameFilePath()
+        {
+            using var form = CreateGroupTestForm();
+            form.SetPendingFiles(new[] { @"C:\test\job.pdf" });
+            var original = form.ProcessGroups.Single();
+            var first = original.Items.Single();
+            var second = new BatchFileItem { FilePath = first.FilePath, FileName = first.FileName,
+                ExcelRowIndex = 2, GroupId = original.GroupId, IsSelected = true };
+            var field = typeof(MaterialSelectFormModern).GetField("_batchItems",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            ((System.ComponentModel.BindingList<BatchFileItem>)field.GetValue(form)).Add(second);
+            original.Items.Add(second);
+
+            form.CreateGroupFromSelectedFiles();
+            var split = form.ProcessGroups.Single(group => group.IsLocked);
+            Assert.Same(first, original.Items.Single());
+            Assert.Same(second, split.Items.Single());
+            Assert.False(first.IsLocked);
+            Assert.True(second.IsLocked);
+            form.SelectMaterialByName("PP");
+            form.ToggleGroupLock(split);
+            Assert.False(split.IsLocked);
+            Assert.False(second.IsLocked);
+            Assert.Equal("PP", second.Material);
+            form.ToggleGroupLock(split);
+            Assert.False(first.IsLocked);
+            Assert.True(second.IsLocked);
+        }
+
+        [StaFact]
         public void AppendPendingFiles_ShouldPreserveLockedGroupAndUseUnlockedLinkedGroup()
         {
             using (var form = CreateGroupTestForm())

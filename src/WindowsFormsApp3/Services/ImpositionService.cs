@@ -23,6 +23,28 @@ namespace WindowsFormsApp3.Services
 
         private readonly IPdfInfoProvider _pdfInfoProvider;
 
+        internal static ImpositionPdfInfo GetPdfInfoForOutputLayout(ImpositionPdfInfo pdfInfo,
+            bool addPdfLayers, PdfPageBoxSource pageBoxSource)
+        {
+            if (pdfInfo == null || !PdfTools.ShouldAlignPageSizeToDisplay(addPdfLayers, pageBoxSource))
+                return pdfInfo;
+
+            double width = pdfInfo.HasCropBox ? pdfInfo.CropBoxWidth : pdfInfo.FirstPageSize?.Width ?? 0;
+            double height = pdfInfo.HasCropBox ? pdfInfo.CropBoxHeight : pdfInfo.FirstPageSize?.Height ?? 0;
+            if (width <= 0 || height <= 0 || double.IsNaN(width) || double.IsNaN(height) ||
+                double.IsInfinity(width) || double.IsInfinity(height))
+                return pdfInfo;
+
+            // 直接使用输出页框的目标毫米值，避免转回 PDF 点再读入时产生临界误差。
+            double alignedWidth = PdfTools.GetAlignedPageDimensionMillimeters(width);
+            double alignedHeight = PdfTools.GetAlignedPageDimensionMillimeters(height);
+            var layoutInfo = ImpositionPdfInfo.FromPdfFileInfo(pdfInfo,
+                (float)alignedWidth, (float)alignedHeight, pdfInfo.HasCropBox, pdfInfo.PageRotation);
+            if (!pdfInfo.HasCropBox)
+                layoutInfo.FirstPageSize = new PageSize(alignedWidth, alignedHeight);
+            return layoutInfo;
+        }
+
         /// <summary>
         /// 判定页面尺寸是否为正方形（容差0.09mm）
         /// </summary>
@@ -1002,14 +1024,14 @@ namespace WindowsFormsApp3.Services
         /// <param name="copyCount">联数（一式几联，0=不使用）</param>
         /// <param name="cancellationToken">取消令牌</param>
         /// <returns>空白页补充结果</returns>
-        public async Task<BlankPageResult> CalculateBlankPageInsertionAsync(
+        public Task<BlankPageResult> CalculateBlankPageInsertionAsync(
             int currentPageCount,
             int layoutQuantity,
             LayoutMode layoutMode,
             int copyCount = 0,
             CancellationToken cancellationToken = default)
         {
-            return await Task.Run(() =>
+            return Task.Run(() =>
             {
                 // 如果启用了一式N联，实际页数需要乘以联数
                 int effectivePageCount = copyCount > 0 ? currentPageCount * copyCount : currentPageCount;

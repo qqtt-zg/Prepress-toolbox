@@ -287,7 +287,12 @@ namespace WindowsFormsApp3.Services
             // 宽高与左下角坐标统一转为毫米，再按界面的一位小数规则比较。
             return PdfTools.GetPageDimensionForDisplay(first.Left * 25.4 / 72) == PdfTools.GetPageDimensionForDisplay(second.Left * 25.4 / 72) &&
                    PdfTools.GetPageDimensionForDisplay(first.Bottom * 25.4 / 72) == PdfTools.GetPageDimensionForDisplay(second.Bottom * 25.4 / 72) &&
-                   PdfTools.GetPageDimensionForDisplay(first.Width * 25.4 / 72) == PdfTools.GetPageDimensionForDisplay(second.Width * 25.4 / 72) &&
+                   HaveSameDisplayedDimensions(first, second);
+        }
+
+        internal static bool HaveSameDisplayedDimensions(BoxDimension first, BoxDimension second)
+        {
+            return PdfTools.GetPageDimensionForDisplay(first.Width * 25.4 / 72) == PdfTools.GetPageDimensionForDisplay(second.Width * 25.4 / 72) &&
                    PdfTools.GetPageDimensionForDisplay(first.Height * 25.4 / 72) == PdfTools.GetPageDimensionForDisplay(second.Height * 25.4 / 72);
         }
 

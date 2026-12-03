@@ -1316,10 +1316,19 @@ public static bool ReorganizePagesWithIndirectReference(string filePath)
 
         private static float GetDisplayedPageDimensionPoints(float rawPoints)
         {
-            double readMillimeters = Math.Round(rawPoints * 25.4 / 72, 2);
+            return (float)(GetAlignedPageDimensionMillimeters(rawPoints * 25.4 / 72) * 72 / 25.4);
+        }
+
+        internal static double GetAlignedPageDimensionMillimeters(double millimeters)
+        {
+            double readMillimeters = Math.Round(millimeters, 2);
             string displayed = readMillimeters.ToString("0.#", System.Globalization.CultureInfo.CurrentCulture);
-            double displayedMillimeters = double.Parse(displayed, System.Globalization.CultureInfo.CurrentCulture);
-            return (float)(displayedMillimeters * 72 / 25.4);
+            return double.Parse(displayed, System.Globalization.CultureInfo.CurrentCulture);
+        }
+
+        internal static bool ShouldAlignPageSizeToDisplay(bool addPdfLayers, PdfPageBoxSource pageBoxSource)
+        {
+            return addPdfLayers && pageBoxSource == PdfPageBoxSource.Automatic;
         }
 
         /// <summary>

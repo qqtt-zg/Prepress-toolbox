@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using WindowsFormsApp3.Interfaces;
 using WindowsFormsApp3.Models;
+using WindowsFormsApp3.Services;
 using WindowsFormsApp3.Utils;
 
 namespace WindowsFormsApp3.Presenters
@@ -50,15 +51,17 @@ namespace WindowsFormsApp3.Presenters
         }
 
         public static async Task<ImpositionPdfInfo> AnalyzePreviewAsync(IImpositionService service,
-            string filePath, PdfPageBoxSource source, int referencePage, float fallbackWidth, float fallbackHeight)
+            string filePath, PdfPageBoxSource source, int referencePage, float fallbackWidth, float fallbackHeight,
+            bool addPdfLayers = false)
         {
             try
             {
-                if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
-                    return await service.AnalyzePdfFileAsync(filePath, source, referencePage);
-                return fallbackWidth > 0 && fallbackHeight > 0
-                    ? new ImpositionPdfInfo { HasCropBox = true, CropBoxWidth = fallbackWidth, CropBoxHeight = fallbackHeight }
-                    : null;
+                var pdfInfo = !string.IsNullOrEmpty(filePath) && File.Exists(filePath)
+                    ? await service.AnalyzePdfFileAsync(filePath, source, referencePage)
+                    : fallbackWidth > 0 && fallbackHeight > 0
+                        ? new ImpositionPdfInfo { HasCropBox = true, CropBoxWidth = fallbackWidth, CropBoxHeight = fallbackHeight }
+                        : null;
+                return ImpositionService.GetPdfInfoForOutputLayout(pdfInfo, addPdfLayers, source);
             }
             catch (Exception ex)
             {

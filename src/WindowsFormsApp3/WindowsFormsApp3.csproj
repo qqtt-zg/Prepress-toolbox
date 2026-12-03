@@ -155,4 +155,12 @@
     </Content>
   </ItemGroup>
 
+  <!-- Ghostscript工具文件 -->
+  <ItemGroup>
+    <Content Include="..\..\ghostscript\ghostscript\**\*.*">
+      <Link>ghostscript\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
 </Project>

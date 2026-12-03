@@ -45,7 +45,7 @@ namespace WindowsFormsApp3.Tests.Services
                 view.SetReturnsDefault(DialogResult.Cancel);
                 var presenter = new FileRenamePanelPresenter(view.Object);
                 string target = Path.Combine(root, "同名工单.pdf");
-                using (var floating = new FloatingDropZoneForm((source, effect) => File.Copy(source, target, true),
+                using (var floating = new FloatingDropZoneForm((sources, effect) => File.Copy(Assert.Single(sources), target, true),
                     () => DropOperationMode.ForceCopy, root))
                 {
                     try

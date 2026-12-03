@@ -321,7 +321,17 @@ namespace WindowsFormsApp3.Controls
                 _currentFilePath = filePath;
 
                 // 打开 PDF 文档
-                _pdfDocument = PdfDocument.Load(filePath);
+                // 预览期间允许文件被移走；加载失败时流尚未移交给文档，必须主动释放。
+                var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                try
+                {
+                    _pdfDocument = PdfDocument.Load(stream);
+                }
+                catch
+                {
+                    stream.Dispose();
+                    throw;
+                }
                 _pdfViewer.Document = _pdfDocument;
                 
                 // 手动应用最佳适应（根据页面宽高比选择）

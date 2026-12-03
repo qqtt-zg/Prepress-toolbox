@@ -19,9 +19,27 @@ namespace WindowsFormsApp3.Forms.Utils
     public class FloatingDropZoneForm : Form
     {
         private const int ResizeHandleSize = 8;
+        private bool _materialSelectionActive;
+
+        internal void SetMaterialSelectionActive(bool active)
+        {
+            _materialSelectionActive = active;
+            if (active && IsHandleCreated)
+            {
+                // WinForms 进入模态循环后会禁用本线程的其他窗口，只恢复悬浮区的原生输入。
+                FloatingDropZoneNative.EnableWindow(Handle, true);
+            }
+        }
 
         protected override void WndProc(ref Message m)
         {
+            if (_materialSelectionActive && m.Msg == FloatingDropZoneNative.WM_MOUSEACTIVATE)
+            {
+                // 保留选材窗口的键盘焦点，同时让鼠标操作正常到达悬浮区。
+                m.Result = (IntPtr)FloatingDropZoneNative.MA_NOACTIVATE;
+                return;
+            }
+
             if (m.Msg == FloatingDropZoneNative.WM_NCHITTEST)
             {
                 base.WndProc(ref m);
@@ -271,8 +289,9 @@ namespace WindowsFormsApp3.Forms.Utils
         // Popcat 图标可用尺寸列表
         private static readonly int[] AvailableIconSizes = { 32, 48, 64, 96, 128, 256 };
 
-        private readonly Action<string, DragDropEffects> _onPdfDropped;
+        private readonly Action<string[], DragDropEffects> _onPdfsDropped;
         private Func<DropOperationMode> _getDropOperationMode; // 获取操作模式的回调函数
+        private readonly Func<string> _getTargetDirectory;
         private readonly Label _label;
         private PictureBox _popcatIcon;
         private Color _defaultBackColor;
@@ -298,11 +317,13 @@ namespace WindowsFormsApp3.Forms.Utils
         {
         }
 
-        public FloatingDropZoneForm(Action<string, DragDropEffects> onPdfDropped, Func<DropOperationMode> getDropOperationMode = null, string targetDirectory = "")
+        public FloatingDropZoneForm(Action<string[], DragDropEffects> onPdfsDropped,
+            Func<DropOperationMode> getDropOperationMode = null, string targetDirectory = "", Func<string> getTargetDirectory = null)
         {
-            _onPdfDropped = onPdfDropped;
+            _onPdfsDropped = onPdfsDropped;
             _getDropOperationMode = getDropOperationMode;
             _targetDirectory = targetDirectory;
+            _getTargetDirectory = getTargetDirectory;
 
             // 启用双缓冲和重绘优化，支持透明背景
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.DoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
@@ -513,36 +534,8 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 LogHelper.Info($"拖拽进入：检测到 PDF 文件，文件数量: {files.Length}");
                 
-                // 获取当前操作模式
-                DropOperationMode mode = _dropOperationMode;
-                if (_getDropOperationMode != null)
-                {
-                    mode = _getDropOperationMode();
-                }
-                
-                // 判断操作类型
-                var firstPdf = files.FirstOrDefault(IsPdfFile);
-                var dropEffect = DetermineDropEffect(firstPdf, mode);
-                
-                // 确保效果被允许，优先使用请求的效果，如果不可用则回退
-                // 这样可以让Windows系统自动显示拖拽提示文字（"复制到..."、"移动到..."）
-                if ((e.AllowedEffect & dropEffect) != DragDropEffects.None)
-                {
-                    e.Effect = dropEffect;
-                }
-                else if ((e.AllowedEffect & DragDropEffects.Copy) != DragDropEffects.None)
-                {
-                    e.Effect = DragDropEffects.Copy;
-                }
-                else if ((e.AllowedEffect & DragDropEffects.Move) != DragDropEffects.None)
-                {
-                    e.Effect = DragDropEffects.Move;
-                }
-                else
-                {
-                    e.Effect = DragDropEffects.None;
-                }
-                
+                e.Effect = GetBatchDropEffect(files.Where(IsPdfFile).ToArray(), e.AllowedEffect);
+
                 // 如果启用了 Popcat 功能，切换到空图标；否则使用背景色
                 if (_popcatEnabled && _popcatIcon != null)
                 {
@@ -555,8 +548,8 @@ namespace WindowsFormsApp3.Forms.Utils
                 }
                 
                 // 根据操作类型显示不同的提示文本
-                string operationText = dropEffect == DragDropEffects.Move ? "移动" : "复制";
-                _label.Text = $"松开以{operationText}";
+                _label.Text = e.Effect == DragDropEffects.None ? "当前操作不可用" :
+                    e.Effect == DragDropEffects.Move ? "松开以移动" : "松开以复制";
             }
             else
             {
@@ -602,34 +595,7 @@ namespace WindowsFormsApp3.Forms.Utils
             var files = (string[])e.Data.GetData(DataFormats.FileDrop);
             if (files != null && files.Any(IsPdfFile))
             {
-                // 获取当前操作模式
-                DropOperationMode mode = _dropOperationMode;
-                if (_getDropOperationMode != null)
-                {
-                    mode = _getDropOperationMode();
-                }
-                
-                // 判断操作类型
-                var firstPdf = files.FirstOrDefault(IsPdfFile);
-                var dropEffect = DetermineDropEffect(firstPdf, mode);
-                
-                // 确保效果被允许，优先使用请求的效果，如果不可用则回退
-                if ((e.AllowedEffect & dropEffect) != DragDropEffects.None)
-                {
-                    e.Effect = dropEffect;
-                }
-                else if ((e.AllowedEffect & DragDropEffects.Copy) != DragDropEffects.None)
-                {
-                    e.Effect = DragDropEffects.Copy;
-                }
-                else if ((e.AllowedEffect & DragDropEffects.Move) != DragDropEffects.None)
-                {
-                    e.Effect = DragDropEffects.Move;
-                }
-                else
-                {
-                    e.Effect = DragDropEffects.None;
-                }
+                e.Effect = GetBatchDropEffect(files.Where(IsPdfFile).ToArray(), e.AllowedEffect);
             }
             else if (_popcatEnabled && files != null && files.Length > 0)
             {
@@ -695,24 +661,13 @@ namespace WindowsFormsApp3.Forms.Utils
 
             LogHelper.Info($"检测到 {files.Length} 个文件被拖入，Popcat 功能状态: {_popcatEnabled}");
 
-            // 执行原有的 PDF 导入功能
-            var firstPdf = files.FirstOrDefault(IsPdfFile);
-            if (string.IsNullOrEmpty(firstPdf))
-            {
-                LogHelper.Info("拖拽的文件中没有 PDF 文件");
-                return;
-            }
+            var pdfs = files.Where(IsPdfFile).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (pdfs.Length == 0) return;
 
-            // 获取当前操作模式并判断操作类型
-            DropOperationMode mode = _dropOperationMode;
-            if (_getDropOperationMode != null)
-            {
-                mode = _getDropOperationMode();
-            }
-            var dropEffect = DetermineDropEffect(firstPdf, mode);
-            
-            LogHelper.Info($"找到 PDF 文件: {firstPdf}, 操作类型: {dropEffect}");
-            _onPdfDropped?.Invoke(firstPdf, dropEffect);
+            var effect = GetBatchDropEffect(pdfs, e.AllowedEffect);
+            // 文件由应用自行导入。禁止拖拽源按整个选区完成移动，以免删除跳过的文件。
+            e.Effect = DragDropEffects.None;
+            if (effect != DragDropEffects.None) _onPdfsDropped?.Invoke(pdfs, effect);
         }
 
         /// <summary>
@@ -1624,42 +1579,16 @@ namespace WindowsFormsApp3.Forms.Utils
         /// <summary>
         /// 判断拖拽操作类型（复制或移动）
         /// </summary>
-        private DragDropEffects DetermineDropEffect(string sourceFile, DropOperationMode mode)
+        private DragDropEffects GetBatchDropEffect(string[] files, DragDropEffects allowedEffects)
         {
-            switch (mode)
-            {
-                case DropOperationMode.ForceCopy:
-                    return DragDropEffects.Copy;
-                case DropOperationMode.ForceMove:
-                    return DragDropEffects.Move;
-                case DropOperationMode.Default:
-                default:
-                    // 智能判断：同分区→移动，跨分区→复制
-                    try
-                    {
-                        if (string.IsNullOrEmpty(_targetDirectory))
-                        {
-                            // 如果没有目标目录，默认复制（更安全）
-                            return DragDropEffects.Copy;
-                        }
-                        
-                        var sourceDrive = Path.GetPathRoot(sourceFile);
-                        var targetDrive = Path.GetPathRoot(_targetDirectory);
-                        
-                        if (string.IsNullOrEmpty(sourceDrive) || string.IsNullOrEmpty(targetDrive))
-                        {
-                            return DragDropEffects.Copy; // 默认复制，更安全
-                        }
-                        
-                        return string.Equals(sourceDrive, targetDrive, StringComparison.OrdinalIgnoreCase)
-                            ? DragDropEffects.Move
-                            : DragDropEffects.Copy;
-                    }
-                    catch
-                    {
-                        return DragDropEffects.Copy; // 默认复制，更安全
-                    }
-            }
+            var mode = _getDropOperationMode?.Invoke() ?? _dropOperationMode;
+            var directory = _getTargetDirectory?.Invoke() ?? _targetDirectory;
+            var targetRoot = string.IsNullOrWhiteSpace(directory) ? null : Path.GetPathRoot(directory);
+            bool move = mode == DropOperationMode.ForceMove ||
+                (mode == DropOperationMode.Default && !string.IsNullOrEmpty(targetRoot) &&
+                 files.All(file => string.Equals(Path.GetPathRoot(file), targetRoot, StringComparison.OrdinalIgnoreCase)));
+            var effect = move ? DragDropEffects.Move : DragDropEffects.Copy;
+            return (allowedEffects & effect) == effect ? effect : DragDropEffects.None;
         }
 
 

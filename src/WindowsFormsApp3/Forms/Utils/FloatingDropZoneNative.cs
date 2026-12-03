@@ -10,6 +10,11 @@ namespace WindowsFormsApp3.Forms.Utils
     internal static class FloatingDropZoneNative
     {
         public const int WM_NCHITTEST = 0x0084;
+        public const int WM_MOUSEACTIVATE = 0x0021;
+        public const int MA_NOACTIVATE = 3;
+
+        [DllImport("user32.dll")]
+        public static extern bool EnableWindow(IntPtr window, bool enable);
         public const int HTCLIENT = 1;
         public const int HTLEFT = 10;
         public const int HTRIGHT = 11;

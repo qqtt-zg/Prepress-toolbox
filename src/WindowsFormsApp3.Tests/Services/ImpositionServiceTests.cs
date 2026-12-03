@@ -1,12 +1,61 @@
 using System.Threading.Tasks;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Services;
+using WindowsFormsApp3.Utils;
 using Xunit;
 
 namespace WindowsFormsApp3.Tests.Services
 {
     public class ImpositionServiceTests
     {
+        [Theory]
+        [InlineData(30.999992f, true, PdfPageBoxSource.Automatic, 3, 10, 270)]
+        [InlineData(31.000002f, true, PdfPageBoxSource.Automatic, 3, 10, 270)]
+        [InlineData(31.000002f, false, PdfPageBoxSource.Automatic, 5, 4, 0)]
+        [InlineData(31.000002f, true, PdfPageBoxSource.CropBox, 5, 4, 0)]
+        [InlineData(31.000002f, true, PdfPageBoxSource.MediaBox, 5, 4, 0)]
+        public async Task CalculateRollMaterialLayoutAsync_ShouldUseAlignedOutputSizeWhenEnabled(
+            float shortSide, bool addPdfLayers, PdfPageBoxSource source, int rows, int columns, int rotation)
+        {
+            var config = new RollMaterialConfiguration
+            {
+                FixedWidth = 320,
+                MinLength = 150,
+                MarginLeft = 8,
+                MarginRight = 2,
+                MarginTop = 0,
+                MarginBottom = 0,
+                RotationMode = RollRotationMode.Auto
+            };
+            var pdfInfo = CreatePdfInfo(72.999954f, shortSide);
+            var layoutInfo = ImpositionService.GetPdfInfoForOutputLayout(pdfInfo, addPdfLayers, source);
+
+            ImpositionResult result = await new ImpositionService().CalculateRollMaterialLayoutAsync(config, layoutInfo);
+
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(rows, result.Rows);
+            Assert.Equal(columns, result.Columns);
+            Assert.Equal(rotation, result.RotationAngle);
+            Assert.Equal(shortSide, pdfInfo.CropBoxHeight);
+        }
+
+        [Fact]
+        public void GetPdfInfoForOutputLayout_ShouldAlignMediaBoxAndKeepPageRotation()
+        {
+            var pdfInfo = new ImpositionPdfInfo
+            {
+                FirstPageSize = new PageSize(73.049, 31.000002),
+                PageRotation = 90
+            };
+
+            var layoutInfo = ImpositionService.GetPdfInfoForOutputLayout(pdfInfo, true, PdfPageBoxSource.Automatic);
+
+            Assert.False(layoutInfo.HasCropBox);
+            Assert.Equal(31f, layoutInfo.GetEffectivePageWidth());
+            Assert.Equal(73.1f, layoutInfo.GetEffectivePageHeight());
+            Assert.Equal(73.049, pdfInfo.FirstPageSize.Width);
+        }
+
         [Fact]
         public async Task CalculateFlatSheetLayoutAsync_ShouldFail_WhenRequestedLayoutDoesNotFit()
         {

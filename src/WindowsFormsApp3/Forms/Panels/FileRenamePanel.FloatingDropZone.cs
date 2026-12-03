@@ -1,6 +1,8 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using WindowsFormsApp3.Forms.Utils;
 using WindowsFormsApp3.Utils;
@@ -10,6 +12,8 @@ namespace WindowsFormsApp3.Forms.Panels
 {
     public partial class FileRenamePanel
     {
+        private bool _isImportingDroppedPdfs;
+
         private void ToggleFloatingDropZone()
         {
             try
@@ -17,9 +21,10 @@ namespace WindowsFormsApp3.Forms.Panels
                 if (_floatingDropZone == null || _floatingDropZone.IsDisposed)
                 {
                     _floatingDropZone = new FloatingDropZoneForm(
-                        HandleDroppedPdfToMonitorFolder,
+                        HandleDroppedPdfsToMonitorFolder,
                         () => _dropOperationMode,
-                        InputDirectory);
+                        InputDirectory,
+                        () => InputDirectory);
                     _floatingDropZone.Location = new Point(200, 200);
                 }
 
@@ -50,156 +55,125 @@ namespace WindowsFormsApp3.Forms.Panels
             }
         }
 
-        private void HandleDroppedPdfToMonitorFolder(string sourceFile, DragDropEffects operation)
+        private async void HandleDroppedPdfsToMonitorFolder(string[] sourceFiles, DragDropEffects operation)
         {
+            if (_isImportingDroppedPdfs)
+            {
+                UpdateStatus("正在导入上一批 PDF，请稍后再拖入");
+                return;
+            }
+
+            string directory = InputDirectory;
+            if (!Directory.Exists(directory))
+            {
+                ShowError("请先选择有效的监控目录");
+                return;
+            }
+
+            _isImportingDroppedPdfs = true;
             try
             {
-                if (string.IsNullOrEmpty(InputDirectory) || !Directory.Exists(InputDirectory))
-                {
-                    ShowError("请先选择有效的监控目录");
-                    return;
-                }
-
-                if (string.IsNullOrEmpty(sourceFile) || !File.Exists(sourceFile))
-                {
-                    ShowError("拖入的文件不存在");
-                    return;
-                }
-
-                if (!string.Equals(Path.GetExtension(sourceFile), ".pdf", StringComparison.OrdinalIgnoreCase))
-                {
-                    ShowError("仅支持拖入PDF文件");
-                    return;
-                }
-
-                var destFile = Path.Combine(InputDirectory, Path.GetFileName(sourceFile));
-
-                // 检查文件是否已存在，询问用户是否覆盖
-                if (File.Exists(destFile))
-                {
-                    var fileName = Path.GetFileName(destFile);
-                    var result = ShowDropZoneConfirmation(
-                        "文件覆盖确认",
-                        $"文件 \"{fileName}\" 已存在，是否覆盖？",
-                        new[]
-                        {
-                            new ModalButtonSpec("no", "否", DialogResult.No, AntdUI.TTypeMini.Default),
-                            new ModalButtonSpec("yes", "是", DialogResult.Yes, AntdUI.TTypeMini.Primary)
-                            {
-                                IsDefault = true
-                            }
-                        },
-                        AntdUI.TType.Info,
-                        keyboard: true);
-                    
-                    if (result != DialogResult.Yes)
-                    {
-                        // 用户选择不覆盖，取消操作
-                        UpdateStatus("操作已取消：文件已存在");
-                        return;
-                    }
-                    // 用户选择覆盖，继续执行（使用原文件名）
-                }
-
-                // 根据操作类型执行复制或移动
-                string operationText = "导入";
-
-                void DoMove()
-                {
-                    // 如果目标文件已存在（用户已确认覆盖），先删除目标文件
-                    if (File.Exists(destFile))
-                    {
-                        File.Delete(destFile);
-                        LogHelper.Info($"已删除目标文件: {destFile}");
-                    }
-                    File.Move(sourceFile, destFile);
-                    operationText = "移动";
-                    LogHelper.Info($"已移动文件: {sourceFile} -> {destFile}");
-                }
-
-                void DoCopy(string reason)
-                {
-                    File.Copy(sourceFile, destFile, overwrite: true);
-                    operationText = reason;
-                    LogHelper.Info($"已复制文件: {sourceFile} -> {destFile}");
-                }
-
-                try
-                {
-                    if (operation == DragDropEffects.Move)
-                    {
-                        while (true)
-                        {
-                            try
-                            {
-                                DoMove();
-                                break;
-                            }
-                            catch (Exception ex)
-                            {
-                                var fileName = Path.GetFileName(sourceFile);
-                                var result = ShowDropZoneConfirmation(
-                                    "移动失败",
-                                    $"文件 \"{fileName}\" 正在被占用或无法移动。\n\n" +
-                                    $"错误信息：{ex.Message}\n\n" +
-                                    "你想怎么处理？\n" +
-                                    "- 选【重试】：关闭占用后再次尝试移动\n" +
-                                    "- 选【忽略】：改为复制到监控目录（保留源文件）\n" +
-                                    "- 选【中止】：取消本次导入",
-                                    new[]
-                                    {
-                                        new ModalButtonSpec("abort", "中止", DialogResult.Abort, AntdUI.TTypeMini.Error)
-                                        {
-                                            IsDefault = true
-                                        },
-                                        new ModalButtonSpec("retry", "重试", DialogResult.Retry, AntdUI.TTypeMini.Primary),
-                                        new ModalButtonSpec("ignore", "忽略", DialogResult.Ignore, AntdUI.TTypeMini.Default)
-                                    },
-                                    AntdUI.TType.Warn,
-                                    keyboard: false);
-
-                                if (result == DialogResult.Retry)
-                                {
-                                    LogHelper.Warn($"移动失败，用户选择重试: {ex.Message}");
-                                    continue;
-                                }
-
-                                if (result == DialogResult.Ignore)
-                                {
-                                    try
-                                    {
-                                        LogHelper.Warn($"移动失败，用户选择改为复制: {ex.Message}");
-                                        DoCopy("复制（移动失败）");
-                                        break;
-                                    }
-                                    catch (Exception copyEx)
-                                    {
-                                        throw new Exception($"移动失败且复制也失败: 移动错误={ex.Message}, 复制错误={copyEx.Message}", copyEx);
-                                    }
-                                }
-
-                                UpdateStatus("操作已取消：移动失败");
-                                return;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        DoCopy("复制");
-                    }
-                }
-                catch
-                {
-                    throw;
-                }
-
-                // 依赖现有 FileSystemWatcher 触发后续流程（弹材料选择框）
-                UpdateStatus($"已{operationText}到监控目录: {Path.GetFileName(destFile)}");
+                await ImportDroppedPdfsAsync(sourceFiles, directory, operation);
             }
             catch (Exception ex)
             {
-                ShowError($"导入PDF失败: {ex.Message}");
-                LogHelper.Error($"导入PDF失败: {ex.Message}, 堆栈: {ex.StackTrace}");
+                LogHelper.Error($"导入 PDF 失败: {ex}");
+                if (!IsDisposed) ShowError($"导入 PDF 失败: {ex.Message}");
+            }
+            finally
+            {
+                _isImportingDroppedPdfs = false;
+            }
+        }
+
+        internal async Task ImportDroppedPdfsAsync(string[] sourceFiles, string directory, DragDropEffects operation)
+        {
+            var files = sourceFiles.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            bool move = operation == DragDropEffects.Move;
+            int imported = 0, skipped = 0, failed = 0;
+            foreach (string source in files)
+            {
+                if (IsDisposed || Disposing) return;
+                string name = Path.GetFileName(source);
+                string destination = Path.GetFullPath(Path.Combine(directory, name));
+                if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                bool overwrite = File.Exists(destination);
+                if (overwrite && ShowDropZoneConfirmation(
+                    "文件覆盖确认", $"文件“{name}”已存在，是否覆盖？",
+                    new[]
+                    {
+                        new ModalButtonSpec("skip", "跳过", DialogResult.No, AntdUI.TTypeMini.Default),
+                        new ModalButtonSpec("replace", "覆盖", DialogResult.Yes, AntdUI.TTypeMini.Primary)
+                    }, AntdUI.TType.Info, keyboard: true) != DialogResult.Yes)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                bool crossDriveMove = move && !string.Equals(Path.GetPathRoot(source),
+                    Path.GetPathRoot(destination), StringComparison.OrdinalIgnoreCase);
+                bool destinationWritten = false;
+                while (true)
+                {
+                    try
+                    {
+                        if (!destinationWritten)
+                        {
+                            await Task.Run(() => TransferDroppedPdf(source, destination, move && !crossDriveMove, overwrite));
+                            destinationWritten = true;
+                        }
+                        if (crossDriveMove) await Task.Run(() => File.Delete(source));
+                        imported++;
+                        break;
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        LogHelper.Warn($"导入 PDF 失败: {name}, {ex.Message}");
+                        if (IsDisposed || Disposing) return;
+                        string message = destinationWritten
+                            ? $"文件“{name}”已写入目标目录，但无法移除源文件。"
+                            : $"文件“{name}”无法{(move ? "移动" : "复制")}。";
+                        var result = ShowDropZoneConfirmation("导入 PDF 失败",
+                            $"{message}\n{ex.Message}",
+                            new[]
+                            {
+                                new ModalButtonSpec("skip", "跳过", DialogResult.Ignore, AntdUI.TTypeMini.Default),
+                                new ModalButtonSpec("retry", "重试", DialogResult.Retry, AntdUI.TTypeMini.Primary)
+                            }, AntdUI.TType.Warn, keyboard: true);
+                        if (result == DialogResult.Retry) continue;
+                        failed++;
+                        break;
+                    }
+                }
+            }
+            UpdateStatus($"批量{(move ? "移动" : "复制")} PDF 完成，成功 {imported} 个，跳过 {skipped} 个，失败 {failed} 个");
+        }
+
+        private static void TransferDroppedPdf(string source, string destination, bool move, bool overwrite)
+        {
+            if (move)
+            {
+                if (overwrite) File.Replace(source, destination, null);
+                else File.Move(source, destination);
+                return;
+            }
+
+            // 在目标目录写完临时文件后再改为 PDF，避免监控读到未写完的副本或覆盖前破坏旧文件。
+            string temporary = Path.Combine(Path.GetDirectoryName(destination), $".drop-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.Copy(source, temporary);
+                if (overwrite) File.Replace(temporary, destination, null);
+                else File.Move(temporary, destination);
+            }
+            finally
+            {
+                File.Delete(temporary);
             }
         }
 

@@ -84,7 +84,8 @@ namespace WindowsFormsApp3.Services
             public string LastRoundedRadiusValue { get; set; } = "";
 
             // 排版功能控件状态持久化
-            public bool EnableImpositionChecked { get; set; } = false;
+            // null 表示尚无材料选择框确认记录，显式 false 表示上次选择关闭。
+            public bool? EnableImpositionChecked { get; set; }
             public string LastMaterialType { get; set; } = "平张";
             public string LastLayoutMode { get; set; } = "连拼模式";
             public string RollRotationMode { get; set; } = "Auto";
@@ -707,7 +708,7 @@ namespace WindowsFormsApp3.Services
         // 排版功能控件状态持久化
         public bool EnableImpositionChecked
         {
-            get => _settings.EnableImpositionChecked;
+            get => _settings.EnableImpositionChecked ?? false;
             set { _settings.EnableImpositionChecked = value; MarkAsChanged(); }
         }
 

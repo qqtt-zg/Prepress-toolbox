@@ -50,7 +50,7 @@ namespace WindowsFormsApp3.Forms.Controls
             {
                 if (_lockBadgeRect.Contains(e.Location))
                 {
-                    LockBadgeClicked?.Invoke(this, EventArgs.Empty);
+                    if (!_group.IsPreserveGroup) LockBadgeClicked?.Invoke(this, EventArgs.Empty);
                     return;
                 }
                 HeaderClicked?.Invoke(this, EventArgs.Empty);
