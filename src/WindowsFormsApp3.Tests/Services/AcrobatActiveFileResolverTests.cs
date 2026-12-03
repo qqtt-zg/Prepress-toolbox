@@ -170,6 +170,21 @@ namespace WindowsFormsApp3.Tests.Services
             }
         }
 
+        [Theory]
+        [InlineData(@"\\?\UNC\192.168.0.10\share\测试 01.pdf", @"\\192.168.0.10\share\测试 01.pdf")]
+        [InlineData(@"//192.168.0.10/share/子目录/测试.pdf", @"\\192.168.0.10\share\子目录\测试.pdf")]
+        [InlineData(@"\\?\D:\orders\铭牌.pdf", @"D:\orders\铭牌.pdf")]
+        [InlineData(@"\\车间\印前\字 体.pdf", @"\\车间\印前\字 体.pdf")]
+        public void NormalizesNetworkAndExtendedPdfPaths(string raw, string expected)
+        {
+            Assert.Equal(expected, AcrobatActiveFileResolver.NormalizePdfPath(raw));
+            Assert.True(AcrobatActiveFileResolver.IsFullPdfPath(raw));
+            var state = Reply();
+            state.FilePath = raw;
+            Assert.True(state.CanReadSavedPage);
+            Assert.Equal(expected, state.NormalizedFilePath);
+        }
+
         private AcrobatActiveDocState Reply() => new AcrobatActiveDocState
         {
             SchemaVersion = 1,

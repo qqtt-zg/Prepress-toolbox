@@ -27,8 +27,10 @@ namespace WindowsFormsApp3.Services
         public int TotalPages { get; set; }
         public string FilePath { get; set; }
 
+        public string NormalizedFilePath => AcrobatActiveFileResolver.NormalizePdfPath(FilePath);
+
         public bool CanReadSavedPage => HasActiveDoc && NeedsSave == false && PageNumber > 0 &&
-            PageNumber <= TotalPages && AcrobatActiveFileResolver.IsFullPdfPath(FilePath);
+            PageNumber <= TotalPages && AcrobatActiveFileResolver.IsFullPdfPath(NormalizedFilePath);
     }
 
     internal sealed class AcrobatActiveFileResolver
@@ -97,7 +99,7 @@ namespace WindowsFormsApp3.Services
                 File.Move(temporary, request);
 
                 var elapsed = Stopwatch.StartNew();
-                while (elapsed.ElapsedMilliseconds < 600)
+                while (elapsed.ElapsedMilliseconds < 1500)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (_readForeground() != foreground)
@@ -142,12 +144,31 @@ namespace WindowsFormsApp3.Services
                 actual == window;
         }
 
+        internal static string NormalizePdfPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return path;
+
+            string trimmed = path.Trim();
+            if (trimmed.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                trimmed = @"\\" + trimmed.Substring(8);
+            else if (trimmed.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase) &&
+                trimmed.Length > 6 && char.IsLetter(trimmed[4]) && trimmed[5] == ':')
+                trimmed = trimmed.Substring(4);
+            else if (trimmed.StartsWith("//", StringComparison.Ordinal))
+                trimmed = @"\\" + trimmed.Substring(2).Replace('/', '\\');
+
+            return trimmed;
+        }
+
         internal static bool IsFullPdfPath(string path)
         {
-            if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            string normalized = NormalizePdfPath(path);
+            if (string.IsNullOrWhiteSpace(normalized) || !normalized.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
                 return false;
-            return path.StartsWith(@"\\", StringComparison.Ordinal) ||
-                (path.Length > 3 && char.IsLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'));
+            return normalized.StartsWith(@"\\", StringComparison.Ordinal) ||
+                (normalized.Length > 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' &&
+                    (normalized[2] == '\\' || normalized[2] == '/'));
         }
 
         private static bool MatchesProcess(AcrobatActiveDocState state, int pid, DateTime started)

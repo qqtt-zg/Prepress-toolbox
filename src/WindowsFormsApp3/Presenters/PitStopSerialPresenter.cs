@@ -60,7 +60,7 @@ namespace WindowsFormsApp3.Presenters
             token.ThrowIfCancellationRequested();
             if (state?.CanReadSavedPage == true)
             {
-                await ReadPdfAsync(state.FilePath, state.PageNumber, state, token);
+                await ReadPdfAsync(state.NormalizedFilePath, state.PageNumber, state, token);
                 if (PitStopSerialParserService.CanAutoCopy(Options.AutoCopy,
                     _ocrSerial == null && !_page.IsPopplerFallback && _fileVersion.FileId != 0, _mappingConfirmed,
                     Options.ActionVerified, _confirmedCounter != null))
@@ -551,7 +551,7 @@ namespace WindowsFormsApp3.Presenters
             current?.CanReadSavedPage == true && current.SessionId == previous.SessionId &&
             current.WindowHandle == previous.WindowHandle && current.PageNumber == previous.PageNumber &&
             current.TotalPages == previous.TotalPages && current.Seq > previous.Seq &&
-            string.Equals(current.FilePath, previous.FilePath, StringComparison.OrdinalIgnoreCase);
+            string.Equals(current.NormalizedFilePath, previous.NormalizedFilePath, StringComparison.OrdinalIgnoreCase);
 
         private async Task<string> FindDirectoryCandidateAsync(CancellationToken token)
         {
@@ -605,8 +605,12 @@ namespace WindowsFormsApp3.Presenters
                 return;
             ClearDocument();
             LogHelper.Error("PitStop 流水号助手处理失败。", error);
-            _view.Display(null, error is IOException || error is ArgumentException ? error.Message :
-                "无法处理这份 PDF。请确认文件未加密、未损坏，并重新选择。", "", 0, 0);
+            string msg = error is IOException || error is ArgumentException
+                ? error.Message
+                : error is UnauthorizedAccessException
+                    ? "无权读取该 PDF（若为网络共享路径，请确认共享访问权限且工具箱未以管理员身份运行）。"
+                    : "无法处理这份 PDF。请确认文件未加密、未损坏，并重新选择。";
+            _view.Display(null, msg, "", 0, 0);
         }
     }
 }

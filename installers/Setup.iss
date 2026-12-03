@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.0
-AppVerName=大诚重命名工具 v2.8.0
+AppVersion=2.8.1
+AppVerName=大诚重命名工具 v2.8.1
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.0 更新内容：新增 Acrobat 伴随式 PitStop 流水号助手，支持实时联动当前活动页、完整流水号范围展示与变动位高亮、成品区字体与真实字号识别、PO 双区核对与离线 OCR 兜底。
+AppComments=V2.8.1 更新内容：内置自动部署 64 位 Acrobat 联动插件 (MyAcroPlugin.api)，修复安装后启动权限与网络共享路径读取兼容问题。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.0_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.1_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 
@@ -43,6 +43,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "acrobatplugin"; Description: "安装/更新 64 位 Adobe Acrobat 联动插件 (MyAcroPlugin.api)"; GroupDescription: "Acrobat 联动"; Check: HasAcrobat64PluginsDir
 
 [Files]
 ; 主程序和所有依赖DLL（使用win-x64子目录）
@@ -69,6 +70,10 @@ Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\ghostscript\lib\*"; D
 ; Poppler 工具箱 (必需 - 用于精确字体检测)
 Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\poppler\*"; DestDir: "{app}\poppler"; Flags: ignoreversion recursesubdirs
 Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\ocr\PitStopOcrWorker\*"; DestDir: "{app}\ocr\PitStopOcrWorker"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+
+; 64 位 Adobe Acrobat 活动文档报信插件（自动部署到 Acrobat plug_ins 并留存一份备份）
+Source: "plugins\MyAcroPlugin.api"; DestDir: "{app}\plugins"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "plugins\MyAcroPlugin.api"; DestDir: "{autopf64}\Adobe\Acrobat DC\Acrobat\plug_ins"; Tasks: acrobatplugin; Check: HasAcrobat64PluginsDir; Flags: ignoreversion restartreplace skipifsourcedoesntexist
 
 ; CefSharp 浏览器子进程（必需）
 Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\CefSharp.BrowserSubprocess.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -98,7 +103,7 @@ Name: "{group}\卸载大诚重命名工具"; Filename: "{uninstallexe}"
 Name: "{commondesktop}\大诚重命名工具"; Filename: "{app}\大诚重命名工具.exe"; Tasks: desktopicon; IconFilename: "{app}\Resources\dc.ico"
 
 [Run]
-Filename: "{app}\大诚重命名工具.exe"; Description: "{cm:LaunchProgram,大诚重命名工具}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\大诚重命名工具.exe"; Description: "{cm:LaunchProgram,大诚重命名工具}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\SavedGrids"
@@ -106,6 +111,12 @@ Type: filesandordirs; Name: "{app}\logs"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+// 检测本机是否已安装 64 位 Adobe Acrobat DC 插件目录
+function HasAcrobat64PluginsDir: Boolean;
+begin
+  Result := DirExists(ExpandConstant('{autopf64}\Adobe\Acrobat DC\Acrobat\plug_ins'));
+end;
+
 // 检查.NET Framework 4.8是否已安装
 function IsDotNet48Installed: Boolean;
 var
