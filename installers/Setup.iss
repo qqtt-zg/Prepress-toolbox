@@ -68,6 +68,7 @@ Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\ghostscript\lib\*"; D
 
 ; Poppler 工具箱 (必需 - 用于精确字体检测)
 Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\poppler\*"; DestDir: "{app}\poppler"; Flags: ignoreversion recursesubdirs
+Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\ocr\PitStopOcrWorker\*"; DestDir: "{app}\ocr\PitStopOcrWorker"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 ; CefSharp 浏览器子进程（必需）
 Source: "..\src\WindowsFormsApp3\bin\Release\net48\win-x64\CefSharp.BrowserSubprocess.exe"; DestDir: "{app}"; Flags: ignoreversion

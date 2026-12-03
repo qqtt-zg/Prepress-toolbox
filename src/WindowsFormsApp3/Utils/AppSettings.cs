@@ -85,6 +85,12 @@ namespace WindowsFormsApp3.Utils
             set => Instance.LastInputDir = value;
         }
 
+        public static Models.PitStopSerialOptions PitStopSerialOptions
+        {
+            get => Instance.PitStopSerialOptions;
+            set => Instance.PitStopSerialOptions = value;
+        }
+
         public static string LastOutputDir
         {
             get => Instance.LastOutputDir;

@@ -1,0 +1,265 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using iText.Kernel.Exceptions;
+using iText.Kernel.Geom;
+using iText.Kernel.Pdf;
+using iText.Kernel.Pdf.Canvas;
+using iText.Kernel.Pdf.Canvas.Parser;
+using iText.Kernel.Pdf.Canvas.Parser.Data;
+using iText.Kernel.Pdf.Canvas.Parser.Listener;
+using WindowsFormsApp3.Models;
+using WindowsFormsApp3.Utils;
+using PdfRectangle = iText.Kernel.Geom.Rectangle;
+
+namespace WindowsFormsApp3.Services
+{
+    public static class PdfRegionTextExtractor
+    {
+        public static PitStopPdfPageText Read(string path, int pageNumber, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new PdfReader(stream))
+            using (var document = new PdfDocument(reader))
+            {
+                int totalPages = document.GetNumberOfPages();
+                if (pageNumber < 1 || pageNumber > totalPages)
+                    throw new ArgumentOutOfRangeException(nameof(pageNumber));
+
+                var page = document.GetPage(pageNumber);
+                var crop = page.GetCropBox();
+                int rotation = page.GetRotation();
+                float userUnit = page.GetPdfObject().GetAsNumber(PdfName.UserUnit)?.FloatValue() ?? 1f;
+                var listener = new TextListener(crop, rotation, userUnit, cancellationToken);
+                var processor = new PdfCanvasProcessor(listener);
+                listener.GraphicsState = processor.GetGraphicsState;
+                IReadOnlyList<PitStopPdfTextLine> lines;
+                try
+                {
+                    processor.ProcessPageContent(page);
+                    lines = listener.BuildLines();
+                }
+                catch (PdfException error)
+                {
+                    LogHelper.Debug("PitStop 无法读取本页文字层：" + error.Message);
+                    lines = Array.Empty<PitStopPdfTextLine>();
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                float scale = userUnit;
+                bool rotated = rotation == 90 || rotation == 270;
+                var size = rotated ? new SizeF(crop.GetHeight() * scale, crop.GetWidth() * scale) :
+                    new SizeF(crop.GetWidth() * scale, crop.GetHeight() * scale);
+                return new PitStopPdfPageText(pageNumber, totalPages, size, lines);
+            }
+        }
+
+        private sealed class TextListener : IEventListener
+        {
+            private readonly PdfRectangle _crop;
+            private readonly int _rotation;
+            private readonly float _userUnit;
+            private readonly CancellationToken _cancellationToken;
+            private readonly List<Fragment> _fragments = new List<Fragment>();
+
+            public Func<CanvasGraphicsState> GraphicsState { get; set; }
+
+            public TextListener(PdfRectangle crop, int rotation, float userUnit, CancellationToken cancellationToken)
+            {
+                _crop = crop;
+                _rotation = rotation;
+                _userUnit = userUnit > 0 ? userUnit : 1f;
+                _cancellationToken = cancellationToken;
+                if (_crop.GetWidth() <= 0 || _crop.GetHeight() <= 0)
+                    throw new InvalidDataException("PDF 的可见页面尺寸无效。");
+            }
+
+            public ICollection<EventType> GetSupportedEvents() => new[] { EventType.RENDER_TEXT };
+
+            public void EventOccurred(IEventData data, EventType type)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (!(data is TextRenderInfo info))
+                    return;
+                int mode = info.GetTextRenderMode() % 4;
+                var state = GraphicsState();
+                bool fills = mode != 1 && mode != 3 && state.GetFillOpacity() > 0;
+                bool strokes = mode != 0 && mode != 3 && state.GetStrokeOpacity() > 0;
+                if (!fills && !strokes)
+                    return;
+
+                var baseline = info.GetBaseline();
+                var direction = baseline.GetEndPoint().Subtract(baseline.GetStartPoint());
+                if (direction.Length() <= 0.01f)
+                    return;
+
+                var ascent = info.GetAscentLine();
+                var descent = info.GetDescentLine();
+                var corners = new[] { ascent.GetStartPoint(), ascent.GetEndPoint(),
+                    descent.GetStartPoint(), descent.GetEndPoint() }.Select(Project).ToArray();
+                var bounds = RectangleF.FromLTRB(corners.Min(point => point.X), corners.Min(point => point.Y),
+                    corners.Max(point => point.X), corners.Max(point => point.Y));
+                // 跨出可见区域的片段无法证明其中每个字符都可见，留给框选复核。
+                if (bounds.Left < -0.0001f || bounds.Top < -0.0001f ||
+                    bounds.Right > 1.0001f || bounds.Bottom > 1.0001f)
+                    return;
+
+                string text = info.GetText();
+                if (!string.IsNullOrEmpty(text))
+                {
+                    string fontName = ExtractFontName(info);
+                    float? fontSizePt = ExtractFontSizePt(info, state, _userUnit);
+                    _fragments.Add(new Fragment(text, bounds, baseline, direction.Normalize(),
+                        info.GetSingleSpaceWidth(), fontName, fontSizePt));
+                }
+            }
+
+            private static string ExtractFontName(TextRenderInfo info)
+            {
+                string raw = info.GetFont()?.GetFontProgram()?.GetFontNames()?.GetFontName();
+                if (string.IsNullOrWhiteSpace(raw))
+                    return null;
+                raw = raw.Trim();
+                // 去除 PDF 嵌入子集字体的 6 位随机大写字母前缀（如 "ABCDEF+Arial-BoldMT"）。
+                if (raw.Length > 7 && raw[6] == '+')
+                {
+                    bool allUpper = true;
+                    for (int i = 0; i < 6; i++)
+                    {
+                        if (raw[i] < 'A' || raw[i] > 'Z')
+                        {
+                            allUpper = false;
+                            break;
+                        }
+                    }
+                    if (allUpper)
+                        raw = raw.Substring(7);
+                }
+                return raw;
+            }
+
+            private static float? ExtractFontSizePt(TextRenderInfo info, CanvasGraphicsState state, float userUnit)
+            {
+                // 字号取 Tf 与文本竖轴在页面坐标中的缩放。iText 会按字体度量调整
+                // 上升线和下降线的间距，因此这些线用于定位文字，不用于反推字号。
+                var transform = info.GetTextMatrix().Multiply(state.GetCtm());
+                double yx = transform.Get(Matrix.I21);
+                double yy = transform.Get(Matrix.I22);
+                double pt = info.GetFontSize() * Math.Sqrt(yx * yx + yy * yy) * userUnit;
+                return pt >= 0.05 && !double.IsInfinity(pt)
+                    ? (float?)Math.Round(pt, 1, MidpointRounding.AwayFromZero)
+                    : null;
+            }
+
+            public IReadOnlyList<PitStopPdfTextLine> BuildLines()
+            {
+                // 先用 PDF 坐标的基线把独立绘制的标签和值合并，再以显示坐标排序。
+                var lines = new List<Fragment>();
+                foreach (var fragment in _fragments.OrderBy(item => item.Angle)
+                    .ThenBy(item => item.Cross).ThenBy(item => item.Start))
+                {
+                    _cancellationToken.ThrowIfCancellationRequested();
+                    var last = lines.LastOrDefault();
+                    if (last == null || !last.TryAppend(fragment))
+                        lines.Add(fragment);
+                }
+
+                return lines.OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left)
+                    .Where(line => !string.IsNullOrWhiteSpace(line.Text))
+                    .Select(line => new PitStopPdfTextLine(line.Text.Trim(), line.Bounds, line.BuildSpans())).ToArray();
+            }
+
+            private PointF Project(Vector point)
+            {
+                float x = (point.Get(Vector.I1) - _crop.GetLeft()) / _crop.GetWidth();
+                float y = (point.Get(Vector.I2) - _crop.GetBottom()) / _crop.GetHeight();
+                switch (_rotation)
+                {
+                    case 90: return new PointF(y, x);
+                    case 180: return new PointF(1 - x, y);
+                    case 270: return new PointF(1 - y, 1 - x);
+                    default: return new PointF(x, 1 - y);
+                }
+            }
+        }
+
+        private sealed class Fragment
+        {
+            private readonly float _spaceWidth;
+            private readonly List<PitStopPdfTextSpan> _spans = new List<PitStopPdfTextSpan>();
+
+            public Fragment(string text, RectangleF bounds, LineSegment baseline, Vector direction, float spaceWidth,
+                string fontName, float? fontSizePt)
+            {
+                Text = text;
+                Bounds = bounds;
+                Angle = (int)Math.Round(Math.Atan2(direction.Get(Vector.I2), direction.Get(Vector.I1)) * 180 / Math.PI);
+                Start = direction.Dot(baseline.GetStartPoint());
+                End = direction.Dot(baseline.GetEndPoint());
+                Cross = direction.Get(Vector.I1) * baseline.GetStartPoint().Get(Vector.I2) -
+                    direction.Get(Vector.I2) * baseline.GetStartPoint().Get(Vector.I1);
+                _spaceWidth = Math.Max(0.5f, spaceWidth);
+                _spans.Add(new PitStopPdfTextSpan(text, bounds, fontName, fontSizePt));
+            }
+
+            public string Text { get; private set; }
+            public RectangleF Bounds { get; private set; }
+            public int Angle { get; }
+            public float Start { get; }
+            public float End { get; private set; }
+            public float Cross { get; }
+
+            public IReadOnlyList<PitStopPdfTextSpan> BuildSpans() => _spans.ToArray();
+
+            public bool TryAppend(Fragment next)
+            {
+                if (Angle != next.Angle || Math.Abs(Cross - next.Cross) > 0.5f)
+                    return false;
+
+                if (Math.Abs(Start - next.Start) < 0.1f && Math.Abs(End - next.End) < 0.1f &&
+                    string.Equals(Text, next.Text, StringComparison.Ordinal))
+                    return true;
+
+                float gap = next.Start - End;
+                if (gap < -0.5f || gap > Math.Max(_spaceWidth, next._spaceWidth) * 3)
+                    return false;
+
+                if (gap > _spaceWidth * 0.4f && !char.IsWhiteSpace(Text[Text.Length - 1]) &&
+                    !char.IsWhiteSpace(next.Text[0]))
+                    Text += " ";
+
+                Text += next.Text;
+                End = next.End;
+                Bounds = RectangleF.Union(Bounds, next.Bounds);
+                MergeSpans(next._spans);
+                return true;
+            }
+
+            private void MergeSpans(List<PitStopPdfTextSpan> incoming)
+            {
+                foreach (var span in incoming)
+                {
+                    var tail = _spans.LastOrDefault();
+                    if (tail != null &&
+                        string.Equals(tail.FontName, span.FontName, StringComparison.Ordinal) &&
+                        Nullable.Equals(tail.FontSizePt, span.FontSizePt))
+                    {
+                        _spans[_spans.Count - 1] = new PitStopPdfTextSpan(
+                            tail.Text + span.Text,
+                            RectangleF.Union(tail.Bounds, span.Bounds),
+                            tail.FontName,
+                            tail.FontSizePt);
+                    }
+                    else
+                    {
+                        _spans.Add(span);
+                    }
+                }
+            }
+        }
+    }
+}

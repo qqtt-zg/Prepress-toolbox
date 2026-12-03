@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Windows.Forms;
+using WindowsFormsApp3.Models;
+
+namespace WindowsFormsApp3.Forms.Utils
+{
+    internal sealed class PitStopJobConfirmationForm : Form
+    {
+        private readonly AntdUI.Select _segments = new AntdUI.Select();
+        private readonly AntdUI.Input _page = new AntdUI.Input();
+        private readonly AntdUI.Checkbox _mapping = new AntdUI.Checkbox();
+        private readonly IReadOnlyList<PitStopSerialCounter> _choices;
+
+        public PitStopJobConfirmationForm(IReadOnlyList<PitStopSerialCounter> choices,
+            PitStopSerialCounter current, int firstPage, bool mappingConfirmed)
+        {
+            _choices = choices;
+            Text = "确认当前稿件的流水号";
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(665, 209);
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+                WrapContents = false, Padding = new Padding(12) };
+            flow.Controls.Add(new AntdUI.Label { Text = "计数段 · 位数 · 首码 / 次码 / 尾码", Width = 620, Height = 22 });
+            _segments.Width = 625;
+            _segments.Height = 38;
+            int selectedIndex = -1;
+            for (int index = 0; index < _choices.Count; index++)
+            {
+                var item = _choices[index];
+                _segments.Items.Add($"{item.Width} 位，{item.Count} 号  |  {item.FirstCode} / {item.SecondCode ?? "—"} / {item.LastCode}");
+                if (current?.Prefix == item.Prefix && current.Suffix == item.Suffix &&
+                    current.Width == item.Width && current.Start == item.Start && current.End == item.End)
+                    selectedIndex = index;
+            }
+            _segments.SelectedIndex = selectedIndex;
+            flow.Controls.Add(_segments);
+            var row = new FlowLayoutPanel { Width = 630, Height = 38 };
+            row.Controls.Add(new AntdUI.Label { Text = "首个参与编码页的页码变量值", Width = 235, Height = 30 });
+            _page.Size = new Size(90, 33);
+            _page.Text = firstPage.ToString();
+            row.Controls.Add(_page);
+            flow.Controls.Add(row);
+            _mapping.Text = "已核对目标动作每页递增一个号码，打印份数另行处理";
+            _mapping.Size = new Size(625, 29);
+            _mapping.Checked = mappingConfirmed;
+            flow.Controls.Add(_mapping);
+
+            var buttons = new FlowLayoutPanel { Width = 625, Height = 38 };
+            var accept = new AntdUI.Button { Text = "确认", Width = 95, Height = 34 };
+            var cancel = new AntdUI.Button { Text = "取消", Width = 95, Height = 34, DialogResult = DialogResult.Cancel };
+            buttons.Controls.AddRange(new Control[] { accept, cancel });
+            flow.Controls.Add(buttons);
+            Controls.Add(flow);
+            CancelButton = cancel;
+
+            _segments.SelectedIndexChanged += (_, _) => _mapping.Checked = false;
+            _page.TextChanged += (_, _) => _mapping.Checked = false;
+            accept.Click += (_, _) =>
+            {
+                if (int.TryParse(_page.Text, out int page) && page > 0)
+                    DialogResult = DialogResult.OK;
+                else
+                    _page.Focus();
+            };
+        }
+
+        public PitStopSerialCounter Counter =>
+            _segments.SelectedIndex >= 0 ? _choices[_segments.SelectedIndex] : null;
+
+        public int FirstPage => int.Parse(_page.Text);
+        public bool MappingConfirmed => Counter != null && _mapping.Checked;
+    }
+}

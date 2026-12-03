@@ -262,23 +262,30 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [Fact]
-        public void TestITextSharpPageSize()
+        public void ITextSharpReportsMediaBoxCropBoxAndRotation()
         {
-            string pdfPath = @"C:\Users\admin\Desktop\徳佰仕75x15.pdf";
-            var reader = new iTextSharp.text.pdf.PdfReader(pdfPath);
-            var size = reader.GetPageSize(1);
-            var sizeWithRot = reader.GetPageSizeWithRotation(1);
-            var crop = reader.GetCropBox(1);
-            var boxDict = reader.GetPageN(1);
-            reader.Close();
+            string pdfPath = Path.Combine(_testDirectory, "rotated-crop.pdf");
+            float width = 75f / 25.4f * 72f;
+            float height = 15f / 25.4f * 72f;
+            using (var document = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfWriter(pdfPath)))
+            {
+                var page = document.AddNewPage(new iText.Kernel.Geom.PageSize(width, height));
+                page.SetCropBox(new iText.Kernel.Geom.Rectangle(5, 3, width - 10, height - 6));
+                page.SetRotation(90);
+            }
 
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"iTextSharp GetPageSize(1): {size.Width:F2} x {size.Height:F2} pt -> {size.Width/72.0*25.4:F2} x {size.Height/72.0*25.4:F2} mm");
-            sb.AppendLine($"iTextSharp GetPageSizeWithRotation(1): {sizeWithRot.Width:F2} x {sizeWithRot.Height:F2} pt -> {sizeWithRot.Width/72.0*25.4:F2} x {sizeWithRot.Height/72.0*25.4:F2} mm");
-            if (crop != null)
-                sb.AppendLine($"iTextSharp GetCropBox(1): {crop.Width:F2} x {crop.Height:F2} pt -> {crop.Width/72.0*25.4:F2} x {crop.Height/72.0*25.4:F2} mm");
-
-            Assert.True(false, "\n" + sb.ToString());
+            using (var reader = new iTextSharp.text.pdf.PdfReader(pdfPath))
+            {
+                var size = reader.GetPageSize(1);
+                var rotated = reader.GetPageSizeWithRotation(1);
+                var crop = reader.GetCropBox(1);
+                Assert.Equal(75, size.Width * 25.4 / 72, 2);
+                Assert.Equal(15, size.Height * 25.4 / 72, 2);
+                Assert.Equal(15, rotated.Width * 25.4 / 72, 2);
+                Assert.Equal(75, rotated.Height * 25.4 / 72, 2);
+                Assert.InRange(crop.Width, width - 10.01f, width - 9.99f);
+                Assert.InRange(crop.Height, height - 6.01f, height - 5.99f);
+            }
         }
     }
 }

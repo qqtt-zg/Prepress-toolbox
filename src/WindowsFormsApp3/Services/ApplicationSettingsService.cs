@@ -31,6 +31,7 @@ namespace WindowsFormsApp3.Services
         {
             // 基础配置
             public string LastInputDir { get; set; } = "";
+            public PitStopSerialOptions PitStopSerialOptions { get; set; } = new PitStopSerialOptions();
             public List<string> InputDirHistory { get; set; } = new List<string>();
             public string LastOutputDir { get; set; } = "";
             public string RegexPatterns { get; set; } = "";
@@ -499,6 +500,12 @@ namespace WindowsFormsApp3.Services
         {
             get => _settings.LastInputDir;
             set { _settings.LastInputDir = value; MarkAsChanged(); }
+        }
+
+        public PitStopSerialOptions PitStopSerialOptions
+        {
+            get => _settings.PitStopSerialOptions ?? (_settings.PitStopSerialOptions = new PitStopSerialOptions());
+            set { _settings.PitStopSerialOptions = value ?? new PitStopSerialOptions(); MarkAsChanged(); }
         }
 
         /// <summary>
@@ -1217,6 +1224,7 @@ namespace WindowsFormsApp3.Services
                         _settings.Material = settingsFromDisk.Material;
                         _settings.TetBleedValues = settingsFromDisk.TetBleedValues;
                         _settings.ToggleMinimizeHotkey = settingsFromDisk.ToggleMinimizeHotkey;
+                        _settings.PitStopSerialOptions = settingsFromDisk.PitStopSerialOptions;
                         // ... existing code ...
                         // ✅ 修复：也重新加载HideRadiusValue
                         _settings.HideRadiusValue = settingsFromDisk.HideRadiusValue;
@@ -1286,6 +1294,7 @@ namespace WindowsFormsApp3.Services
 
                         // 🔧 关键修复：重新加载窗口位置相关属性
                         _settings.MaterialFormX = settingsFromDisk.MaterialFormX;
+                        _settings.PitStopSerialOptions = settingsFromDisk.PitStopSerialOptions;
                         _settings.MaterialFormY = settingsFromDisk.MaterialFormY;
                         _settings.MaterialFormWidth = settingsFromDisk.MaterialFormWidth;
                         _settings.MaterialFormHeight = settingsFromDisk.MaterialFormHeight;

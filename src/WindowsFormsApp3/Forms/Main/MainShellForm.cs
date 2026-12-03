@@ -268,6 +268,7 @@ namespace WindowsFormsApp3.Forms.Main
             
             InitializeTrayIcon();
             RegisterHotkeys();
+            InitializePitStopTray();
             
             // 设置窗口图标
             string iconPath = GetIconPath();
@@ -619,6 +620,7 @@ namespace WindowsFormsApp3.Forms.Main
         {
             AntdUiContextMenuRenderer.Show(new ContextMenuRequest(anchor, new[]
             {
+                new ContextMenuItemSpec("pitstop-helper", "PitStop 流水号助手"),
                 new ContextMenuItemSpec("open-log", "打开日志"),
                 new ContextMenuItemSpec("about", "关于"),
                 ContextMenuItemSpec.Divider(),
@@ -633,6 +635,9 @@ namespace WindowsFormsApp3.Forms.Main
             {
                 switch (item.Id)
                 {
+                    case "pitstop-helper":
+                        UiActionDispatcher.Defer(this, OpenPitStopHelper);
+                        break;
                     case "open-log":
                         OpenLogFolder();
                         break;

@@ -1,0 +1,1061 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Windows.Forms;
+using WindowsFormsApp3.Models;
+
+namespace WindowsFormsApp3.Forms.Utils
+{
+    internal enum PitStopHelperCommand
+    {
+        ReadAcrobat, CaptureOcr, Open, PreviousPage, NextPage, Regions, ConfirmJob, Settings, CopyFirst, CopyTemplate, CopyPo
+    }
+
+    internal sealed class PitStopFloatingDisplayModel
+    {
+        public string SourceLabel { get; set; }
+        public string FileName { get; set; }
+        public string FullPath { get; set; }
+        public string StatusMessage { get; set; }
+        public string DetailPreview { get; set; }
+        public int PageNumber { get; set; }
+        public int TotalPages { get; set; }
+        public PitStopPoStatus PoStatus { get; set; } = PitStopPoStatus.NeedsReview;
+        public bool HasDocument { get; set; }
+        public bool CanCopyFirst { get; set; }
+        public bool CanCopyTemplate { get; set; }
+        public bool CanCopyPo { get; set; }
+        public string FirstCode { get; set; }
+        public string LastCode { get; set; }
+        public PitStopSerialCounter Counter { get; set; }
+        public int CopiesPerNumber { get; set; } = 1;
+        public int StartPage { get; set; } = 1;
+        public PitStopSerialStyleInfo ProductStyle { get; set; }
+    }
+
+    internal sealed class PitStopSerialFloatingForm : Form
+    {
+        private const int BaseWidth = 342;
+        private const int DropShadowStyle = 0x00020000;
+
+        private readonly Panel _headerPanel;
+        private readonly Label _gripLabel;
+        private readonly Label _pageTag;
+        private readonly Label _source;
+        private readonly Button _detailsButton;
+        private readonly Button _hideButton;
+
+        private readonly Panel _statusPanel;
+        private readonly Label _poBadge;
+        private readonly Label _status;
+
+        private readonly SerialRangeCard _rangeCard;
+
+        private readonly Panel _primaryRow;
+        private readonly Button _readButton;
+        private readonly Button _copyTemplate;
+        private readonly Button _ocrButton;
+        private readonly Button _openButton;
+
+        private readonly Panel _detailsPanel;
+        private readonly Label _preview;
+        private readonly Panel _reviewRow;
+        private readonly Panel _extraRow;
+        private readonly Button _previous;
+        private readonly Button _next;
+        private readonly Button _copyFirst;
+        private readonly Button _copyPo;
+
+        private readonly ToolTip _tips = new ToolTip { InitialDelay = 250, AutoPopDelay = 8000 };
+        private readonly Font _uiFont;
+        private readonly Font _uiBoldFont;
+        private readonly Font _uiSmallFont;
+        private readonly Font _uiSmallBoldFont;
+        private readonly Font _monoFont;
+        private readonly Font _monoBoldFont;
+
+        private Point? _dragOrigin;
+        private Control _dragSource;
+        private bool _detailsExpanded;
+        private PitStopPoStatus _poStatus = PitStopPoStatus.NeedsReview;
+        private bool _hasDocument;
+
+        public event Action<PitStopHelperCommand> Command;
+        public event Action<string> FileDropped;
+        public event Action<Point> PositionChanged;
+
+        public PitStopSerialFloatingForm()
+        {
+            Name = nameof(PitStopSerialFloatingForm);
+            Text = "PitStop 流水号助手";
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            AllowDrop = true;
+            DoubleBuffered = true;
+            BackColor = Color.White;
+
+            _uiFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
+            _uiBoldFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+            _uiSmallFont = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular);
+            _uiSmallBoldFont = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Bold);
+            _monoFont = new Font("Consolas", 8.5f, FontStyle.Regular);
+            _monoBoldFont = new Font("Consolas", 9f, FontStyle.Bold);
+            Font = _uiFont;
+
+            // 1. 顶部标题栏（整条可拖动）
+            _headerPanel = new Panel { BackColor = Color.White, Cursor = Cursors.SizeAll };
+            _gripLabel = new Label
+            {
+                Text = "⋮⋮",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = _uiSmallBoldFont,
+                Cursor = Cursors.SizeAll
+            };
+            _pageTag = new Label
+            {
+                Name = "PitStopPageTag",
+                Text = "待读取",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = Color.FromArgb(239, 246, 255),
+                ForeColor = Color.FromArgb(29, 78, 216),
+                Font = _uiSmallBoldFont,
+                Cursor = Cursors.SizeAll
+            };
+            _source = new Label
+            {
+                Name = "PitStopSource",
+                Text = "PitStop 流水号助手",
+                AutoSize = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Color.FromArgb(24, 34, 48),
+                Font = _uiBoldFont,
+                Cursor = Cursors.SizeAll
+            };
+            _detailsButton = CreateGhostButton("PitStopDetails", "详情");
+            _detailsButton.Click += (_, _) => ToggleDetails();
+            _hideButton = CreateGhostButton("PitStopHide", "×");
+            _hideButton.AccessibleName = "隐藏悬浮条";
+            _hideButton.Click += (_, _) => Hide();
+
+            _headerPanel.Controls.AddRange(new Control[] { _gripLabel, _pageTag, _source, _detailsButton, _hideButton });
+            BindDrag(_headerPanel);
+            BindDrag(_gripLabel);
+            BindDrag(_pageTag);
+            BindDrag(_source);
+
+            // 2. PO 状态胶囊 + 状态提示行
+            _statusPanel = new Panel { BackColor = Color.White };
+            _poBadge = new Label
+            {
+                Name = "PitStopPoBadge",
+                Text = "待核对",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = _uiSmallBoldFont
+            };
+            _status = new Label
+            {
+                Name = "PitStopStatus",
+                AutoSize = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Color.FromArgb(71, 84, 103),
+                Font = _uiSmallFont
+            };
+            _statusPanel.Controls.AddRange(new Control[] { _poBadge, _status });
+
+            // 3. 完整流水号范围 + 成品字样卡片（绝不截断）
+            _rangeCard = new SerialRangeCard(_uiSmallFont, _uiSmallBoldFont, _monoFont, _monoBoldFont)
+            {
+                Name = "PitStopSerialRange"
+            };
+
+            // 4. 小巧主操作按钮行（23px 高）
+            _primaryRow = new Panel { BackColor = Color.White };
+            _readButton = CreateActionButton("读当前页", PitStopHelperCommand.ReadAcrobat, primary: true);
+            _tips.SetToolTip(_readButton, "读取 Acrobat 当前活动页");
+            _copyTemplate = CreateActionButton("复制字段", PitStopHelperCommand.CopyTemplate);
+            _ocrButton = CreateActionButton("OCR", PitStopHelperCommand.CaptureOcr);
+            _tips.SetToolTip(_ocrButton, "屏幕框选 OCR 识别");
+            _openButton = CreateActionButton("选PDF", PitStopHelperCommand.Open);
+            _tips.SetToolTip(_openButton, "手动选择本地 PDF 文件");
+            _primaryRow.Controls.AddRange(new Control[] { _readButton, _copyTemplate, _ocrButton, _openButton });
+
+            // 5. 展开「详情」区域
+            _detailsPanel = new Panel { BackColor = Color.White, Visible = false };
+            _preview = new Label
+            {
+                Name = "PitStopPreview",
+                AutoSize = false,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                BackColor = Color.FromArgb(248, 250, 252),
+                Font = _monoFont,
+                Padding = new Padding(6, 4, 6, 4)
+            };
+            _preview.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(226, 232, 240)))
+                    e.Graphics.DrawRectangle(pen, 0, 0, _preview.Width - 1, _preview.Height - 1);
+            };
+
+            _reviewRow = new Panel { BackColor = Color.White };
+            _previous = CreateActionButton("上页", PitStopHelperCommand.PreviousPage, compact: true);
+            _next = CreateActionButton("下页", PitStopHelperCommand.NextPage, compact: true);
+            var regions = CreateActionButton("框选 PO", PitStopHelperCommand.Regions, compact: true);
+            var confirmJob = CreateActionButton("号段与页序", PitStopHelperCommand.ConfirmJob, compact: true);
+            _reviewRow.Controls.AddRange(new Control[] { _previous, _next, regions, confirmJob });
+
+            _extraRow = new Panel { BackColor = Color.White };
+            _copyFirst = CreateActionButton("复制首码", PitStopHelperCommand.CopyFirst, compact: true);
+            _copyPo = CreateActionButton("复制说明 PO", PitStopHelperCommand.CopyPo, compact: true);
+            var settings = CreateActionButton("设置", PitStopHelperCommand.Settings, compact: true);
+            _extraRow.Controls.AddRange(new Control[] { _copyFirst, _copyPo, settings });
+
+            _detailsPanel.Controls.AddRange(new Control[] { _preview, _reviewRow, _extraRow });
+
+            Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _primaryRow, _detailsPanel });
+
+            DragEnter += (sender, e) => e.Effect = TryGetPdf(e, out _) ? DragDropEffects.Copy : DragDropEffects.None;
+            DragDrop += (_, e) =>
+            {
+                if (TryGetPdf(e, out var path))
+                    FileDropped?.Invoke(path);
+            };
+
+            Display(null, "切到目标 Acrobat 窗口，再点「读当前页」。", "", 0, 0);
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= PitStopFloatingNative.NoActivate | PitStopFloatingNative.ToolWindow;
+                parameters.ClassStyle |= DropShadowStyle;
+                return parameters;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == PitStopFloatingNative.MouseActivate)
+            {
+                m.Result = (IntPtr)PitStopFloatingNative.MouseDoNotActivate;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            int barWidth = ScalePx(4);
+            using (var barBrush = new SolidBrush(GetAccentColor(_poStatus, _hasDocument)))
+                g.FillRectangle(barBrush, 0, 0, barWidth, ClientSize.Height);
+
+            using (var borderPen = new Pen(Color.FromArgb(192, 203, 216), 1f))
+                g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+        }
+
+        public void RestorePosition(PitStopSerialOptions options)
+        {
+            Point desired = new Point(options.Left ?? Cursor.Position.X, options.Top ?? Cursor.Position.Y);
+            MoveInsideScreen(desired);
+        }
+
+        public void Display(string source, string message, string preview, int page, int pageCount,
+            bool first = false, bool template = false, bool po = false, string path = null,
+            PitStopPoStatus poStatus = PitStopPoStatus.NeedsReview)
+        {
+            Display(new PitStopFloatingDisplayModel
+            {
+                SourceLabel = source,
+                FileName = source,
+                FullPath = path,
+                StatusMessage = message,
+                DetailPreview = preview,
+                PageNumber = page,
+                TotalPages = pageCount,
+                PoStatus = poStatus,
+                HasDocument = !string.IsNullOrWhiteSpace(source) || page > 0,
+                CanCopyFirst = first,
+                CanCopyTemplate = template,
+                CanCopyPo = po
+            });
+        }
+
+        public void Display(PitStopFloatingDisplayModel model)
+        {
+            if (model == null)
+                return;
+
+            _poStatus = model.PoStatus;
+            _hasDocument = model.HasDocument;
+
+            string displayTitle = !string.IsNullOrWhiteSpace(model.FileName)
+                ? model.FileName
+                : (!string.IsNullOrWhiteSpace(model.SourceLabel) ? model.SourceLabel : "PitStop 流水号助手");
+            _source.Text = displayTitle;
+            string sourceTip = !string.IsNullOrWhiteSpace(model.FullPath)
+                ? (string.IsNullOrWhiteSpace(model.SourceLabel) ? model.FullPath : model.SourceLabel + "\n" + model.FullPath)
+                : (model.SourceLabel ?? displayTitle);
+            _tips.SetToolTip(_source, sourceTip);
+
+            if (model.PageNumber > 0 && model.TotalPages > 0)
+            {
+                _pageTag.Text = $"P{model.PageNumber}/{model.TotalPages}";
+                _pageTag.BackColor = Color.FromArgb(239, 246, 255);
+                _pageTag.ForeColor = Color.FromArgb(29, 78, 216);
+                _tips.SetToolTip(_pageTag, $"第 {model.PageNumber}/{model.TotalPages} 页");
+            }
+            else if (model.HasDocument)
+            {
+                _pageTag.Text = "裁片";
+                _pageTag.BackColor = Color.FromArgb(241, 245, 249);
+                _pageTag.ForeColor = Color.FromArgb(51, 65, 85);
+                _tips.SetToolTip(_pageTag, model.SourceLabel ?? "屏幕裁片");
+            }
+            else
+            {
+                _pageTag.Text = "待读取";
+                _pageTag.BackColor = Color.FromArgb(241, 245, 249);
+                _pageTag.ForeColor = Color.FromArgb(100, 116, 139);
+                _tips.SetToolTip(_pageTag, "尚未读取页面");
+            }
+
+            ApplyStatusBadge(model.PoStatus, model.HasDocument);
+            ShowStatus(model.StatusMessage ?? "");
+
+            _rangeCard.UpdateContent(model.FirstCode, model.LastCode, model.Counter,
+                model.CopiesPerNumber, model.StartPage, model.ProductStyle, model.HasDocument);
+            _tips.SetToolTip(_rangeCard, _rangeCard.TooltipText);
+
+            _preview.Text = model.DetailPreview ?? "";
+            _tips.SetToolTip(_preview, _preview.Text);
+
+            _previous.Enabled = model.PageNumber > 1;
+            _next.Enabled = model.PageNumber > 0 && model.PageNumber < model.TotalPages;
+            _copyFirst.Enabled = model.CanCopyFirst;
+            _copyTemplate.Enabled = model.CanCopyTemplate;
+            _copyPo.Enabled = model.CanCopyPo;
+
+            StyleCopyButton(_copyTemplate, model.CanCopyTemplate);
+
+            Relayout();
+            Invalidate();
+        }
+
+        public void ShowStatus(string message)
+        {
+            _status.Text = message ?? "";
+            _tips.SetToolTip(_status, _status.Text);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _tips.Dispose();
+                _uiFont.Dispose();
+                _uiBoldFont.Dispose();
+                _uiSmallFont.Dispose();
+                _uiSmallBoldFont.Dispose();
+                _monoFont.Dispose();
+                _monoBoldFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private void ToggleDetails()
+        {
+            _detailsExpanded = !_detailsExpanded;
+            _detailsPanel.Visible = _detailsExpanded;
+            _detailsButton.Text = _detailsExpanded ? "收起" : "详情";
+            Relayout();
+        }
+
+        private void Relayout()
+        {
+            int width = ScalePx(BaseWidth);
+            int padLeft = ScalePx(11);
+            int padRight = ScalePx(9);
+            int padTop = ScalePx(7);
+            int padBottom = ScalePx(8);
+            int gap = ScalePx(5);
+            int contentWidth = width - padLeft - padRight;
+
+            int y = padTop;
+
+            // 1. 顶部栏
+            int headerH = ScalePx(22);
+            _headerPanel.SetBounds(padLeft, y, contentWidth, headerH);
+            int gripW = ScalePx(12);
+            int pageTagW = ScalePx(42);
+            int hideW = ScalePx(22);
+            int detailsW = ScalePx(44);
+            int hx = 0;
+            _gripLabel.SetBounds(hx, 0, gripW, headerH);
+            hx += gripW + ScalePx(2);
+            _pageTag.SetBounds(hx, ScalePx(2), pageTagW, headerH - ScalePx(4));
+            hx += pageTagW + ScalePx(5);
+            int srcW = Math.Max(ScalePx(60), contentWidth - hx - detailsW - hideW - ScalePx(4));
+            _source.SetBounds(hx, 0, srcW, headerH);
+            _detailsButton.SetBounds(contentWidth - hideW - detailsW - ScalePx(2), ScalePx(1), detailsW, headerH - ScalePx(2));
+            _hideButton.SetBounds(contentWidth - hideW, ScalePx(1), hideW, headerH - ScalePx(2));
+            y += headerH + gap;
+
+            // 2. PO 胶囊 + 状态说明行（按胶囊文字实际宽度动态调整，防止长文案被裁切）
+            int statusH = ScalePx(20);
+            _statusPanel.SetBounds(padLeft, y, contentWidth, statusH);
+            int measuredBadge = TextRenderer.MeasureText(_poBadge.Text ?? "", _uiSmallBoldFont,
+                Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(12);
+            int badgeW = Math.Max(ScalePx(54), Math.Min(ScalePx(88), measuredBadge));
+            _poBadge.SetBounds(0, ScalePx(1), badgeW, statusH - ScalePx(2));
+            _status.SetBounds(badgeW + ScalePx(6), 0, Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(6)), statusH);
+            y += statusH + gap;
+
+            // 3. 完整流水号范围 + 成品字样卡片（按内容自适应高度，绝不截断）
+            if (_rangeCard.HasVisibleContent)
+            {
+                _rangeCard.Visible = true;
+                int cardH = _rangeCard.MeasurePreferredHeight(contentWidth, ScalePx);
+                _rangeCard.SetBounds(padLeft, y, contentWidth, cardH);
+                y += cardH + gap;
+            }
+            else
+            {
+                _rangeCard.Visible = false;
+            }
+
+            // 4. 小巧主操作按钮行（23px 高）
+            int btnH = ScalePx(23);
+            int btnGap = ScalePx(4);
+            _primaryRow.SetBounds(padLeft, y, contentWidth, btnH);
+            int ocrW = ScalePx(52);
+            int openW = ScalePx(58);
+            int growW = (contentWidth - ocrW - openW - btnGap * 3) / 2;
+            int bx = 0;
+            _readButton.SetBounds(bx, 0, growW, btnH);
+            bx += growW + btnGap;
+            _copyTemplate.SetBounds(bx, 0, contentWidth - bx - ocrW - openW - btnGap * 2, btnH);
+            bx = _copyTemplate.Right + btnGap;
+            _ocrButton.SetBounds(bx, 0, ocrW, btnH);
+            bx += ocrW + btnGap;
+            _openButton.SetBounds(bx, 0, openW, btnH);
+            y += btnH;
+
+            // 5. 详情展开区
+            if (_detailsExpanded)
+            {
+                y += ScalePx(6);
+                int dy = 0;
+                int previewH = MeasurePreviewHeight(contentWidth);
+                _preview.SetBounds(0, dy, contentWidth, previewH);
+                dy += previewH + ScalePx(5);
+
+                int subBtnH = ScalePx(22);
+                _reviewRow.SetBounds(0, dy, contentWidth, subBtnH);
+                int pageBtnW = ScalePx(46);
+                int halfReviewW = (contentWidth - pageBtnW * 2 - btnGap * 3) / 2;
+                int rx = 0;
+                _previous.SetBounds(rx, 0, pageBtnW, subBtnH);
+                rx += pageBtnW + btnGap;
+                _next.SetBounds(rx, 0, pageBtnW, subBtnH);
+                rx += pageBtnW + btnGap;
+                _reviewRow.Controls[2].SetBounds(rx, 0, halfReviewW, subBtnH);
+                rx += halfReviewW + btnGap;
+                _reviewRow.Controls[3].SetBounds(rx, 0, contentWidth - rx, subBtnH);
+                dy += subBtnH + ScalePx(4);
+
+                _extraRow.SetBounds(0, dy, contentWidth, subBtnH);
+                int setW = ScalePx(50);
+                int halfExtraW = (contentWidth - setW - btnGap * 2) / 2;
+                int ex = 0;
+                _copyFirst.SetBounds(ex, 0, halfExtraW, subBtnH);
+                ex += halfExtraW + btnGap;
+                _copyPo.SetBounds(ex, 0, contentWidth - ex - setW - btnGap, subBtnH);
+                ex = _copyPo.Right + btnGap;
+                _extraRow.Controls[2].SetBounds(ex, 0, setW, subBtnH);
+                dy += subBtnH;
+
+                _detailsPanel.SetBounds(padLeft, y, contentWidth, dy);
+                y += dy;
+            }
+
+            ClientSize = new Size(width, y + padBottom);
+            MoveInsideScreen(Location);
+        }
+
+        private int MeasurePreviewHeight(int contentWidth)
+        {
+            string text = string.IsNullOrWhiteSpace(_preview.Text) ? "暂无详情" : _preview.Text;
+            var measured = TextRenderer.MeasureText(text, _monoFont,
+                new Size(Math.Max(60, contentWidth - ScalePx(14)), 240),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            return Math.Max(ScalePx(44), Math.Min(ScalePx(110), measured.Height + ScalePx(12)));
+        }
+
+        private void MoveInsideScreen(Point desired)
+        {
+            var work = Screen.FromPoint(desired).WorkingArea;
+            Location = new Point(
+                Math.Max(work.Left, Math.Min(desired.X, work.Right - Width)),
+                Math.Max(work.Top, Math.Min(desired.Y, work.Bottom - Height)));
+        }
+
+        private void ApplyStatusBadge(PitStopPoStatus status, bool hasDoc)
+        {
+            if (!hasDoc)
+            {
+                _poBadge.Text = "就绪";
+                _poBadge.BackColor = Color.FromArgb(241, 245, 249);
+                _poBadge.ForeColor = Color.FromArgb(71, 84, 103);
+                return;
+            }
+
+            switch (status)
+            {
+                case PitStopPoStatus.Consistent:
+                    _poBadge.Text = "PO 一致";
+                    _poBadge.BackColor = Color.FromArgb(236, 253, 243);
+                    _poBadge.ForeColor = Color.FromArgb(21, 128, 61);
+                    break;
+                case PitStopPoStatus.Mismatch:
+                    _poBadge.Text = "PO 冲突";
+                    _poBadge.BackColor = Color.FromArgb(254, 242, 242);
+                    _poBadge.ForeColor = Color.FromArgb(185, 28, 28);
+                    break;
+                case PitStopPoStatus.SingleSideOnly:
+                    _poBadge.Text = "单侧 PO";
+                    _poBadge.BackColor = Color.FromArgb(255, 250, 235);
+                    _poBadge.ForeColor = Color.FromArgb(180, 83, 9);
+                    break;
+                case PitStopPoStatus.NotDetected:
+                    _poBadge.Text = "未检出 PO";
+                    _poBadge.BackColor = Color.FromArgb(242, 244, 247);
+                    _poBadge.ForeColor = Color.FromArgb(51, 65, 85);
+                    break;
+                default:
+                    _poBadge.Text = "PO 待核对";
+                    _poBadge.BackColor = Color.FromArgb(255, 250, 235);
+                    _poBadge.ForeColor = Color.FromArgb(180, 83, 9);
+                    break;
+            }
+        }
+
+        private static Color GetAccentColor(PitStopPoStatus status, bool hasDoc)
+        {
+            if (!hasDoc)
+                return Color.FromArgb(59, 130, 246);
+            switch (status)
+            {
+                case PitStopPoStatus.Consistent: return Color.FromArgb(22, 163, 74);
+                case PitStopPoStatus.Mismatch: return Color.FromArgb(220, 38, 38);
+                case PitStopPoStatus.NotDetected: return Color.FromArgb(100, 116, 139);
+                default: return Color.FromArgb(217, 119, 6);
+            }
+        }
+
+        private Button CreateActionButton(string text, PitStopHelperCommand command, bool primary = false, bool compact = false)
+        {
+            var button = new Button
+            {
+                Name = $"PitStop{command}",
+                Text = text,
+                FlatStyle = FlatStyle.Flat,
+                Font = primary ? _uiSmallBoldFont : _uiSmallFont,
+                UseVisualStyleBackColor = false,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                Padding = Padding.Empty,
+                Margin = Padding.Empty
+            };
+            button.FlatAppearance.BorderSize = 1;
+            if (primary)
+            {
+                button.BackColor = Color.FromArgb(22, 119, 255);
+                button.ForeColor = Color.White;
+                button.FlatAppearance.BorderColor = Color.FromArgb(22, 119, 255);
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(9, 88, 217);
+                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(0, 62, 179);
+            }
+            else
+            {
+                button.BackColor = compact ? Color.FromArgb(250, 251, 253) : Color.White;
+                button.ForeColor = Color.FromArgb(24, 34, 48);
+                button.FlatAppearance.BorderColor = Color.FromArgb(213, 220, 230);
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 232, 240);
+            }
+            button.Click += (_, _) => Command?.Invoke(command);
+            return button;
+        }
+
+        private static void StyleCopyButton(Button button, bool readyGreen)
+        {
+            if (readyGreen)
+            {
+                button.BackColor = Color.FromArgb(236, 253, 243);
+                button.ForeColor = Color.FromArgb(21, 128, 61);
+                button.FlatAppearance.BorderColor = Color.FromArgb(134, 239, 172);
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 252, 231);
+            }
+            else
+            {
+                button.BackColor = Color.White;
+                button.ForeColor = Color.FromArgb(24, 34, 48);
+                button.FlatAppearance.BorderColor = Color.FromArgb(213, 220, 230);
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+            }
+        }
+
+        private Button CreateGhostButton(string name, string text)
+        {
+            var button = new Button
+            {
+                Name = name,
+                Text = text,
+                FlatStyle = FlatStyle.Flat,
+                Font = _uiSmallFont,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(71, 84, 103),
+                UseVisualStyleBackColor = false,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                Padding = Padding.Empty
+            };
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+            button.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 232, 240);
+            return button;
+        }
+
+        private void BindDrag(Control control)
+        {
+            control.MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left)
+                    return;
+                _dragOrigin = PointToClient(control.PointToScreen(e.Location));
+                _dragSource = control;
+                control.Capture = true;
+            };
+            control.MouseMove += (_, e) =>
+            {
+                if (_dragOrigin is Point origin && _dragSource == control)
+                {
+                    Point cursor = control.PointToScreen(e.Location);
+                    Location = new Point(cursor.X - origin.X, cursor.Y - origin.Y);
+                }
+            };
+            control.MouseUp += (_, _) =>
+            {
+                if (_dragOrigin == null || _dragSource != control)
+                    return;
+                _dragOrigin = null;
+                _dragSource = null;
+                control.Capture = false;
+                PositionChanged?.Invoke(Location);
+            };
+        }
+
+        private int ScalePx(int px96) => (int)Math.Round(px96 * DeviceDpi / 96.0);
+
+        private static bool TryGetPdf(DragEventArgs args, out string path)
+        {
+            path = null;
+            if (!(args.Data?.GetData(DataFormats.FileDrop) is string[] files) || files.Length != 1 ||
+                !files[0].EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                return false;
+            path = files[0];
+            return true;
+        }
+
+        /// <summary>
+        /// 完整展示流水号起止范围（短号单行、长号起/止上下对齐并高亮变动位，绝不截断）及成品字样信息。
+        /// </summary>
+        private sealed class SerialRangeCard : Control
+        {
+            private const string RangeArrow = " → ";
+            private const TextFormatFlags CodeFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+            private readonly Font _smallFont;
+            private readonly Font _smallBoldFont;
+            private readonly Font _monoFont;
+            private readonly Font _monoBoldFont;
+
+            private string _firstCode;
+            private string _lastCode;
+            private PitStopSerialCounter _counter;
+            private string _countTag;
+            private PitStopSerialStyleInfo _styleInfo;
+            private bool _hasDocument;
+
+            public SerialRangeCard(Font smallFont, Font smallBoldFont, Font monoFont, Font monoBoldFont)
+            {
+                _smallFont = smallFont;
+                _smallBoldFont = smallBoldFont;
+                _monoFont = monoFont;
+                _monoBoldFont = monoBoldFont;
+                DoubleBuffered = true;
+                BackColor = Color.FromArgb(248, 250, 252);
+            }
+
+            public bool HasVisibleContent =>
+                _hasDocument && (!string.IsNullOrWhiteSpace(_firstCode) || _counter != null || _styleInfo != null);
+
+            public string TooltipText { get; private set; } = "";
+
+            private string EffectiveFirst => _counter?.FirstCode ?? _firstCode ?? "";
+            private string EffectiveLast => _counter?.LastCode ?? _lastCode ?? "";
+
+            public void UpdateContent(string firstCode, string lastCode, PitStopSerialCounter counter,
+                int copiesPerNumber, int startPage, PitStopSerialStyleInfo styleInfo, bool hasDocument)
+            {
+                _firstCode = firstCode;
+                _lastCode = lastCode;
+                _counter = counter;
+                _styleInfo = styleInfo;
+                _hasDocument = hasDocument;
+
+                if (counter != null)
+                {
+                    long offset = counter.GetOffset(Math.Max(1, startPage));
+                    string offsetStr = offset >= 0 ? "+" + offset.ToString(CultureInfo.InvariantCulture)
+                        : offset.ToString(CultureInfo.InvariantCulture);
+                    _countTag = copiesPerNumber > 1
+                        ? $"{counter.Count}号×{copiesPerNumber}份={counter.Count * copiesPerNumber} · {counter.Width}位"
+                        : $"{counter.Count}号 · {counter.Width}位 · {offsetStr}";
+                }
+                else
+                {
+                    _countTag = "";
+                }
+
+                string rangeText = string.IsNullOrWhiteSpace(EffectiveLast)
+                    ? EffectiveFirst
+                    : $"{EffectiveFirst} → {EffectiveLast}";
+                string styleText = FormatStylePlainText(styleInfo);
+                Text = string.IsNullOrWhiteSpace(styleText) ? rangeText : $"{rangeText} | {styleText}";
+
+                string tip = string.IsNullOrWhiteSpace(rangeText) ? "未识别流水号范围" : "流水号范围：" + rangeText;
+                if (!string.IsNullOrWhiteSpace(_countTag))
+                    tip += "\n统计：" + _countTag;
+                if (styleInfo != null)
+                {
+                    if (styleInfo.HasStyle)
+                    {
+                        tip += $"\n{StyleTitle(styleInfo)}：{styleInfo.FontName ?? "未知字体"} {styleInfo.FormatSizePt() ?? ""}";
+                        if (!string.IsNullOrWhiteSpace(styleInfo.MatchedText))
+                            tip += $"（样本：{styleInfo.MatchedText}）";
+                    }
+                    else if (styleInfo.IsOutlinedOrMissing)
+                    {
+                        tip += "\n成品字样：成品区未检出明文流水号（可能已转曲）";
+                    }
+                }
+                TooltipText = tip;
+                Invalidate();
+            }
+
+            public int MeasurePreferredHeight(int width, Func<int, int> scale)
+            {
+                int h = scale(6); // top padding
+                bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
+                if (hasRange)
+                {
+                    h += scale(16); // header row ("流水号范围" + countTag)
+                    h += scale(3);
+                    var lines = LayoutCodeLines(width - scale(7) * 2, scale(22));
+                    h += CodeLineHeight(scale) * (lines.First.Count + (lines.Stacked ? lines.Last.Count : 0));
+                    if (lines.Stacked)
+                        h += scale(2);
+                }
+                if (HasStyleRow)
+                {
+                    if (hasRange)
+                        h += scale(5);
+                    h += scale(19);
+                }
+                h += scale(6); // bottom padding
+                return Math.Max(scale(32), h);
+            }
+
+            private bool HasStyleRow => _styleInfo != null && (_styleInfo.HasStyle || _styleInfo.IsOutlinedOrMissing);
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+
+                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
+                using (var bg = new SolidBrush(Color.FromArgb(248, 250, 252)))
+                    g.FillRectangle(bg, ClientRectangle);
+                using (var bd = new Pen(Color.FromArgb(226, 232, 240)))
+                    g.DrawRectangle(bd, 0, 0, Width - 1, Height - 1);
+
+                int padX = s(7);
+                int y = s(5);
+                int innerW = Width - padX * 2;
+                bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
+
+                if (hasRange)
+                {
+                    // 顶部标签 + 计数胶囊
+                    TextRenderer.DrawText(g, "流水号范围", _smallBoldFont, new Point(padX, y),
+                        Color.FromArgb(100, 116, 139), TextFormatFlags.NoPadding);
+
+                    if (!string.IsNullOrEmpty(_countTag))
+                    {
+                        var tagSize = TextRenderer.MeasureText(_countTag, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding);
+                        int tagW = tagSize.Width + s(8);
+                        int tagH = s(15);
+                        var tagRect = new Rectangle(Width - padX - tagW, y - s(1), tagW, tagH);
+                        using (var tb = new SolidBrush(Color.FromArgb(239, 246, 255)))
+                        using (var tp = new Pen(Color.FromArgb(219, 234, 254)))
+                        {
+                            g.FillRectangle(tb, tagRect);
+                            g.DrawRectangle(tp, tagRect);
+                        }
+                        TextRenderer.DrawText(g, _countTag, _smallBoldFont, tagRect,
+                            Color.FromArgb(29, 78, 216),
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    }
+
+                    y += s(16) + s(3);
+
+                    int codeLineH = CodeLineHeight(s);
+                    var lines = LayoutCodeLines(innerW, s(22));
+                    if (lines.Stacked)
+                    {
+                        DrawCodeTag(g, "起", padX, y, codeLineH, s);
+                        y = DrawCodeLines(g, lines.First, padX + s(22), y, codeLineH) + s(2);
+                        DrawCodeTag(g, "止", padX, y, codeLineH, s);
+                        y = DrawCodeLines(g, lines.Last, padX + s(22), y, codeLineH);
+                    }
+                    else if (lines.Last.Count == 0)
+                    {
+                        y = DrawCodeLines(g, lines.First, padX, y, codeLineH);
+                    }
+                    else
+                    {
+                        int x = DrawHighlightedCode(g, lines.First[0], 0, padX, y);
+                        TextRenderer.DrawText(g, RangeArrow, _monoFont, new Point(x, y),
+                            Color.FromArgb(148, 163, 184), CodeFlags);
+                        DrawHighlightedCode(g, lines.Last[0], 0, x + ArrowWidth, y);
+                        y += codeLineH;
+                    }
+                }
+
+                if (HasStyleRow)
+                {
+                    if (hasRange)
+                    {
+                        y += s(3);
+                        using (var dash = new Pen(Color.FromArgb(226, 232, 240)) { DashStyle = DashStyle.Dash })
+                            g.DrawLine(dash, padX, y, Width - padX, y);
+                        y += s(4);
+                    }
+                    DrawStyleRow(g, padX, y, innerW, s);
+                }
+            }
+
+            private int CodeLineHeight(Func<int, int> scale) =>
+                Math.Max(scale(16), TextRenderer.MeasureText("0", _monoBoldFont).Height + scale(1));
+
+            private int CodeWidth(string value) =>
+                TextRenderer.MeasureText(value, _monoBoldFont, Size.Empty, CodeFlags).Width;
+
+            private int ArrowWidth => TextRenderer.MeasureText(RangeArrow, _monoFont, Size.Empty, CodeFlags).Width;
+
+            private (IReadOnlyList<string> First, IReadOnlyList<string> Last, bool Stacked) LayoutCodeLines(
+                int width, int labelWidth)
+            {
+                string first = EffectiveFirst;
+                string last = EffectiveLast;
+                if (string.IsNullOrWhiteSpace(last))
+                    return (WrapCode(first, width), Array.Empty<string>(), false);
+
+                bool stacked = first.Length + last.Length > 20 || CodeWidth(first) + ArrowWidth + CodeWidth(last) > width;
+                return stacked
+                    ? (WrapCode(first, width - labelWidth), WrapCode(last, width - labelWidth), true)
+                    : (new[] { first }, new[] { last }, false);
+            }
+
+            private IReadOnlyList<string> WrapCode(string code, int width)
+            {
+                var lines = new List<string>();
+                for (int start = 0; start < code.Length;)
+                {
+                    int low = 1;
+                    int high = code.Length - start;
+                    while (low < high)
+                    {
+                        int length = low + (high - low + 1) / 2;
+                        if (CodeWidth(code.Substring(start, length)) <= width)
+                            low = length;
+                        else
+                            high = length - 1;
+                    }
+                    lines.Add(code.Substring(start, low));
+                    start += low;
+                }
+                return lines;
+            }
+
+            private void DrawCodeTag(Graphics g, string label, int x, int y, int lineH, Func<int, int> s)
+            {
+                int tagW = s(17);
+                int tagH = s(14);
+                var tagRect = new Rectangle(x, y + (lineH - tagH) / 2, tagW, tagH);
+                using (var tb = new SolidBrush(Color.FromArgb(226, 232, 240)))
+                    g.FillRectangle(tb, tagRect);
+                TextRenderer.DrawText(g, label, _smallBoldFont, tagRect, Color.FromArgb(71, 85, 105),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+
+            private int DrawCodeLines(Graphics g, IReadOnlyList<string> lines, int x, int y, int lineHeight)
+            {
+                int offset = 0;
+                foreach (var line in lines)
+                {
+                    DrawHighlightedCode(g, line, offset, x, y);
+                    offset += line.Length;
+                    y += lineHeight;
+                }
+                return y;
+            }
+
+            private int DrawHighlightedCode(Graphics g, string line, int offset, int x, int y)
+            {
+                if (_counter == null)
+                    return DrawCodeSpan(g, line, x, y);
+
+                int prefixLength = _counter.Prefix?.Length ?? 0;
+                int first = Math.Max(0, prefixLength - offset);
+                int last = Math.Min(line.Length, prefixLength + _counter.Width - offset);
+                if (last <= first)
+                    return DrawCodeSpan(g, line, x, y);
+
+                x = DrawCodeSpan(g, line.Substring(0, first), x, y);
+                x = DrawCodeSpan(g, line.Substring(first, last - first), x, y, highlight: true);
+                return DrawCodeSpan(g, line.Substring(last), x, y);
+            }
+
+            private int DrawCodeSpan(Graphics g, string value, int x, int y, bool highlight = false)
+            {
+                if (value.Length == 0)
+                    return x;
+                var size = TextRenderer.MeasureText(value, _monoBoldFont, Size.Empty, CodeFlags);
+                if (highlight)
+                {
+                    using (var brush = new SolidBrush(Color.FromArgb(219, 234, 254)))
+                        g.FillRectangle(brush, x, y, size.Width, size.Height);
+                }
+                TextRenderer.DrawText(g, value, _monoBoldFont, new Point(x, y),
+                    highlight ? Color.FromArgb(29, 78, 216) : Color.FromArgb(15, 23, 42), CodeFlags);
+                return x + size.Width;
+            }
+
+            private void DrawStyleRow(Graphics g, int x, int y, int maxWidth, Func<int, int> s)
+            {
+                string title = StyleTitle(_styleInfo);
+                var titleSize = TextRenderer.MeasureText(title, _smallFont, Size.Empty, TextFormatFlags.NoPadding);
+                int rowH = s(17);
+                TextRenderer.DrawText(g, title, _smallFont, new Rectangle(x, y, titleSize.Width + s(2), rowH),
+                    Color.FromArgb(100, 116, 139), TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                int cx = x + titleSize.Width + s(6);
+
+                if (_styleInfo.HasStyle)
+                {
+                    int rightEdge = x + maxWidth;
+                    string sizeText = _styleInfo.FormatSizePt();
+                    int sizeChipW = 0;
+                    if (!string.IsNullOrEmpty(sizeText))
+                    {
+                        sizeChipW = TextRenderer.MeasureText(sizeText, _monoBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10);
+                        sizeChipW = Math.Min(sizeChipW, Math.Max(0, rightEdge - cx));
+                    }
+
+                    string fontText = string.IsNullOrWhiteSpace(_styleInfo.FontName) ? "未知字体" : _styleInfo.FontName;
+                    // 优先预留右侧 pt 字号标签的宽度，剩余宽度再给字体名框并允许省略号截断，防止字号被挤出边界。
+                    int availableForFont = rightEdge - cx - (sizeChipW > 0 ? sizeChipW + s(5) : 0);
+                    if (availableForFont >= s(24))
+                    {
+                        int fontMeasureW = TextRenderer.MeasureText(fontText, _monoFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10);
+                        int fontChipW = Math.Min(availableForFont, fontMeasureW);
+                        var fontRect = new Rectangle(cx, y, fontChipW, rowH);
+                        using (var fb = new SolidBrush(Color.White))
+                        using (var fp = new Pen(Color.FromArgb(213, 220, 230)))
+                        {
+                            g.FillRectangle(fb, fontRect);
+                            g.DrawRectangle(fp, fontRect);
+                        }
+                        TextRenderer.DrawText(g, fontText, _monoFont,
+                            new Rectangle(fontRect.X + s(4), fontRect.Y, Math.Max(8, fontRect.Width - s(8)), fontRect.Height),
+                            Color.FromArgb(30, 41, 59),
+                            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                        cx += fontChipW + s(5);
+                    }
+
+                    if (sizeChipW > 0 && cx + sizeChipW <= rightEdge)
+                    {
+                        var sizeRect = new Rectangle(cx, y, sizeChipW, rowH);
+                        using (var sb = new SolidBrush(Color.FromArgb(245, 243, 255)))
+                        using (var sp = new Pen(Color.FromArgb(221, 214, 254)))
+                        {
+                            g.FillRectangle(sb, sizeRect);
+                            g.DrawRectangle(sp, sizeRect);
+                        }
+                        TextRenderer.DrawText(g, sizeText, _monoBoldFont, sizeRect,
+                            Color.FromArgb(109, 40, 217),
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    }
+                }
+                else if (_styleInfo.IsOutlinedOrMissing)
+                {
+                    const string warn = "成品号已转曲或未检出";
+                    int warnW = Math.Min(x + maxWidth - cx,
+                        TextRenderer.MeasureText(warn, _smallFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10));
+                    var warnRect = new Rectangle(cx, y, warnW, rowH);
+                    using (var wb = new SolidBrush(Color.FromArgb(255, 251, 235)))
+                    using (var wp = new Pen(Color.FromArgb(253, 230, 138)))
+                    {
+                        g.FillRectangle(wb, warnRect);
+                        g.DrawRectangle(wp, warnRect);
+                    }
+                    TextRenderer.DrawText(g, warn, _smallFont, warnRect,
+                        Color.FromArgb(146, 64, 14),
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+            }
+
+            private static string FormatStylePlainText(PitStopSerialStyleInfo styleInfo)
+            {
+                if (styleInfo == null)
+                    return "";
+                if (styleInfo.HasStyle)
+                    return $"{StyleTitle(styleInfo)}：{styleInfo.FontName ?? "未知字体"} {styleInfo.FormatSizePt() ?? ""}".Trim();
+                if (styleInfo.IsOutlinedOrMissing)
+                    return "成品号已转曲或未检出";
+                return "";
+            }
+
+            private static string StyleTitle(PitStopSerialStyleInfo styleInfo) =>
+                styleInfo.IsFromProductArea ? "成品字样" : "来源待核对";
+        }
+    }
+}

@@ -1,0 +1,254 @@
+using System;
+using System.IO;
+using System.Text;
+using iText.IO.Font.Constants;
+using iText.Kernel.Font;
+using iText.Kernel.Geom;
+using iText.Kernel.Pdf;
+using iText.Kernel.Pdf.Canvas;
+using iText.Kernel.Pdf.Extgstate;
+using WindowsFormsApp3.Models;
+using WindowsFormsApp3.Services;
+using Xunit;
+
+namespace WindowsFormsApp3.Tests.Services
+{
+    public class PdfRegionTextExtractorTests : IDisposable
+    {
+        private readonly string _path = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+            "PitStop-" + Guid.NewGuid().ToString("N") + ".pdf");
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(90)]
+        [InlineData(180)]
+        [InlineData(270)]
+        public void ReadsSelectedPageWithinVisibleCropAndIgnoresInvisibleText(int rotation)
+        {
+            using (var pdf = new PdfDocument(new PdfWriter(_path)))
+            {
+                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                Draw(new PdfCanvas(pdf.AddNewPage()), font, "WRONG-PAGE", 60, 210);
+
+                var page = pdf.AddNewPage(new PageSize(300, 300));
+                page.SetCropBox(new Rectangle(50, 50, 200, 180));
+                page.SetRotation(rotation);
+                var canvas = new PdfCanvas(page);
+                Draw(canvas, font, "PO: ", 60, 210);
+                Draw(canvas, font, "123-UK", 83, 210);
+                Draw(canvas, font, "OUTSIDE", 50, 260);
+                Draw(canvas, font, "INVISIBLE", 60, 190, 3);
+                canvas.SaveState();
+                canvas.SetExtGState(new PdfExtGState().SetFillOpacity(0));
+                Draw(canvas, font, "TRANSPARENT", 60, 170);
+                canvas.RestoreState();
+                Draw(canvas, font, "SERIAL: AA0001-AA0003", 60, 110);
+            }
+
+            var result = PdfRegionTextExtractor.Read(_path, 2);
+            Assert.Equal(2, result.TotalPages);
+            Assert.Equal(2, result.PageNumber);
+            Assert.Equal(2, result.Lines.Count);
+            var po = Assert.Single(result.Lines, line => line.Text == "PO: 123-UK");
+            Assert.InRange(po.Bounds.Left, 0, 1);
+            Assert.InRange(po.Bounds.Bottom, 0, 1);
+            if (rotation == 0)
+            {
+                Assert.InRange(po.Bounds.Left, 0.049f, 0.051f);
+                Assert.InRange(po.Bounds.Top, 0.06f, 0.09f);
+            }
+            Assert.Throws<ArgumentOutOfRangeException>(() => PdfRegionTextExtractor.Read(_path, 3));
+        }
+
+        private static void Draw(PdfCanvas canvas, PdfFont font, string value, int x, int y, int mode = 0)
+        {
+            canvas.BeginText().SetFontAndSize(font, 10).SetTextRenderingMode(mode)
+                .MoveText(x, y).ShowText(value).EndText();
+        }
+
+        public void Dispose()
+        {
+            File.Delete(_path);
+        }
+
+        [Fact]
+        public void PdfCropMapsVisibleNormalizedBoxToPhysicalPixelsAt400Dpi()
+        {
+            var crop = PitStopPdfCropRenderer.PixelArea(new System.Drawing.SizeF(72, 144),
+                new System.Drawing.RectangleF(0.25f, 0.5f, 0.5f, 0.25f), 400);
+            Assert.Equal(new System.Drawing.Rectangle(100, 400, 200, 200), crop);
+        }
+
+        [Fact]
+        public void PopplerFallbackKeepsSelectedPageAndMarksRecoveredTextForReview()
+        {
+            var expected = new PitStopPdfPageText(2, 3, new System.Drawing.SizeF(200, 100),
+                Array.Empty<PitStopPdfTextLine>());
+            string xml = "<!DOCTYPE html SYSTEM 'https://invalid.example/dtd'>" +
+                "<html xmlns='http://www.w3.org/1999/xhtml'><doc><page width='200' height='100'>" +
+                "<line xMin='20' yMin='10' xMax='100' yMax='25'><word>PO:</word><word>5199272-UK</word></line>" +
+                "<line xMin='-2' yMin='30' xMax='180' yMax='40'><word>outside</word></line>" +
+                "</page></doc></html>";
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+            var result = PitStopPopplerTextReader.ReadLayout(stream, expected);
+            Assert.Equal(2, result.PageNumber);
+            Assert.Equal(3, result.TotalPages);
+            Assert.True(result.IsPopplerFallback);
+            var line = Assert.Single(result.Lines);
+            Assert.Equal("PO: 5199272-UK", line.Text);
+            Assert.Equal(0.1f, line.Bounds.Top);
+        }
+
+        [Fact]
+        public void ReplacingFileWithSameLengthAndTimestampChangesItsIdentity()
+        {
+            string replacement = _path + ".replacement";
+            try
+            {
+                File.WriteAllText(_path, "AAAA");
+                File.WriteAllText(replacement, "BBBB");
+                DateTime writeTime = File.GetLastWriteTimeUtc(_path);
+                var before = PitStopPdfFileIdentity.Read(_path);
+                File.Replace(replacement, _path, null);
+                File.SetLastWriteTimeUtc(_path, writeTime);
+                var after = PitStopPdfFileIdentity.Read(_path);
+                Assert.Equal(before.Length, after.Length);
+                Assert.Equal(before.WriteTime, after.WriteTime);
+                Assert.NotEqual(0UL, before.FileId);
+                Assert.NotEqual(before.FileId, after.FileId);
+            }
+            finally
+            {
+                File.Delete(replacement);
+            }
+        }
+
+        [Fact]
+        public void ExtractsProductSerialFontAndScaledSizeWhileIgnoringInstructionArea()
+        {
+            using (var pdf = new PdfDocument(new PdfWriter(_path)))
+            {
+                var bodyLabelFont = PdfFontFactory.CreateFont(StandardFonts.HELVETICA_BOLD);
+                var bodySerialFont = PdfFontFactory.CreateFont(StandardFonts.COURIER_BOLD);
+                var instructionFont = PdfFontFactory.CreateFont(StandardFonts.TIMES_ROMAN);
+
+                var page = pdf.AddNewPage(new PageSize(400, 400));
+                var canvas = new PdfCanvas(page);
+
+                // 成品区（页面上半部分）：标签 9pt，原流水号使用 CTM 2x * 3.25pt = 6.5pt（测试缩放矩阵还原真实字号）
+                canvas.BeginText().SetFontAndSize(bodyLabelFont, 9f).MoveText(40, 320).ShowText("S/N: ").EndText();
+                canvas.SaveState();
+                canvas.ConcatMatrix(2, 0, 0, 2, 0, 0);
+                canvas.BeginText().SetFontAndSize(bodySerialFont, 3.25f)
+                    .MoveText(35, 160).ShowText("DA396UK02050127009999").EndText();
+                canvas.RestoreState();
+
+                // 底部更改说明区（页面下半部分，锚点行 + 12pt 不同字体）
+                canvas.BeginText().SetFontAndSize(instructionFont, 12f)
+                    .MoveText(40, 110).ShowText("CHANGE_NOTE").EndText();
+                canvas.BeginText().SetFontAndSize(instructionFont, 12f)
+                    .MoveText(40, 85).ShowText("SERIAL: DA396UK02050127000001-DA396UK02050127000200").EndText();
+            }
+
+            var pageText = PdfRegionTextExtractor.Read(_path, 1);
+            string fullText = string.Join("\n", System.Linq.Enumerable.Select(pageText.Lines, l => l.Text));
+            var serial = PitStopSerialParserService.ParseSerial(fullText);
+            var style = PitStopSerialParserService.FindProductSerialStyle(
+                pageText.Lines, serial, System.Drawing.RectangleF.Empty, System.Drawing.RectangleF.Empty,
+                new[] { "CHANGE_NOTE", "更改内容", "流水号编辑" });
+
+            Assert.NotNull(style);
+            Assert.True(style.HasStyle);
+            Assert.True(style.IsFromProductArea);
+            Assert.False(style.IsOutlinedOrMissing);
+            Assert.Equal("Courier-Bold", style.FontName);
+            Assert.NotNull(style.FontSizePt);
+            Assert.InRange(style.FontSizePt.Value, 6.4f, 6.6f);
+            Assert.Equal("DA396UK02050127009999", style.MatchedText);
+        }
+
+        [Fact]
+        public void NarrowFontMetricsDoNotInflateRenderedFontSize()
+        {
+            string fixture = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                "Fixtures", "PitStop", "NarrowFont-10pt.pdf");
+            var page = PdfRegionTextExtractor.Read(fixture, 1);
+            var span = Assert.Single(Assert.Single(page.Lines).Spans);
+            Assert.Equal("AuditNarrow-Regular", span.FontName);
+            Assert.Equal(10f, span.FontSizePt);
+        }
+
+        [Fact]
+        public void MarksOutlinedOrMissingWhenProductAreaHasNoPlainSerialText()
+        {
+            using (var pdf = new PdfDocument(new PdfWriter(_path)))
+            {
+                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                var page = pdf.AddNewPage(new PageSize(400, 400));
+                var canvas = new PdfCanvas(page);
+
+                // 成品区只有型号，流水号已转曲（无文字层）
+                canvas.BeginText().SetFontAndSize(font, 8f).MoveText(40, 320).ShowText("MODEL NO.: DA396-02").EndText();
+                // 底部说明区有锚点与范围
+                canvas.BeginText().SetFontAndSize(font, 11f)
+                    .MoveText(40, 110).ShowText("CHANGE_NOTE").EndText();
+                canvas.BeginText().SetFontAndSize(font, 11f)
+                    .MoveText(40, 80).ShowText("SERIAL: AA0051-AA0053").EndText();
+            }
+
+            var pageText = PdfRegionTextExtractor.Read(_path, 1);
+            string fullText = string.Join("\n", System.Linq.Enumerable.Select(pageText.Lines, l => l.Text));
+            var serial = PitStopSerialParserService.ParseSerial(fullText);
+            var style = PitStopSerialParserService.FindProductSerialStyle(
+                pageText.Lines, serial, System.Drawing.RectangleF.Empty, System.Drawing.RectangleF.Empty,
+                new[] { "CHANGE_NOTE", "流水号编辑" });
+
+            Assert.NotNull(style);
+            Assert.False(style.HasStyle);
+            Assert.True(style.IsOutlinedOrMissing);
+        }
+
+        [Fact]
+        public void StitchesSplitProductSerialFragmentsAndFallsBackToProductSerialLabel()
+        {
+            // 1) 同行被拆成两段的成品区流水号（模拟 HYS002366 铭牌）
+            var splitLines = new[]
+            {
+                new PitStopPdfTextLine("JN091UK01", new System.Drawing.RectangleF(0.39f, 0.26f, 0.04f, 0.015f),
+                    new[] { new PitStopPdfTextSpan("JN091UK01", new System.Drawing.RectangleF(0.39f, 0.26f, 0.04f, 0.015f), "ArialMT", 7f) }),
+                new PitStopPdfTextLine("100127000001", new System.Drawing.RectangleF(0.435f, 0.26f, 0.055f, 0.015f),
+                    new[] { new PitStopPdfTextSpan("100127000001", new System.Drawing.RectangleF(0.435f, 0.26f, 0.055f, 0.015f), "ArialMT", 7f) }),
+                new PitStopPdfTextLine("更改内容：", new System.Drawing.RectangleF(0.24f, 0.56f, 0.09f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("更改内容：", new System.Drawing.RectangleF(0.24f, 0.56f, 0.09f, 0.02f), "MicrosoftYaHeiRegular", 15f) }),
+                new PitStopPdfTextLine("JN091UK01100127000001-JN091UK01100127000048", new System.Drawing.RectangleF(0.24f, 0.65f, 0.50f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("JN091UK01100127000001-JN091UK01100127000048", new System.Drawing.RectangleF(0.24f, 0.65f, 0.50f, 0.02f), "MicrosoftYaHeiRegular", 15f) })
+            };
+            var serial = PitStopSerialParserService.ParseSerial("JN091UK01100127000001-JN091UK01100127000048");
+            var splitStyle = PitStopSerialParserService.FindProductSerialStyle(
+                splitLines, serial, System.Drawing.RectangleF.Empty, System.Drawing.RectangleF.Empty, new[] { "更改内容" });
+
+            Assert.NotNull(splitStyle);
+            Assert.True(splitStyle.HasStyle);
+            Assert.True(splitStyle.IsFromProductArea);
+            Assert.Equal("ArialMT", splitStyle.FontName);
+            Assert.Equal(7f, splitStyle.FontSizePt);
+
+            // 2) 成品区仅保留 Serial No.: 标签（模拟 HYS002417 彩盒贴纸）
+            var labelOnlyLines = new[]
+            {
+                new PitStopPdfTextLine("Serial No.:", new System.Drawing.RectangleF(0.37f, 0.19f, 0.06f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("Serial No.:", new System.Drawing.RectangleF(0.37f, 0.19f, 0.06f, 0.02f), "ArialMT", 10f) }),
+                new PitStopPdfTextLine("更改内容：", new System.Drawing.RectangleF(0.06f, 0.48f, 0.12f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("更改内容：", new System.Drawing.RectangleF(0.06f, 0.48f, 0.12f, 0.02f), "MicrosoftYaHeiRegular", 20f) })
+            };
+            var labelStyle = PitStopSerialParserService.FindProductSerialStyle(
+                labelOnlyLines, serial, System.Drawing.RectangleF.Empty, System.Drawing.RectangleF.Empty, new[] { "更改内容" });
+
+            Assert.NotNull(labelStyle);
+            Assert.True(labelStyle.HasStyle);
+            Assert.True(labelStyle.IsFromProductArea);
+            Assert.Equal("ArialMT", labelStyle.FontName);
+            Assert.Equal(10f, labelStyle.FontSizePt);
+        }
+    }
+}
