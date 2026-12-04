@@ -36,18 +36,44 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [Fact]
-        public void SmartDiffNeedsSelectionEvenWhenAnOrderQuantitySuggestsAChoice()
+        public void MiddleVariableAutoSelectsOnlyWhenOrderQuantityUniquelyMatchesSequence()
         {
             const string text = "32B0010127到32B0500127";
+            // 无文件名张数提示时，中间变动位不自动拍板
             Assert.Null(PitStopSerialParserService.ParseSerial(text).Selected);
+            Assert.Null(PitStopSerialParserService.ParseSerial(text, smartDiff: true).Selected);
+
+            // 有唯一命中的订单张数（50张）时，自动选中 001→050
             var result = PitStopSerialParserService.ParseSerial(text, smartDiff: true, orderQuantity: 50);
-            Assert.Null(result.Selected);
+            Assert.NotNull(result.Selected);
             Assert.Contains(result.Candidates, item => item.Count == 491);
             Assert.All(result.Suggestions, item => Assert.Equal(50, item.Count));
-            var selected = result.Suggestions.Single(item => item.Width == 3);
-            Assert.Equal("32B%Page Number;padding=3;offset=0%0127", selected.BuildTemplate("%Page Number%"));
-            Assert.Equal("32B0020127", selected.SecondCode);
-            Assert.Equal("32B0500127", selected.LastCode);
+            Assert.Equal(3, result.Selected.Width);
+            Assert.Equal("32B%Page Number;padding=3;offset=0%0127", result.Selected.BuildTemplate("%Page Number%"));
+            Assert.Equal("32B0020127", result.Selected.SecondCode);
+            Assert.Equal("32B0500127", result.Selected.LastCode);
+
+            // 真实车间样例：HYS000992 100张（默认非 SmartDiff 模式也能借助 100 张自动识别中间变量 001→100）
+            var shop = PitStopSerialParserService.ParseSerial("122S0011226-122S1001226",
+                tailWidth: 4, smartDiff: false, orderQuantity: 100);
+            Assert.NotNull(shop.Selected);
+            Assert.Equal("122S", shop.Selected.Prefix);
+            Assert.Equal("1226", shop.Selected.Suffix);
+            Assert.Equal(3, shop.Selected.Width);
+            Assert.Equal(100, shop.Selected.Count);
+            Assert.Equal("122S%Page Number;padding=3;offset=0%1226", shop.Selected.BuildTemplate("%Page Number%"));
+
+            // 含年份数字前缀时，不误吞年份末位非零数字
+            var withYear = PitStopSerialParserService.ParseSerial("20260011226-20261001226",
+                tailWidth: 4, smartDiff: false, orderQuantity: 100);
+            Assert.NotNull(withYear.Selected);
+            Assert.Equal("2026", withYear.Selected.Prefix);
+            Assert.Equal("1226", withYear.Selected.Suffix);
+            Assert.Equal(3, withYear.Selected.Width);
+
+            // 张数不匹配时不自动选中
+            Assert.Null(PitStopSerialParserService.ParseSerial("122S0011226-122S1001226",
+                tailWidth: 4, smartDiff: false, orderQuantity: 80).Selected);
         }
 
         [Theory]

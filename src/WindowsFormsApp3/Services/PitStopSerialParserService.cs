@@ -132,8 +132,7 @@ namespace WindowsFormsApp3.Services
             {
                 // 允许固定非数字结尾后缀（如 "...3243V1" 里的 "V1"），后缀不以数字开头时右边界唯一无歧义。
                 result.Selected = candidates.SingleOrDefault(item =>
-                    item.Width == tailWidth && IsFixedNonDigitSuffix(item.Suffix) &&
-                    (!orderQuantity.HasValue || item.Count == orderQuantity.Value));
+                    item.Width == tailWidth && IsFixedNonDigitSuffix(item.Suffix));
                 if (firstCode == lastCode && firstCode.Length >= tailWidth &&
                     (!orderQuantity.HasValue || orderQuantity.Value == 1))
                 {
@@ -144,6 +143,25 @@ namespace WindowsFormsApp3.Services
                         result.Selected = new PitStopSerialCounter(
                             firstCode.Substring(0, firstCode.Length - tailWidth), "", tailWidth, value, value);
                     }
+                }
+            }
+
+            // 中间变动位后紧跟纯数字（如 "122S0011226→122S1001226"）时，若文件名张数在所有候选中
+            // 唯一命中同一右边界序列（计入一式两份），则安全自动选中，避免误吞前缀非零数字。
+            if (result.Selected == null && orderQuantity.HasValue)
+            {
+                var qtyMatches = candidates.Where(item =>
+                    item.Count == orderQuantity.Value ||
+                    (result.CopiesPerNumber > 1 && item.Count * result.CopiesPerNumber == orderQuantity.Value)).ToList();
+                if (qtyMatches.Count > 0 &&
+                    qtyMatches.All(item =>
+                        string.Equals(item.Suffix, qtyMatches[0].Suffix, StringComparison.Ordinal) &&
+                        item.Count == qtyMatches[0].Count))
+                {
+                    long minStart = qtyMatches.Min(item => item.Start);
+                    var preferred = qtyMatches.Where(item => item.Start == minStart).ToList();
+                    result.Selected = preferred.FirstOrDefault(item => item.Width == tailWidth)
+                        ?? preferred[preferred.Count - 1];
                 }
             }
 

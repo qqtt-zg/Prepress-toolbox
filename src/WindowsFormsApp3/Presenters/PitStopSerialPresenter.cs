@@ -261,7 +261,7 @@ namespace WindowsFormsApp3.Presenters
             var options = Options;
             string pageText = _ocrSerial ?? string.Join("\n", _page.Lines.Select(line => line.Text));
             int? quantityHint = null;
-            if (options.SmartDiff)
+            if (!string.IsNullOrWhiteSpace(_path))
             {
                 var quantity = BatchQuantityExtractionService.ExtractSingleQuantity(Path.GetFileName(_path),
                     BatchQuantityExtractionService.ParseUnits("张,个,PCS"));
