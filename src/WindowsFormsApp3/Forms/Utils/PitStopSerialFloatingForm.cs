@@ -81,6 +81,7 @@ namespace WindowsFormsApp3.Forms.Utils
         private bool _detailsExpanded;
         private PitStopPoStatus _poStatus = PitStopPoStatus.NeedsReview;
         private bool _hasDocument;
+        private readonly Timer _topMostWatchdog;
 
         public event Action<PitStopHelperCommand> Command;
         public event Action<string> FileDropped;
@@ -232,6 +233,15 @@ namespace WindowsFormsApp3.Forms.Utils
                     FileDropped?.Invoke(path);
             };
 
+            _topMostWatchdog = new Timer { Interval = 800 };
+            _topMostWatchdog.Tick += (_, _) =>
+            {
+                if (Visible && IsHandleCreated && PitStopFloatingNative.IsWindowEnabled(Handle) && !IsNativeTopMost())
+                {
+                    EnsureTopMost();
+                }
+            };
+
             Display(null, "切到目标 Acrobat 窗口，再点「读当前页」。", "", 0, 0);
         }
 
@@ -242,7 +252,9 @@ namespace WindowsFormsApp3.Forms.Utils
             get
             {
                 var parameters = base.CreateParams;
-                parameters.ExStyle |= PitStopFloatingNative.NoActivate | PitStopFloatingNative.ToolWindow;
+                // 明确解除任何隐式父窗口挂靠，并原生写入 WS_EX_TOPMOST，确保独立悬浮且稳定置顶。
+                parameters.Parent = IntPtr.Zero;
+                parameters.ExStyle |= PitStopFloatingNative.TopMost | PitStopFloatingNative.NoActivate | PitStopFloatingNative.ToolWindow;
                 parameters.ClassStyle |= DropShadowStyle;
                 return parameters;
             }
@@ -258,28 +270,43 @@ namespace WindowsFormsApp3.Forms.Utils
             base.WndProc(ref m);
         }
 
-        /// <summary>
-        /// 在材料选择窗口以模态方式打开时，恢复本悬浮窗的原生输入使能状态，避免被 WinForms 模态循环锁死。
-        /// </summary>
-        internal void KeepInteractiveDuringModal(bool active)
+        protected override void OnShown(EventArgs e)
         {
-            if (active && IsHandleCreated)
+            base.OnShown(e);
+            EnsureTopMost();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible)
             {
-                PitStopFloatingNative.EnableWindow(Handle, true);
+                EnsureTopMost();
+                _topMostWatchdog.Start();
+            }
+            else
+            {
+                _topMostWatchdog.Stop();
             }
         }
 
-        internal static void KeepAllInteractiveDuringModal(bool active)
+        internal bool IsNativeTopMost() =>
+            IsHandleCreated && (PitStopFloatingNative.GetWindowLong(Handle, PitStopFloatingNative.GwlExStyle) & PitStopFloatingNative.TopMost) != 0;
+
+        /// <summary>
+        /// 强制以不抢焦点方式将悬浮窗保持在原生 TopMost 层级最前，避免被 Acrobat 或重显操作盖住。
+        /// </summary>
+        internal void EnsureTopMost()
         {
-            if (!active)
+            if (IsDisposed || Disposing || !IsHandleCreated)
                 return;
-            foreach (Form openForm in Application.OpenForms)
-            {
-                if (openForm is PitStopSerialFloatingForm form && !form.IsDisposed && form.Visible)
-                {
-                    form.KeepInteractiveDuringModal(true);
-                }
-            }
+            if (!TopMost)
+                TopMost = true;
+            PitStopFloatingNative.SetWindowPos(
+                Handle,
+                PitStopFloatingNative.HwndTopMost,
+                0, 0, 0, 0,
+                PitStopFloatingNative.SwpNoMove | PitStopFloatingNative.SwpNoSize | PitStopFloatingNative.SwpNoActivate);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -392,6 +419,8 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             if (disposing)
             {
+                _topMostWatchdog.Stop();
+                _topMostWatchdog.Dispose();
                 _tips.Dispose();
                 _uiFont.Dispose();
                 _uiBoldFont.Dispose();
@@ -521,6 +550,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
             ClientSize = new Size(width, y + padBottom);
             MoveInsideScreen(Location);
+            if (Visible && IsHandleCreated)
+                EnsureTopMost();
         }
 
         private int MeasurePreviewHeight(int contentWidth)
@@ -673,6 +704,7 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 if (e.Button != MouseButtons.Left)
                     return;
+                EnsureTopMost();
                 _dragOrigin = PointToClient(control.PointToScreen(e.Location));
                 _dragSource = control;
                 control.Capture = true;

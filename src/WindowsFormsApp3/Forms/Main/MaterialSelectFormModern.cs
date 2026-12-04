@@ -1145,16 +1145,12 @@ namespace WindowsFormsApp3
             this.Load += MaterialSelectFormModern_Load;
             this.FormClosing += MaterialSelectFormModern_FormClosing;
 
-            // 窗体显示时自动递增订单号，并保持流水号悬浮助手可交互
+            // 窗体显示时自动递增订单号
             this.VisibleChanged += (sender, e) =>
             {
-                if (this.Visible)
+                if (this.Visible && AppSettings.GetValue<bool>("AutoIncrementOrderNumber1"))
                 {
-                    WindowsFormsApp3.Forms.Utils.PitStopSerialFloatingForm.KeepAllInteractiveDuringModal(true);
-                    if (AppSettings.GetValue<bool>("AutoIncrementOrderNumber1"))
-                    {
-                        IncrementLastNumberInOrderText();
-                    }
+                    IncrementLastNumberInOrderText();
                 }
             };
 
@@ -6501,7 +6497,6 @@ namespace WindowsFormsApp3
         protected override void OnActivated(EventArgs e)
         {
             base.OnActivated(e);
-            WindowsFormsApp3.Forms.Utils.PitStopSerialFloatingForm.KeepAllInteractiveDuringModal(this.Visible);
             // 按用户偏好同步置顶状态（仅在状态不一致时修正，避免多余的 Z-Order 操作）
             bool shouldTopMost = AppSettings.MaterialFormTopMost;
             bool isNativeTopMost = IsHandleCreated && IsWindowNativeTopMost(this.Handle);

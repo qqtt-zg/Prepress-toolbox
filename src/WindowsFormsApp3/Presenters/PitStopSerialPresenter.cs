@@ -106,6 +106,7 @@ namespace WindowsFormsApp3.Presenters
                 using (Bitmap image = ScreenRegionCaptureForm.SelectRegion())
                 {
                     _view.Show();
+                    _view.EnsureTopMost();
                     if (image != null)
                         await ReviewOcrAsync(image, null, token);
                 }
@@ -220,6 +221,7 @@ namespace WindowsFormsApp3.Presenters
                 }
                 if (dialog.ShowDialog(_view) == DialogResult.OK)
                     await ReadPdfAsync(dialog.FileName, 1, null, token);
+                _view.EnsureTopMost();
             }
         }
 
@@ -349,11 +351,15 @@ namespace WindowsFormsApp3.Presenters
                 using (var form = new PitStopRegionPickerForm(preview, body, instructions))
                 {
                     if (form.ShowDialog(_view) != DialogResult.OK)
+                    {
+                        _view.EnsureTopMost();
                         return;
+                    }
                     _body = form.Body;
                     _instructions = form.Instructions;
                     _ocrBody = _ocrInstructions = null;
                 }
+                _view.EnsureTopMost();
             }
             if (!await CheckDiskVersionAsync(token))
                 return;
@@ -389,7 +395,11 @@ namespace WindowsFormsApp3.Presenters
             using (var review = new PitStopOcrReviewForm(image, string.Join("\n", values), area, document))
             {
                 if (review.ShowDialog(_view) != DialogResult.OK)
+                {
+                    _view.EnsureTopMost();
                     return;
+                }
+                _view.EnsureTopMost();
                 if (_page != null && !await CheckDiskVersionAsync(token))
                     return;
                 switch (review.Area)
@@ -465,7 +475,11 @@ namespace WindowsFormsApp3.Presenters
                 _startPage, _mappingConfirmed))
             {
                 if (form.ShowDialog(_view) != DialogResult.OK)
+                {
+                    _view.EnsureTopMost();
                     return;
+                }
+                _view.EnsureTopMost();
                 _confirmedCounter = form.Counter;
                 _startPage = form.FirstPage;
                 _mappingConfirmed = form.MappingConfirmed;
@@ -481,7 +495,11 @@ namespace WindowsFormsApp3.Presenters
             using (var form = new PitStopSerialSettingsForm(Options))
             {
                 if (form.ShowDialog(_view) != DialogResult.OK)
+                {
+                    _view.EnsureTopMost();
                     return;
+                }
+                _view.EnsureTopMost();
                 _saveOptions(form.ReadOptions(Options));
                 _confirmedCounter = null;
                 _mappingConfirmed = false;

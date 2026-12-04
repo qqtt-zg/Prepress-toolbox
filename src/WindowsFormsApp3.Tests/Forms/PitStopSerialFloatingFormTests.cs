@@ -219,16 +219,34 @@ namespace WindowsFormsApp3.Tests.Forms
         }
 
         [StaFact]
-        public void MaterialSelectDialogDoesNotCountAsBlockingToolboxModal()
+        public void FloatingHostRunsOnIndependentThreadAndStaysEnabledDuringMainThreadModal()
         {
-            using var normalForm = new Form();
-            Assert.False(WindowsFormsApp3.Forms.Main.MainShellForm.IsBlockingToolboxModalForm(normalForm));
-            Assert.False(WindowsFormsApp3.Forms.Main.MainShellForm.IsBlockingToolboxModalForm(null));
+            using var host = new PitStopFloatingHost(_ => { });
+            host.Show();
 
-            using var view = new PitStopSerialFloatingForm();
-            view.CreateControl();
-            view.KeepInteractiveDuringModal(true);
-            Assert.True(view.Enabled);
+            Assert.True(host.IsVisible);
+            Assert.NotEqual(System.Threading.Thread.CurrentThread.ManagedThreadId, host.UiThreadId);
+            Assert.True(host.QueryOnUiThread(form => form.IsNativeTopMost()));
+
+            bool enabledDuringModal = false;
+            bool topMostDuringModal = false;
+            using (var modal = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Size = new Size(120, 80) })
+            {
+                modal.Shown += (_, _) =>
+                {
+                    enabledDuringModal = host.QueryOnUiThread(form => PitStopFloatingNative.IsWindowEnabled(form.Handle));
+                    topMostDuringModal = host.QueryOnUiThread(form => form.IsNativeTopMost());
+                    modal.Close();
+                };
+                modal.ShowDialog();
+            }
+
+            Assert.True(enabledDuringModal);
+            Assert.True(topMostDuringModal);
+
+            host.Hide();
+            host.Show();
+            Assert.True(host.QueryOnUiThread(form => form.IsNativeTopMost()));
         }
     }
 }

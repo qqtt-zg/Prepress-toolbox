@@ -1,16 +1,14 @@
-using System.Linq;
+using System;
 using System.Windows.Forms;
 using WindowsFormsApp3.Forms.Utils;
 using WindowsFormsApp3.Models;
-using WindowsFormsApp3.Presenters;
 using WindowsFormsApp3.Utils;
 
 namespace WindowsFormsApp3.Forms.Main
 {
     public partial class MainShellForm
     {
-        private PitStopSerialFloatingForm _pitStopForm;
-        private PitStopSerialPresenter _pitStopPresenter;
+        private PitStopFloatingHost _pitStopHost;
         private ToolStripMenuItem _pitStopEnabledItem;
         private ToolStripMenuItem _pitStopShowItem;
 
@@ -23,25 +21,20 @@ namespace WindowsFormsApp3.Forms.Main
 
             _pitStopEnabledItem.Click += (_, _) =>
             {
-                if (HasToolboxModal())
-                    return;
-
                 var options = AppSettings.PitStopSerialOptions;
                 options.Enabled = !options.Enabled;
                 AppSettings.PitStopSerialOptions = options;
                 if (options.Enabled)
                     ShowPitStopForm();
                 else
-                    _pitStopForm?.Hide();
+                    _pitStopHost?.Hide();
                 RefreshPitStopTray();
             };
 
             _pitStopShowItem.Click += (_, _) =>
             {
-                if (HasToolboxModal())
-                    return;
-                if (_pitStopForm?.Visible == true)
-                    _pitStopForm.Hide();
+                if (_pitStopHost?.IsVisible == true)
+                    _pitStopHost.Hide();
                 else
                     ShowPitStopForm();
             };
@@ -49,19 +42,30 @@ namespace WindowsFormsApp3.Forms.Main
             RefreshPitStopTray();
         }
 
+        private void RefreshPitStopTraySafe()
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated)
+                return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(RefreshPitStopTray)); }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            RefreshPitStopTray();
+        }
+
         private void RefreshPitStopTray()
         {
             _pitStopEnabledItem.Checked = AppSettings.PitStopSerialOptions.Enabled;
             _pitStopShowItem.Enabled = _pitStopEnabledItem.Checked;
-            _pitStopShowItem.Text = _pitStopForm?.Visible == true
+            _pitStopShowItem.Text = _pitStopHost?.IsVisible == true
                 ? "隐藏 PitStop 流水号助手" : "显示 PitStop 流水号助手";
         }
 
         private void OpenPitStopHelper()
         {
-            if (HasToolboxModal())
-                return;
-
             var options = AppSettings.PitStopSerialOptions;
             if (!options.Enabled)
             {
@@ -73,15 +77,12 @@ namespace WindowsFormsApp3.Forms.Main
 
         private void ShowPitStopForm()
         {
-            if (_pitStopForm == null)
+            if (_pitStopHost == null)
             {
-                _pitStopForm = new PitStopSerialFloatingForm();
-                _pitStopForm.RestorePosition(AppSettings.PitStopSerialOptions);
-                _pitStopPresenter = new PitStopSerialPresenter(_pitStopForm, ApplyPitStopOptions, HasToolboxModal);
-                _pitStopForm.VisibleChanged += (_, _) => RefreshPitStopTray();
+                _pitStopHost = new PitStopFloatingHost(ApplyPitStopOptions, RefreshPitStopTraySafe);
             }
-            _pitStopForm.Show();
-            _pitStopForm.KeepInteractiveDuringModal(true);
+            _pitStopHost.Show();
+            RefreshPitStopTray();
         }
 
         private static void ApplyPitStopOptions(PitStopSerialOptions options)
@@ -90,16 +91,9 @@ namespace WindowsFormsApp3.Forms.Main
             AppSettings.CommitChanges();
         }
 
-        // 材料选择窗口常驻使用，不阻塞流水号悬浮助手；仅当其它模态弹窗（如设置/确认框）打开时暂停。
-        internal static bool IsBlockingToolboxModalForm(Form form) =>
-            form != null && form.Visible && form.Modal && !(form is MaterialSelectFormModern);
-
-        private static bool HasToolboxModal() => Application.OpenForms.Cast<Form>().Any(IsBlockingToolboxModalForm);
-
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            _pitStopPresenter?.Dispose();
-            _pitStopForm?.Dispose();
+            _pitStopHost?.Dispose();
             base.OnFormClosed(e);
         }
     }
