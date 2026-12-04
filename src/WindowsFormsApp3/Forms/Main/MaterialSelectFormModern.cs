@@ -68,12 +68,42 @@ namespace WindowsFormsApp3
         private static extern bool EnableWindow(IntPtr hWnd, bool enable);
         [DllImport("user32.dll")]
         private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [ComImport]
+        [Guid("56FDF342-FD6D-11d0-958A-006097C9A090")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ITaskbarList
+        {
+            [PreserveSig]
+            int HrInit();
+            [PreserveSig]
+            int AddTab(IntPtr hwnd);
+            [PreserveSig]
+            int DeleteTab(IntPtr hwnd);
+            [PreserveSig]
+            int ActivateTab(IntPtr hwnd);
+            [PreserveSig]
+            int SetActiveAlt(IntPtr hwnd);
+        }
+
+        [ComImport]
+        [Guid("56FDF344-FD6D-11d0-958A-006097C9A090")]
+        [ClassInterface(ClassInterfaceType.None)]
+        private class TaskbarListCom
+        {
+        }
+
+        private bool _taskbarTabEnsured;
 
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
         private static readonly IntPtr HWND_TOP = new IntPtr(0);
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_FRAMECHANGED = 0x0020;
         private const uint SWP_SHOWWINDOW = 0x0040;
         private const uint SWP_NOACTIVATE = 0x0010;
 
@@ -364,6 +394,7 @@ namespace WindowsFormsApp3
         {
             InitializeComponent();
             EnableOptimizedWindowPainting();
+            this.ShowInTaskbar = true;
 
             ApplySavedTopMostPreference();
 
@@ -431,6 +462,8 @@ namespace WindowsFormsApp3
                 var cp = base.CreateParams;
                 // 为无边框窗体注入 Windows 桌面原生系统阴影 (CS_DROPSHADOW)，在纯白环境下形成立体悬浮感
                 cp.ClassStyle |= 0x20000;
+                // 解除 ShowDialog() 自动挂载的隐藏主窗体/悬浮拖拽窗隐式 Owner，确保材料选择框作为独立顶层窗口出现在任务栏
+                cp.Parent = IntPtr.Zero;
                 // 强制在 Windows 任务栏显示独立入口，避免 ShowDialog 模态或不置顶首次打开时任务栏无图标
                 cp.ExStyle |= WS_EX_APPWINDOW;
                 cp.ExStyle &= ~WS_EX_TOOLWINDOW;
@@ -6395,10 +6428,66 @@ namespace WindowsFormsApp3
 
                 // 4. 再次确保主窗体保持非置顶普通层级
                 EnsureMainWindowNotTopMost();
+
+                // 5. 显式确保任务栏按钮已登记（若当前仍处于 Opacity=0 延迟阶段，待恢复可见后会再次登记）
+                EnsureTaskbarButtonVisible();
             }
             catch (Exception ex)
             {
                 LogHelper.Warn($"[EnsureTopMostOnOpen] 打开置顶激活失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 显式确保窗口在 Windows 任务栏显示按钮。
+        /// 解决未置顶启动且 Load 阶段先以 Opacity=0 隐藏渲染时，Windows Shell 跳过初始任务栏登记的问题。
+        /// </summary>
+        internal bool EnsureTaskbarButtonVisible()
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated || !Visible)
+                return false;
+
+            try
+            {
+                int exStyle = GetWindowLong(this.Handle, GWL_EXSTYLE);
+                int desiredExStyle = (exStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW;
+                if (desiredExStyle != exStyle)
+                {
+                    SetWindowLong(this.Handle, GWL_EXSTYLE, desiredExStyle);
+                    SetWindowPos(this.Handle, IntPtr.Zero, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                }
+
+                // 仅在窗口实际可见（不透明）后通过 Windows Shell ITaskbarList 强制补登记任务栏按钮
+                if (this.Opacity <= 0)
+                    return false;
+
+                var taskbar = (ITaskbarList)new TaskbarListCom();
+                try
+                {
+                    // 在真实交互桌面下 HrInit 返回 S_OK(0)，通过 AddTab 强制向 Windows 任务栏补登记入口；
+                    // 无交互 Shell 环境（如 CI/后台测试）会返回 E_NOTIMPL，此时跳过 COM 登记但不报错。
+                    if (taskbar.HrInit() == 0)
+                    {
+                        taskbar.AddTab(this.Handle);
+                        if (this.ContainsFocus || GetForegroundWindow() == this.Handle)
+                        {
+                            taskbar.ActivateTab(this.Handle);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(taskbar);
+                }
+
+                _taskbarTabEnsured = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"[EnsureTaskbarButtonVisible] 注册任务栏图标失败: {ex.Message}");
+                return false;
             }
         }
 
@@ -6441,6 +6530,10 @@ namespace WindowsFormsApp3
                 catch { }
             }
             EnsureMainWindowNotTopMost();
+            if (!_taskbarTabEnsured && this.Visible && this.Opacity > 0)
+            {
+                EnsureTaskbarButtonVisible();
+            }
         }
 
         internal static string GetTopMostToolTip(bool isTopMost)
@@ -6467,17 +6560,15 @@ namespace WindowsFormsApp3
         private void MaterialSelectFormModern_Load(object sender, EventArgs e)
         {
             LogHelper.Debug("MaterialSelectFormModern_Load事件被触发");
-            
-            // 延迟显示窗体：先设置透明，等PDF准备好后再恢复显示
-            this.Opacity = 0;
 
-            // 使用API设置窗口透明度，确保文字不透明
-            if (_opacityValue < 1.0)
+            // 启动首帧即保持非零可见透明度：避免 Windows 10/11 任务栏忽略初始 Opacity=0 的分层窗口
+            double targetOpacity = _opacityValue > 0 && _opacityValue < 1.0 ? _opacityValue : 1.0;
+            this.Opacity = targetOpacity;
+            if (targetOpacity < 1.0)
             {
-                // 设置窗口为分层窗口
+                // 设置窗口为分层窗口并应用目标透明度 (0-255)
                 SetWindowLong(this.Handle, GWL_EXSTYLE, GetWindowLong(this.Handle, GWL_EXSTYLE) | WS_EX_LAYERED);
-                // 设置透明度 (0-255)
-                byte alpha = (byte)(_opacityValue * 255);
+                byte alpha = (byte)(targetOpacity * 255);
                 SetLayeredWindowAttributes(this.Handle, 0, alpha, LWA_ALPHA);
             }
             
@@ -6702,38 +6793,46 @@ namespace WindowsFormsApp3
             // 添加PDF预览检查，确保PDF能够自动加载
             this.BeginInvoke(new Action(async () =>
             {
-                if (this.IsDisposed || !this.IsHandleCreated) return;
-                await Task.Delay(300); // 等待窗体完全渲染
-                if (this.IsDisposed || !this.IsHandleCreated) return;
-                await TryLoadPendingPdf();
-                LogHelper.Debug("[PDF 预览] Shown事件中检查PDF加载");
-                
-                // 额外刷新PDF预览控件
-                await Task.Delay(200);
+                try
+                {
+                    if (this.IsDisposed || !this.IsHandleCreated) return;
+                    await Task.Delay(300); // 等待窗体完全渲染
+                    if (this.IsDisposed || !this.IsHandleCreated) return;
+                    await TryLoadPendingPdf();
+                    LogHelper.Debug("[PDF 预览] Shown事件中检查PDF加载");
+                    
+                    // 额外刷新PDF预览控件
+                    await Task.Delay(200);
 
-                if (IsDisposed || Disposing) return;
-                if (this.IsDisposed || !this.IsHandleCreated) return;
-                if (_isPreviewExpanded && PdfPreview != null)
-                {
-                    PdfPreview.ApplyBestFitZoomPublic();
-                    LogHelper.Debug("[PDF 预览] Shown事件中额外刷新PDF预览");
+                    if (IsDisposed || Disposing) return;
+                    if (this.IsDisposed || !this.IsHandleCreated) return;
+                    if (_isPreviewExpanded && PdfPreview != null)
+                    {
+                        PdfPreview.ApplyBestFitZoomPublic();
+                        LogHelper.Debug("[PDF 预览] Shown事件中额外刷新PDF预览");
+                    }
+                    
+                    // 🔧 最终确认：再次延迟后强制应用缩放（确保万无一失）
+                    await Task.Delay(300);
+                    if (this.IsDisposed || !this.IsHandleCreated) return;
+                    if (_isPreviewExpanded && PdfPreview != null && PdfPreview.PageCount > 0)
+                    {
+                        LogHelper.Debug("[PDF 预览] Shown事件最终确认应用缩放");
+                        PdfPreview.ApplyBestFitZoomPublic();
+                    }
                 }
-                
-                // 🔧 最终确认：再次延迟后强制应用缩放（确保万无一失）
-                await Task.Delay(300);
-                if (this.IsDisposed || !this.IsHandleCreated) return;
-                if (_isPreviewExpanded && PdfPreview != null && PdfPreview.PageCount > 0)
+                finally
                 {
-                    LogHelper.Debug("[PDF 预览] Shown事件最终确认应用缩放");
-                    PdfPreview.ApplyBestFitZoomPublic();
-                }
-                
-                // 窗体内容准备好后，恢复显示
-                if (this.IsDisposed || !this.IsHandleCreated) return;
-                if (this.Opacity == 0)
-                {
-                    this.Opacity = _opacityValue > 0 ? _opacityValue : 1.0;
-                    LogHelper.Debug("[PDF 预览] 窗体内容准备完成，恢复显示");
+                    // 窗体内容准备好后，恢复显示并强制向 Windows 任务栏补登记入口（解决未置顶启动漏任务栏问题）
+                    if (!this.IsDisposed && !this.Disposing && this.IsHandleCreated)
+                    {
+                        if (this.Opacity == 0)
+                        {
+                            this.Opacity = _opacityValue > 0 ? _opacityValue : 1.0;
+                            LogHelper.Debug("[PDF 预览] 窗体内容准备完成，恢复显示");
+                        }
+                        EnsureTaskbarButtonVisible();
+                    }
                 }
             }));
         }

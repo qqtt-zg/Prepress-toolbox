@@ -64,7 +64,7 @@ namespace WindowsFormsApp3.Presenters
                 if (PitStopSerialParserService.CanAutoCopy(Options.AutoCopy,
                     _ocrSerial == null && !_page.IsPopplerFallback && _fileVersion.FileId != 0, _mappingConfirmed,
                     Options.ActionVerified, _confirmedCounter != null))
-                    await CopyAsync(PitStopHelperCommand.CopyTemplate, token);
+                    await CopyAsync(PitStopHelperCommand.CopyTemplate, token, requireFreshLink: true);
                 return;
             }
 
@@ -160,7 +160,7 @@ namespace WindowsFormsApp3.Presenters
                         EditOptions();
                         break;
                     default:
-                        await CopyAsync(command, token);
+                        await CopyAsync(command, token, requireFreshLink: false);
                         break;
                 }
             }
@@ -491,7 +491,7 @@ namespace WindowsFormsApp3.Presenters
             }
         }
 
-        private async Task CopyAsync(PitStopHelperCommand command, CancellationToken token)
+        private async Task CopyAsync(PitStopHelperCommand command, CancellationToken token, bool requireFreshLink)
         {
             if (_serial == null)
                 return;
@@ -505,23 +505,32 @@ namespace WindowsFormsApp3.Presenters
 
             for (int attempt = 0; attempt < 4; attempt++)
             {
-                if (_page != null && !await CheckDiskVersionAsync(token))
-                    return;
-                if (_link != null && !SameLink(_link, await _resolver.RequestAsync(token)))
+                // 仅自动复制校验 Acrobat 实时状态与磁盘版本；操作员手动点击按钮时允许在删除标注/裁切成品/切换页面后直接复制已读结果。
+                if (requireFreshLink)
                 {
-                    ClearDocument();
-                    _view.Display(null, "Acrobat 文档状态已改变，请重新直读。", "", 0, 0);
-                    return;
+                    if (_page != null && !await CheckDiskVersionAsync(token))
+                        return;
+                    if (_link != null && !SameLink(_link, await _resolver.RequestAsync(token)))
+                    {
+                        ClearDocument();
+                        _view.Display(null, "Acrobat 文档状态已改变，请重新直读。", "", 0, 0);
+                        return;
+                    }
+
+                    if (_link != null && !await CheckDiskVersionAsync(token))
+                        return;
+                    token.ThrowIfCancellationRequested();
+                    if (_isPaused() || (_link != null && !_resolver.IsStillForeground(_link)))
+                    {
+                        _view.ShowStatus("前台窗口已切换或工具箱正在确认操作，请关闭对话框并重新直读。");
+                        return;
+                    }
+                }
+                else
+                {
+                    token.ThrowIfCancellationRequested();
                 }
 
-                if (_link != null && !await CheckDiskVersionAsync(token))
-                    return;
-                token.ThrowIfCancellationRequested();
-                if (_isPaused() || (_link != null && !_resolver.IsStillForeground(_link)))
-                {
-                    _view.ShowStatus("前台窗口已切换或工具箱正在确认操作，请关闭对话框并重新直读。");
-                    return;
-                }
                 try
                 {
                     Clipboard.SetDataObject(text, true, 0, 0);

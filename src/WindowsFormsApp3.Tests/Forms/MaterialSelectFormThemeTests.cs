@@ -190,6 +190,9 @@ namespace WindowsFormsApp3.Tests.Forms
                     Assert.False(IsNativeTopMost(form));
                     Assert.True(form.ShowInTaskbar);
                     Assert.True(HasAppWindowStyle(form));
+                    Assert.Equal(IntPtr.Zero, GetWindow(form.Handle, 4));
+                    Assert.True(form.Opacity > 0);
+                    Assert.True(form.EnsureTaskbarButtonVisible());
                 }
             }
             finally
@@ -228,6 +231,9 @@ namespace WindowsFormsApp3.Tests.Forms
 
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
         private static bool IsNativeTopMost(Form form)
         {

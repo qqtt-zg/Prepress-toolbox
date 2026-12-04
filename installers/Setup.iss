@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.2
-AppVerName=大诚重命名工具 v2.8.2
+AppVersion=2.8.3
+AppVerName=大诚重命名工具 v2.8.3
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.2 更新内容：修复带固定后缀（如 V1）流水号未自动选中变化位导致无法复制字段的问题；解除材料选择框打开时对流水号助手的交互锁定；跳过相同插件重复覆盖。
+AppComments=V2.8.3 更新内容：修复材料选择框未置顶启动时任务栏图标缺失的问题；允许在 Acrobat 编辑成品页或删除标注后直接手动复制已读取的流水号字段，不再清空结果。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.2_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.3_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 
