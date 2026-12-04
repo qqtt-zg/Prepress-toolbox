@@ -134,5 +134,22 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal("GNC10082BXII5357V1", r2.LastCode);
             Assert.Contains(r2.Candidates, c => c.Width == 4 && c.Count == 30 && c.Prefix == "GNC10082BXII" && c.Suffix == "V1");
         }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void FixedVersionSuffixSerialAutoSelectsFourDigitCounter(bool smartDiff)
+        {
+            const string text = "S/N:GDF10102BXII3243V1-GDF10102BXII3367V1";
+            var result = PitStopSerialParserService.ParseSerial(text, tailWidth: 4, smartDiff: smartDiff,
+                orderQuantity: smartDiff ? 125 : (int?)null);
+            Assert.NotNull(result.Selected);
+            Assert.Equal("GDF10102BXII", result.Selected.Prefix);
+            Assert.Equal("V1", result.Selected.Suffix);
+            Assert.Equal(4, result.Selected.Width);
+            Assert.Equal(125, result.Selected.Count);
+            Assert.Equal("GDF10102BXII%Page Number;padding=4;offset=3242%V1",
+                result.Selected.BuildTemplate("%Page Number%"));
+        }
     }
 }

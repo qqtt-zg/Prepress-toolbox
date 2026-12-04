@@ -217,5 +217,18 @@ namespace WindowsFormsApp3.Tests.Forms
                     $"Badge '{badge.Text}' width {badge.Width}px is narrower than measured text {textWidth}px");
             }
         }
+
+        [StaFact]
+        public void MaterialSelectDialogDoesNotCountAsBlockingToolboxModal()
+        {
+            using var normalForm = new Form();
+            Assert.False(WindowsFormsApp3.Forms.Main.MainShellForm.IsBlockingToolboxModalForm(normalForm));
+            Assert.False(WindowsFormsApp3.Forms.Main.MainShellForm.IsBlockingToolboxModalForm(null));
+
+            using var view = new PitStopSerialFloatingForm();
+            view.CreateControl();
+            view.KeepInteractiveDuringModal(true);
+            Assert.True(view.Enabled);
+        }
     }
 }

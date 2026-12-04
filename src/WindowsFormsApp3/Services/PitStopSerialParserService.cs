@@ -117,13 +117,22 @@ namespace WindowsFormsApp3.Services
                 ? candidates.Where(item => item.Count == orderQuantity.Value).ToArray()
                 : candidates;
 
-            if (smartDiff && candidates.Count == 1 &&
-                (!orderQuantity.HasValue || result.Suggestions.Count == 1))
-                result.Selected = candidates[0];
+            if (smartDiff && candidates.Count > 0)
+            {
+                bool sameSequence = candidates.All(item =>
+                    string.Equals(item.Suffix, candidates[0].Suffix, StringComparison.Ordinal) &&
+                    item.Count == candidates[0].Count);
+                if (sameSequence && (!orderQuantity.HasValue || candidates[0].Count == orderQuantity.Value))
+                {
+                    result.Selected = candidates.FirstOrDefault(item => item.Width == tailWidth)
+                        ?? candidates[candidates.Count - 1];
+                }
+            }
             if (!smartDiff)
             {
+                // 允许固定非数字结尾后缀（如 "...3243V1" 里的 "V1"），后缀不以数字开头时右边界唯一无歧义。
                 result.Selected = candidates.SingleOrDefault(item =>
-                    item.Width == tailWidth && item.Suffix.Length == 0 &&
+                    item.Width == tailWidth && IsFixedNonDigitSuffix(item.Suffix) &&
                     (!orderQuantity.HasValue || item.Count == orderQuantity.Value));
                 if (firstCode == lastCode && firstCode.Length >= tailWidth &&
                     (!orderQuantity.HasValue || orderQuantity.Value == 1))
@@ -563,6 +572,9 @@ namespace WindowsFormsApp3.Services
         }
 
         private static bool IsDigit(char value) => value >= '0' && value <= '9';
+
+        private static bool IsFixedNonDigitSuffix(string suffix) =>
+            string.IsNullOrEmpty(suffix) || !IsDigit(suffix[0]);
 
         private static string[] Lines(string text) =>
             text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');

@@ -15,5 +15,9 @@ namespace WindowsFormsApp3.Forms.Utils
 
         [DllImport("user32.dll")]
         internal static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool EnableWindow(IntPtr handle, bool enable);
     }
 }

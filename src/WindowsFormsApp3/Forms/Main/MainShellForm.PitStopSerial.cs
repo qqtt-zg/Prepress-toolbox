@@ -81,6 +81,7 @@ namespace WindowsFormsApp3.Forms.Main
                 _pitStopForm.VisibleChanged += (_, _) => RefreshPitStopTray();
             }
             _pitStopForm.Show();
+            _pitStopForm.KeepInteractiveDuringModal(true);
         }
 
         private static void ApplyPitStopOptions(PitStopSerialOptions options)
@@ -89,7 +90,11 @@ namespace WindowsFormsApp3.Forms.Main
             AppSettings.CommitChanges();
         }
 
-        private static bool HasToolboxModal() => Application.OpenForms.Cast<Form>().Any(form => form.Visible && form.Modal);
+        // 材料选择窗口常驻使用，不阻塞流水号悬浮助手；仅当其它模态弹窗（如设置/确认框）打开时暂停。
+        internal static bool IsBlockingToolboxModalForm(Form form) =>
+            form != null && form.Visible && form.Modal && !(form is MaterialSelectFormModern);
+
+        private static bool HasToolboxModal() => Application.OpenForms.Cast<Form>().Any(IsBlockingToolboxModalForm);
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {

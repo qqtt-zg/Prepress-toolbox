@@ -4021,9 +4021,12 @@ namespace WindowsFormsApp3.Forms.Panels
                     {
                         floating.SetMaterialSelectionActive(dialog.Visible && floating.Visible);
                     }
+
+                    PitStopSerialFloatingForm.KeepAllInteractiveDuringModal(dialog.Visible);
                 }
 
                 dialog.VisibleChanged += KeepFloatingDropZoneInteractive;
+                dialog.Activated += KeepFloatingDropZoneInteractive;
                 try
                 {
                     if (dialog.ShowDialog() == DialogResult.OK)
@@ -4079,6 +4082,7 @@ namespace WindowsFormsApp3.Forms.Panels
                 finally
                 {
                     dialog.VisibleChanged -= KeepFloatingDropZoneInteractive;
+                    dialog.Activated -= KeepFloatingDropZoneInteractive;
                     if (floating != null && !floating.IsDisposed) floating.SetMaterialSelectionActive(false);
                     dialog.BatchFilesCancelled -= _presenter.OnBatchFilesCancelled;
                     _activeMaterialDialog?.Dispose();

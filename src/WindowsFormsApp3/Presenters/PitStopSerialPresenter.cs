@@ -284,6 +284,9 @@ namespace WindowsFormsApp3.Presenters
             };
             string poDetails = $"正文 {string.Join(" / ", _po.BodyValues)}　说明 {string.Join(" / ", _po.InstructionValues)}";
             var counter = _confirmedCounter ?? _serial.Selected;
+            string statusMessage = counter == null && !string.IsNullOrWhiteSpace(_serial.Warning)
+                ? _serial.Warning
+                : poMessage;
             string preview = counter == null ? (_serial.Warning ?? "") :
                 $"{counter.Count} 号 × {_serial.CopiesPerNumber} 份 · {counter.Width} 位 · Offset {counter.GetOffset(_startPage):+0;-0;0}\n" +
                 counter.BuildTemplate(options.Variable, _startPage);
@@ -303,7 +306,7 @@ namespace WindowsFormsApp3.Presenters
                 SourceLabel = source,
                 FileName = fileName,
                 FullPath = _path,
-                StatusMessage = poMessage,
+                StatusMessage = statusMessage,
                 DetailPreview = poDetails + "\n" + preview,
                 PageNumber = _page.PageNumber,
                 TotalPages = _page.TotalPages,

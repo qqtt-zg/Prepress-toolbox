@@ -258,6 +258,30 @@ namespace WindowsFormsApp3.Forms.Utils
             base.WndProc(ref m);
         }
 
+        /// <summary>
+        /// 在材料选择窗口以模态方式打开时，恢复本悬浮窗的原生输入使能状态，避免被 WinForms 模态循环锁死。
+        /// </summary>
+        internal void KeepInteractiveDuringModal(bool active)
+        {
+            if (active && IsHandleCreated)
+            {
+                PitStopFloatingNative.EnableWindow(Handle, true);
+            }
+        }
+
+        internal static void KeepAllInteractiveDuringModal(bool active)
+        {
+            if (!active)
+                return;
+            foreach (Form openForm in Application.OpenForms)
+            {
+                if (openForm is PitStopSerialFloatingForm form && !form.IsDisposed && form.Visible)
+                {
+                    form.KeepInteractiveDuringModal(true);
+                }
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
