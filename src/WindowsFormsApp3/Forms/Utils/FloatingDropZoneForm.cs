@@ -519,6 +519,21 @@ namespace WindowsFormsApp3.Forms.Utils
             base.OnFormClosing(e);
         }
 
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible)
+                RestoreNativeTopMost();
+            else
+                _transparencyTimer?.Stop();
+        }
+
+        private void RestoreNativeTopMost()
+        {
+            if (Visible && IsHandleCreated && !Disposing && !IsDisposed)
+                FloatingDropZoneNative.RestoreTopMost(Handle);
+        }
+
         private void OnDragEnter(object sender, DragEventArgs e)
         {
             LogHelper.Info("OnDragEnter 事件触发");
@@ -1450,6 +1465,14 @@ namespace WindowsFormsApp3.Forms.Utils
                         catch (Exception ex)
                         {
                             LogHelper.Error($"窗口显示后应用透明效果失败: {ex.Message}");
+                        }
+                        finally
+                        {
+                            // 透明样式在显示后延迟恢复，结束后再次校准原生层级。
+                            if (IsHandleCreated &&
+                                (FloatingDropZoneNative.GetWindowLong(Handle, FloatingDropZoneNative.GWL_EXSTYLE) &
+                                 FloatingDropZoneNative.WS_EX_TOPMOST) == 0)
+                                RestoreNativeTopMost();
                         }
                     };
                 }

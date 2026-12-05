@@ -23,6 +23,82 @@ namespace WindowsFormsApp3.Tests.Services
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
+        [WinFormsFact]
+        public void ReopeningHiddenFloatingIconRestoresNativeTopMostAndSynchronizesTheMainButton()
+        {
+            string previousRoot = Environment.GetEnvironmentVariable("CODEX_APPDATA_ROOT");
+            string root = Path.Combine(Path.GetTempPath(), "FloatingTopMost_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Environment.SetEnvironmentVariable("CODEX_APPDATA_ROOT", root);
+            AppSettings.ResetForTesting();
+            AppSettings.Initialize(new FileLogger(Path.Combine(root, "logs")));
+            AppSettings.EnableDailyJson = false;
+            using var host = new Form
+            {
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual,
+                Location = new System.Drawing.Point(-3000, -3000)
+            };
+            using var panel = new FileRenamePanel();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var floatingField = typeof(FileRenamePanel).GetField("_floatingDropZone", flags);
+            const uint noMoveSizeOrActivation = 0x0013;
+            bool IsNativeTopMost(FloatingDropZoneForm form) =>
+                (FloatingDropZoneNative.GetWindowLong(form.Handle, FloatingDropZoneNative.GWL_EXSTYLE) &
+                    FloatingDropZoneNative.WS_EX_TOPMOST) != 0;
+            try
+            {
+                host.Controls.Add(panel);
+                host.Show();
+                var toggle = typeof(FileRenamePanel).GetMethod("ToggleFloatingDropZone", flags);
+                var button = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnDropZone", true)));
+                toggle.Invoke(panel, null);
+                var floating = Assert.IsType<FloatingDropZoneForm>(floatingField.GetValue(panel));
+                floating.Location = new System.Drawing.Point(-2500, -2500);
+                Assert.True(IsNativeTopMost(floating));
+
+                floating.Hide();
+                var buttonAfterHide = button.Type;
+                Assert.True(SetWindowPos(floating.Handle, new IntPtr(-2), 0, 0, 0, 0, noMoveSizeOrActivation));
+                Assert.True(floating.TopMost);
+                Assert.False(IsNativeTopMost(floating));
+
+                toggle.Invoke(panel, null);
+                Assert.True(floating.Visible);
+                Assert.True(IsNativeTopMost(floating));
+                Assert.Equal(AntdUI.TTypeMini.Default, buttonAfterHide);
+                Assert.Equal(AntdUI.TTypeMini.Primary, button.Type);
+
+                Assert.True(SetWindowPos(floating.Handle, new IntPtr(-2), 0, 0, 0, 0, noMoveSizeOrActivation));
+                var deadline = DateTime.UtcNow.AddSeconds(2);
+                while (!IsNativeTopMost(floating) && DateTime.UtcNow < deadline)
+                {
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(10);
+                }
+                Assert.True(IsNativeTopMost(floating));
+
+                toggle.Invoke(panel, null);
+                Assert.False(floating.Visible);
+                Assert.Equal(AntdUI.TTypeMini.Default, button.Type);
+            }
+            finally
+            {
+                (floatingField.GetValue(panel) as FloatingDropZoneForm)?.Dispose();
+                if (typeof(FileRenamePanel).GetField("_presenter", flags).GetValue(panel) is FileRenamePanelPresenter presenter)
+                {
+                    var onExit = typeof(FileRenamePanelPresenter).GetMethod("OnApplicationExit", flags);
+                    Application.ApplicationExit -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), presenter, onExit);
+                }
+                host.Close();
+                AppSettings.ResetForTesting();
+                Environment.SetEnvironmentVariable("CODEX_APPDATA_ROOT", previousRoot);
+            }
+        }
+
         [WinFormsFact]
         public void MaterialSelection_LeavesFloatingIconDraggableAndKeepsMainWindowModal()
         {

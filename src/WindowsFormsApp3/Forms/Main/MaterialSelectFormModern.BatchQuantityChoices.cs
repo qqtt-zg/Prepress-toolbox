@@ -16,7 +16,7 @@ namespace WindowsFormsApp3
             using var dialog = new Form
             {
                 Text = "选择提取数量",
-                ClientSize = new Size(640, 103 + 35 * Math.Min(ambiguous.Count, 10)),
+                ClientSize = new Size(640, 103 + Math.Min(364, Math.Max(120, 62 * ambiguous.Count))),
                 StartPosition = FormStartPosition.CenterParent,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
@@ -30,7 +30,7 @@ namespace WindowsFormsApp3
             {
                 Dock = DockStyle.Top,
                 Height = 40,
-                Text = $"{ambiguous.Count} 款文件匹配到多个数量，请逐款选择。\n" +
+                Text = $"{ambiguous.Count} 款文件匹配到多个数量，点击按钮逐款选择。\n" +
                     (uniqueCount > 0 ? $"确认后也会填入 {uniqueCount} 款文件的唯一匹配数量。" : "默认保留每款文件的原数量。")
             };
             var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
@@ -39,40 +39,65 @@ namespace WindowsFormsApp3
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 2
+                ColumnCount = 1
             };
-            rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
-            rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
-            var selectors = new List<AntdUI.Select>(ambiguous.Count);
-            using var fileNames = new ToolTip();
+            rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var selectedMatches = new int[ambiguous.Count];
+            using var toolTip = new ToolTip();
             for (int i = 0; i < ambiguous.Count; i++)
             {
+                int rowIndex = i;
                 var (item, result) = ambiguous[i];
                 var file = new AntdUI.Label
                 {
                     Dock = DockStyle.Top,
-                    Height = 31,
-                    Margin = new Padding(2),
+                    Height = 23,
+                    Margin = new Padding(2, 4, 2, 0),
                     AutoEllipsis = true,
                     Text = $"{item.Index}. {item.FileName}"
                 };
-                fileNames.SetToolTip(file, item.FileName);
-                var select = new AntdUI.Select
+                toolTip.SetToolTip(file, item.FileName);
+                var buttons = new FlowLayoutPanel
                 {
                     Name = $"batchQuantityChoice{i}",
-                    List = true,
-                    WheelModifyEnabled = false,
-                    Dock = DockStyle.Top,
-                    Height = 31,
-                    Margin = new Padding(2),
-                    Radius = 4
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
+                    Margin = new Padding(0, 0, 0, 4),
+                    WrapContents = true
                 };
-                select.Items.Add($"保留原数量（{item.Quantity}）");
-                foreach (string token in result.MatchedTokens) select.Items.Add(token);
-                select.SelectedIndex = 0;
-                rows.Controls.Add(file, 0, i);
-                rows.Controls.Add(select, 1, i);
-                selectors.Add(select);
+                AntdUI.Button selectedButton = null;
+                AntdUI.Button AddChoice(string text, int choiceIndex)
+                {
+                    var button = new AntdUI.Button
+                    {
+                        Text = text,
+                        Height = 28,
+                        Width = Math.Min(580, Math.Max(68, TextRenderer.MeasureText(text, dialog.Font).Width + 22)),
+                        Margin = new Padding(2, 1, 4, 2),
+                        Radius = 4,
+                        BorderWidth = 1,
+                        Type = choiceIndex == 0 ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default
+                    };
+                    button.Click += (s, e) =>
+                    {
+                        selectedButton.Type = AntdUI.TTypeMini.Default;
+                        selectedButton = button;
+                        selectedButton.Type = AntdUI.TTypeMini.Primary;
+                        selectedMatches[rowIndex] = choiceIndex;
+                    };
+                    toolTip.SetToolTip(button, text);
+                    buttons.Controls.Add(button);
+                    return button;
+                }
+
+                selectedButton = AddChoice($"保留原数量（{item.Quantity}）", 0);
+                for (int matchIndex = 0; matchIndex < result.MatchedTokens.Count; matchIndex++)
+                {
+                    AddChoice(result.MatchedTokens[matchIndex], matchIndex + 1);
+                }
+                rows.Controls.Add(file, 0, i * 2);
+                rows.Controls.Add(buttons, 0, i * 2 + 1);
             }
             scroll.Controls.Add(rows);
 
@@ -95,10 +120,10 @@ namespace WindowsFormsApp3
             dialog.Controls.Add(footer);
             if (dialog.ShowDialog(this) != DialogResult.OK) return false;
 
-            // 下拉框保留文件名里的单位，写回数量列时只取对应的数值。
+            // 按钮保留文件名里的单位，写回数量列时只取对应的数值。
             for (int i = 0; i < ambiguous.Count; i++)
             {
-                int matchIndex = selectors[i].SelectedIndex - 1;
+                int matchIndex = selectedMatches[i] - 1;
                 if (matchIndex >= 0)
                 {
                     choices[ambiguous[i].Item] = ambiguous[i].Result.MatchedValues[matchIndex];

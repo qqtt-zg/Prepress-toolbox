@@ -26,6 +26,11 @@ namespace WindowsFormsApp3.Forms.Panels
                         InputDirectory,
                         () => InputDirectory);
                     _floatingDropZone.Location = new Point(200, 200);
+                    _floatingDropZone.VisibleChanged += (sender, _) =>
+                    {
+                        if (_btnDropZone != null && !_btnDropZone.IsDisposed && sender is FloatingDropZoneForm window)
+                            _btnDropZone.Type = window.Visible ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
+                    };
                 }
 
                 // 更新目标目录和操作模式
@@ -33,21 +38,9 @@ namespace WindowsFormsApp3.Forms.Panels
                 _floatingDropZone.SetDropOperationMode(_dropOperationMode);
                 
                 if (_floatingDropZone.Visible)
-                {
                     _floatingDropZone.Hide();
-                    if (_btnDropZone != null)
-                    {
-                        _btnDropZone.Type = AntdUI.TTypeMini.Default;
-                    }
-                }
                 else
-                {
                     _floatingDropZone.Show();
-                    if (_btnDropZone != null)
-                    {
-                        _btnDropZone.Type = AntdUI.TTypeMini.Primary;
-                    }
-                }
             }
             catch (Exception ex)
             {

@@ -27,10 +27,22 @@ namespace WindowsFormsApp3.Forms.Utils
 
         // 透明窗口相关常量
         public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOPMOST = 0x00000008;
         public const int WS_EX_LAYERED = 0x80000;
         public const int WS_EX_TRANSPARENT = 0x20;
         public const uint LWA_ALPHA = 0x2;
         public const uint LWA_COLORKEY = 0x1;
+
+        private static readonly IntPtr HwndTopMost = new IntPtr(-1);
+        private const uint KeepBoundsAndFocus = 0x0001 | 0x0002 | 0x0010 | 0x0200;
+
+        internal static bool RestoreTopMost(IntPtr window) =>
+            SetWindowPos(window, HwndTopMost, 0, 0, 0, 0, KeepBoundsAndFocus);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y,
+            int width, int height, uint flags);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT

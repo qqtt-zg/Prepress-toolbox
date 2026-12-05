@@ -100,8 +100,12 @@ namespace WindowsFormsApp3.Tests.Forms
             AppSettings.BatchExtractQuantityUnits = "张,个";
             using var form = new MaterialSelectFormModern(new List<string> { "PET" }, "", "提取数量", 1,
                 "90", "80", null, -1, -1, -1, -1, "1");
-            var names = Enumerable.Range(1, 12).Select(i => $"冲突{i:D2}_10张_{20 + i}个.txt")
-                .Concat(new[] { "唯一_39张.txt", "无匹配.txt" }).ToArray();
+            var names = Enumerable.Range(1, 11).Select(i => $"冲突{i:D2}_10张_{20 + i}个.txt")
+                .Concat(new[]
+                {
+                    "冲突12_" + string.Join("_", Enumerable.Range(101, 18).Select(i => $"{i}个")) + ".txt",
+                    "唯一_39张.txt", "无匹配.txt"
+                }).ToArray();
             form.SetPendingFiles(names.Select(name => Path.Combine(_testRoot, name)));
             form.Location = new Point(-4000, -4000);
             form.Show();
@@ -113,10 +117,12 @@ namespace WindowsFormsApp3.Tests.Forms
             void Click(string name) => typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(form.Controls.Find(name, true).Single(), new object[] { EventArgs.Empty });
 
-            object[] options = null;
+            string[] options = null;
             string[] beforeConfirm = null;
             int matchRowCount = 0;
             bool canScroll = false;
+            bool optionsWrap = false;
+            bool highlightsFollowChoice = false;
             using var observer = new Timer { Interval = 40 };
             observer.Tick += (s, e) =>
             {
@@ -127,13 +133,27 @@ namespace WindowsFormsApp3.Tests.Forms
                 {
                     var viewport = dialog.Controls.OfType<Panel>().Single(panel => panel.AutoScroll);
                     var rows = viewport.Controls.OfType<TableLayoutPanel>().Single();
-                    var selectors = rows.Controls.OfType<AntdUI.Select>().ToArray();
-                    matchRowCount = selectors.Length;
-                    options = Enumerable.Range(0, selectors[0].Items.Count).Select(i => selectors[0].Items[i]).ToArray();
-                    viewport.ScrollControlIntoView(selectors.Last());
-                    canScroll = viewport.VerticalScroll.Visible && viewport.AutoScrollPosition.Y < 0;
-                    selectors[0].SelectedIndex = 2;
-                    selectors.Last().SelectedIndex = 1;
+                    var optionRows = rows.Controls.OfType<FlowLayoutPanel>().ToArray();
+                    matchRowCount = optionRows.Length;
+                    var first = optionRows[0].Controls.OfType<AntdUI.Button>().ToArray();
+                    var last = optionRows.Last().Controls.OfType<AntdUI.Button>().ToArray();
+                    options = first.Select(button => button.Text).ToArray();
+                    AntdUI.Button Selected(AntdUI.Button[] buttons) =>
+                        buttons.Single(button => button.Type == AntdUI.TTypeMini.Primary);
+
+                    bool defaultsToKeep = Selected(first) == first[0] && Selected(last) == last[0];
+                    ((IButtonControl)first[1]).PerformClick();
+                    bool firstChoice = Selected(first) == first[1];
+                    ((IButtonControl)first[0]).PerformClick();
+                    bool canReset = Selected(first) == first[0];
+                    ((IButtonControl)first[2]).PerformClick();
+                    viewport.ScrollControlIntoView(last.Last());
+                    canScroll = viewport.VerticalScroll.Visible && viewport.AutoScrollPosition.Y < 0 &&
+                        viewport.ClientRectangle.Contains(viewport.RectangleToClient(last.Last().RectangleToScreen(last.Last().ClientRectangle)));
+                    optionsWrap = last.Last().Top > last[0].Top && !viewport.HorizontalScroll.Visible;
+                    ((IButtonControl)last.Last()).PerformClick();
+                    highlightsFollowChoice = defaultsToKeep && firstChoice && canReset &&
+                        Selected(first) == first[2] && Selected(last) == last.Last();
                     beforeConfirm = items.Select(item => item.Quantity).ToArray();
                 }
                 finally
@@ -147,14 +167,16 @@ namespace WindowsFormsApp3.Tests.Forms
             observer.Stop();
 
             Assert.Equal(12, matchRowCount);
-            Assert.Equal(new object[] { "保留原数量（5）", "10张", "21个" }, options);
+            Assert.Equal(new[] { "保留原数量（5）", "10张", "21个" }, options);
             Assert.True(canScroll);
+            Assert.True(optionsWrap);
+            Assert.True(highlightsFollowChoice);
             Assert.All(beforeConfirm, value => Assert.Equal("5", value));
             var expected = names.Select(_ => "5").ToArray();
             if (confirm)
             {
                 expected[0] = "21";
-                expected[11] = "10";
+                expected[11] = "118";
                 expected[12] = "39";
             }
             Assert.Equal(expected, names.Select(name => items.Single(item => item.FileName == name).Quantity));
