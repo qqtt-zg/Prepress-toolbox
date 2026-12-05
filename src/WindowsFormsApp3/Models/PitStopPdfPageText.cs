@@ -6,13 +6,14 @@ namespace WindowsFormsApp3.Models
     public sealed class PitStopPdfPageText
     {
         internal PitStopPdfPageText(int pageNumber, int totalPages, SizeF size, IReadOnlyList<PitStopPdfTextLine> lines,
-            bool isPopplerFallback = false)
+            bool isPopplerFallback = false, PitStopFinishedPageSize finishedSize = default)
         {
             PageNumber = pageNumber;
             TotalPages = totalPages;
             Size = size;
             Lines = lines;
             IsPopplerFallback = isPopplerFallback;
+            FinishedSize = finishedSize;
         }
 
         public int PageNumber { get; }
@@ -20,6 +21,7 @@ namespace WindowsFormsApp3.Models
         public SizeF Size { get; }
         public IReadOnlyList<PitStopPdfTextLine> Lines { get; }
         public bool IsPopplerFallback { get; }
+        internal PitStopFinishedPageSize FinishedSize { get; }
     }
 
     public sealed class PitStopPdfTextSpan

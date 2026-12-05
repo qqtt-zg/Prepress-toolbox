@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Linq;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Services;
@@ -74,6 +75,42 @@ namespace WindowsFormsApp3.Tests.Services
             // 张数不匹配时不自动选中
             Assert.Null(PitStopSerialParserService.ParseSerial("122S0011226-122S1001226",
                 tailWidth: 4, smartDiff: false, orderQuantity: 80).Selected);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void QuantityMismatchKeepsVerifiedFirstCodeButRequiresTemplateConfirmation(bool smartDiff)
+        {
+            const string text = "GWL2000A2BXII5283V1到GWL2000A2BXII5322V1\n一式两份";
+            var mismatch = PitStopSerialParserService.ParseSerial(text, smartDiff: smartDiff, orderQuantity: 39);
+            Assert.Null(mismatch.Selected);
+            Assert.Equal("GWL2000A2BXII5283V1", mismatch.CopyableFirstCode);
+            Assert.Contains("数量不一致", mismatch.Warning);
+            Assert.NotEmpty(mismatch.Candidates);
+
+            var matching = PitStopSerialParserService.ParseSerial(text, smartDiff: smartDiff, orderQuantity: 80);
+            Assert.Equal(40, matching.Selected.Count);
+            Assert.Equal(80, matching.OutputPieces);
+        }
+
+        [Theory]
+        [InlineData("S/N.: GWL2000A")]
+        [InlineData("S/N.: GWL2000A\n2BXII5283V1~GWL2000A2BXII5322V1")]
+        public void UnconfirmedFragmentIsVisibleButCannotBeCopiedAsFirstCode(string text)
+        {
+            var parsed = PitStopSerialParserService.ParseSerial(text);
+            Assert.NotNull(parsed.FirstCode);
+            Assert.Null(parsed.CopyableFirstCode);
+        }
+
+        [Fact]
+        public void ManuallyReviewedSingleOcrCodeCanBeCopied()
+        {
+            const string text = "S/N: ABC0051";
+            Assert.Null(PitStopSerialParserService.ParseSerial(text, orderQuantity: 1).CopyableFirstCode);
+            Assert.Equal("ABC0051",
+                PitStopSerialParserService.ParseSerial(text, singleCodeReviewed: true).CopyableFirstCode);
         }
 
         [Theory]
@@ -162,6 +199,49 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [Theory]
+        [InlineData("流水号由S/N:AA0001-S/N:AA0003；BB0010到BB0012")]
+        [InlineData("流水号由S/N:AA0001-S/N:AA0003，BB0010-BB0012")]
+        [InlineData("AA0001到AA0003；BB0010-BB0012")]
+        public void MixedRangesOnOneLineStillRequireManualReview(string text)
+        {
+            var result = PitStopSerialParserService.ParseSerial(text, orderQuantity: 3);
+            Assert.Null(result.Selected);
+            Assert.Null(result.CopyableFirstCode);
+            Assert.Contains("多个流水号范围", result.Warning);
+        }
+
+        [Theory]
+        [InlineData("-", false)]
+        [InlineData("-", true)]
+        [InlineData("至", false)]
+        [InlineData("~", true)]
+        public void ParsesRangeWhenOnlyTheLastCodeHasTheSerialLabel(string separator, bool smartDiff)
+        {
+            string text = "S/N:GPG22012BXII3649V1\n" +
+                $"流水号由GPG22012BXII3649V1{separator}S/N:GPG22012BXII3823V1\n一式一份";
+            var result = PitStopSerialParserService.ParseSerial(text, smartDiff: smartDiff, orderQuantity: 175);
+
+            Assert.Equal("S/N:", result.DetectedPrefix);
+            Assert.Equal("GPG22012BXII3649V1", result.CopyableFirstCode);
+            Assert.Equal("GPG22012BXII3823V1", result.LastCode);
+            Assert.Equal(175, result.Selected.Count);
+            Assert.Equal(4, result.Selected.Width);
+            Assert.Equal("GPG22012BXII%Page Number;padding=4;offset=3648%V1",
+                result.Selected.BuildTemplate("%Page Number%"));
+        }
+
+        [Theory]
+        [InlineData("型号：GPG22012BXII3649V1-S/N:GPG22012BXII3823V1")]
+        [InlineData("流水号由GPG22012BXII3649V1-S/N:GPG22012CXII3823V1")]
+        [InlineData("AA0051-SERIALAA0053")]
+        public void TailLabelDoesNotTurnUnrelatedTextIntoACopyableRange(string text)
+        {
+            var result = PitStopSerialParserService.ParseSerial(text);
+            Assert.Null(result.CopyableFirstCode);
+            Assert.Null(result.Selected);
+        }
+
+        [Theory]
         [InlineData(false)]
         [InlineData(true)]
         public void FixedVersionSuffixSerialAutoSelectsFourDigitCounter(bool smartDiff)
@@ -176,6 +256,59 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal(125, result.Selected.Count);
             Assert.Equal("GDF10102BXII%Page Number;padding=4;offset=3242%V1",
                 result.Selected.BuildTemplate("%Page Number%"));
+            Assert.Equal("S/N:", result.DetectedPrefix);
+        }
+
+        [Theory]
+        [InlineData("S/N:AA0051", "S/N:")]
+        [InlineData("Serial No.: AA0051", "Serial No.: ")]
+        [InlineData("S/N:AA0052", null)]
+        [InlineData("S/N:", null)]
+        [InlineData("AA0051", null)]
+        [InlineData("MODEL: S/N:AA0051", null)]
+        public void DetectsPrefixFromTheProductFirstCodeOnly(string bodyText, string expected)
+        {
+            var lines = new[]
+            {
+                new PitStopPdfTextLine(bodyText, new RectangleF(0.1f, 0.25f, 0.3f, 0.03f)),
+                new PitStopPdfTextLine("更改内容：PO: 123-UK", new RectangleF(0.1f, 0.5f, 0.3f, 0.02f)),
+                new PitStopPdfTextLine("S/N.:AA0051-AA0053", new RectangleF(0.1f, 0.53f, 0.35f, 0.03f))
+            };
+
+            Assert.Equal(expected, PitStopSerialParserService.FindProductSerialPrefix(lines, "AA0051",
+                RectangleF.Empty, RectangleF.Empty, new[] { "更改内容" }));
+        }
+
+        [Fact]
+        public void HonorsExplicitSideBySideRegionsAndIgnoresAmbiguousProductPrefixes()
+        {
+            var left = new RectangleF(0f, 0.1f, 0.45f, 0.6f);
+            var right = new RectangleF(0.5f, 0.1f, 0.45f, 0.6f);
+            var product = new PitStopPdfTextLine("Serial No.: AA0051", new RectangleF(0.1f, 0.25f, 0.25f, 0.03f));
+            var note = new PitStopPdfTextLine("S/N:AA0051", new RectangleF(0.6f, 0.25f, 0.25f, 0.03f));
+            var conflictingProduct = new PitStopPdfTextLine("S/N:AA0051", new RectangleF(0.1f, 0.35f, 0.25f, 0.03f));
+
+            Assert.Equal("Serial No.: ", PitStopSerialParserService.FindProductSerialPrefix(new[] { product, note },
+                "AA0051", left, right, null));
+            Assert.Null(PitStopSerialParserService.FindProductSerialPrefix(new[] { product, note, conflictingProduct },
+                "AA0051", left, right, null));
+            Assert.Null(PitStopSerialParserService.FindProductSerialPrefix(new[] { product },
+                "AA0051", RectangleF.Empty, RectangleF.Empty, null));
+        }
+
+        [Theory]
+        [InlineData("DA396UK02050127000001-DA396UK02050127000200", null)]
+        [InlineData("流水号：AA0051至AA0053", null)]
+        [InlineData("编辑内容：流水号 122S0011226-122S1001226", null)]
+        [InlineData("流水号由S/N:GNC10082BXII5328V1-S/N:GNC10082BXII5357V1", "S/N:")]
+        [InlineData("编辑内容：S/N.:GCP10402BXII3683V1-GCP10402BXII3727V1", "S/N.:")]
+        [InlineData("Serial No.: DA3960001 至 DA3960040", "Serial No.: ")]
+        [InlineData("流水号：S/N:AA0051至AA0053", "S/N:")]
+        [InlineData("S/N：AA0051至AA0053", "S/N:")]
+        public void DetectsOriginalLiteralSerialPrefixOnlyWhenPresent(string text, string expectedPrefix)
+        {
+            var result = PitStopSerialParserService.ParseSerial(text, tailWidth: 4, smartDiff: true);
+            Assert.Equal(expectedPrefix, result.DetectedPrefix);
         }
     }
 }

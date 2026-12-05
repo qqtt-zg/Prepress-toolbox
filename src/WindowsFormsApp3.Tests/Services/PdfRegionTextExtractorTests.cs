@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using iText.IO.Font.Constants;
 using iText.Kernel.Font;
@@ -64,6 +65,68 @@ namespace WindowsFormsApp3.Tests.Services
         {
             canvas.BeginText().SetFontAndSize(font, 10).SetTextRenderingMode(mode)
                 .MoveText(x, y).ShowText(value).EndText();
+        }
+
+        [Theory]
+        [InlineData("-", -1f, 0f, true)]
+        [InlineData("-", -1f, 0.2f, true)]
+        [InlineData("-", -1f, -0.2f, true)]
+        [InlineData("~", -1f, 0f, true)]
+        [InlineData("-", -3f, 0f, false)]
+        [InlineData("-", 50f, 0f, false)]
+        [InlineData("-", -1f, -8f, false)]
+        public void JoinsSplitSerialOnlyWhenFragmentsContinueTheSameBaseline(string separator, float gap, float verticalOffset,
+            bool shouldJoin)
+        {
+            const float fontSize = 15;
+            const float left = 40;
+            const float baseline = 180;
+            const string leading = "S/N.: GWL2000A";
+            string middle = "2BXII5283V1" + separator;
+            const string secondPrefix = "GWL2000A";
+            const string digit = "2";
+            const string trailing = "BXII5322V1";
+            using (var pdf = new PdfDocument(new PdfWriter(_path)))
+            {
+                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                var digitFont = PdfFontFactory.CreateFont(StandardFonts.COURIER);
+                var canvas = new PdfCanvas(pdf.AddNewPage(new PageSize(630, 300)));
+                float middleLeft = left + font.GetWidth(leading, fontSize) + gap;
+                float secondLeft = middleLeft + font.GetWidth(middle, fontSize);
+                float digitLeft = secondLeft + font.GetWidth(secondPrefix, fontSize) + gap;
+                float trailingLeft = digitLeft + digitFont.GetWidth(digit, fontSize);
+                canvas.BeginText().SetFontAndSize(font, fontSize).MoveText(left, baseline).ShowText(leading).EndText();
+                canvas.BeginText().SetFontAndSize(font, fontSize)
+                    .MoveText(middleLeft, baseline + verticalOffset).ShowText(middle).EndText();
+                canvas.BeginText().SetFontAndSize(font, fontSize)
+                    .MoveText(secondLeft, baseline + verticalOffset).ShowText(secondPrefix).EndText();
+                canvas.BeginText().SetFontAndSize(digitFont, fontSize)
+                    .MoveText(digitLeft, baseline + verticalOffset).ShowText(digit).EndText();
+                canvas.BeginText().SetFontAndSize(font, fontSize)
+                    .MoveText(trailingLeft, baseline + verticalOffset).ShowText(trailing).EndText();
+            }
+
+            var page = PdfRegionTextExtractor.Read(_path, 1);
+            string text = string.Join("\n", page.Lines.Select(line => line.Text));
+            var result = PitStopSerialParserService.ParseSerial(text, orderQuantity: 40);
+            if (shouldJoin)
+            {
+                Assert.Equal(leading + middle + secondPrefix + digit + trailing, Assert.Single(page.Lines).Text);
+                Assert.Equal("GWL2000A2BXII5283V1", result.FirstCode);
+                Assert.Equal(result.FirstCode, result.CopyableFirstCode);
+                Assert.Equal("GWL2000A2BXII5322V1", result.LastCode);
+                Assert.Equal(40, result.Selected.Count);
+                Assert.Equal("GWL2000A2BXII%Page Number;padding=4;offset=5282%V1",
+                    result.Selected.BuildTemplate("%Page Number%", 1));
+            }
+            else
+            {
+                Assert.NotNull(result.Warning);
+                Assert.Null(result.FirstCode);
+                Assert.Null(result.CopyableFirstCode);
+                Assert.Null(result.LastCode);
+                Assert.Null(result.Selected);
+            }
         }
 
         public void Dispose()

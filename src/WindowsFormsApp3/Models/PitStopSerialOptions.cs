@@ -14,5 +14,13 @@ namespace WindowsFormsApp3.Models
         public string TargetField { get; set; }
         public bool ActionVerified { get; set; }
         public bool AutoCopy { get; set; }
+        public bool AutoFillPreflight { get; set; }
+        public bool IncludeDetectedPrefix { get; set; }
+
+        internal bool HasSameActionPreset(PitStopSerialOptions other) =>
+            (ActionName?.Trim() ?? "") == (other.ActionName?.Trim() ?? "") &&
+            (PitStopVersion?.Trim() ?? "") == (other.PitStopVersion?.Trim() ?? "") &&
+            (TargetField?.Trim() ?? "") == (other.TargetField?.Trim() ?? "") &&
+            (Variable ?? "") == (other.Variable ?? "");
     }
 }

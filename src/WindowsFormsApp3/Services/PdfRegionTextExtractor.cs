@@ -54,7 +54,8 @@ namespace WindowsFormsApp3.Services
                 bool rotated = rotation == 90 || rotation == 270;
                 var size = rotated ? new SizeF(crop.GetHeight() * scale, crop.GetWidth() * scale) :
                     new SizeF(crop.GetWidth() * scale, crop.GetHeight() * scale);
-                return new PitStopPdfPageText(pageNumber, totalPages, size, lines);
+                return new PitStopPdfPageText(pageNumber, totalPages, size, lines,
+                    finishedSize: PitStopFinishedSizeService.ReadPageBox(page));
             }
         }
 
@@ -159,18 +160,38 @@ namespace WindowsFormsApp3.Services
             {
                 // 先用 PDF 坐标的基线把独立绘制的标签和值合并，再以显示坐标排序。
                 var lines = new List<Fragment>();
+                var row = new List<Fragment>();
                 foreach (var fragment in _fragments.OrderBy(item => item.Angle)
                     .ThenBy(item => item.Cross).ThenBy(item => item.Start))
                 {
                     _cancellationToken.ThrowIfCancellationRequested();
-                    var last = lines.LastOrDefault();
-                    if (last == null || !last.TryAppend(fragment))
-                        lines.Add(fragment);
+                    if (row.Count > 0 && !row[0].SharesBaseline(fragment))
+                    {
+                        AppendRow(row, lines);
+                        row.Clear();
+                    }
+                    row.Add(fragment);
                 }
+                AppendRow(row, lines);
 
                 return lines.OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left)
                     .Where(line => !string.IsNullOrWhiteSpace(line.Text))
                     .Select(line => new PitStopPdfTextLine(line.Text.Trim(), line.Bounds, line.BuildSpans())).ToArray();
+            }
+
+            private void AppendRow(List<Fragment> row, List<Fragment> lines)
+            {
+                // 同一基线容差内按文字方向排序，避免微小上下偏移颠倒两个相邻片段。
+                Fragment last = null;
+                foreach (var fragment in row.OrderBy(item => item.Start))
+                {
+                    _cancellationToken.ThrowIfCancellationRequested();
+                    if (last == null || !last.TryAppend(fragment))
+                    {
+                        lines.Add(fragment);
+                        last = fragment;
+                    }
+                }
             }
 
             private PointF Project(Vector point)
@@ -215,17 +236,24 @@ namespace WindowsFormsApp3.Services
 
             public IReadOnlyList<PitStopPdfTextSpan> BuildSpans() => _spans.ToArray();
 
+            public bool SharesBaseline(Fragment next) =>
+                Angle == next.Angle && Math.Abs(Cross - next.Cross) <= 0.5f;
+
             public bool TryAppend(Fragment next)
             {
-                if (Angle != next.Angle || Math.Abs(Cross - next.Cross) > 0.5f)
-                    return false;
-
                 if (Math.Abs(Start - next.Start) < 0.1f && Math.Abs(End - next.End) < 0.1f &&
                     string.Equals(Text, next.Text, StringComparison.Ordinal))
                     return true;
 
                 float gap = next.Start - End;
-                if (gap < -0.5f || gap > Math.Max(_spaceWidth, next._spaceWidth) * 3)
+                if (gap > Math.Max(_spaceWidth, next._spaceWidth) * 3)
+                    return false;
+
+                // 部分印前 PDF 会把同一串号码拆成多个绘制指令，字距在接缝略为负值。
+                // 只对带流水号标签且向前延伸的编码片段放宽，完整重叠和跨行仍然保留为独立文字。
+                float overlapTolerance = Math.Min(1.5f, Math.Min(_spaceWidth, next._spaceWidth) * 0.45f);
+                if (gap < -0.5f && (-gap > overlapTolerance || next.Start <= Start || next.End <= End ||
+                    !PitStopSerialParserService.CanJoinSplitSerial(Text, next.Text)))
                     return false;
 
                 if (gap > _spaceWidth * 0.4f && !char.IsWhiteSpace(Text[Text.Length - 1]) &&

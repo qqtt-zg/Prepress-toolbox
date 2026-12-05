@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -12,6 +13,7 @@ using WindowsFormsApp3.Forms.Utils;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Presenters;
 using WindowsFormsApp3.Services;
+using WindowsFormsApp3.Utils;
 using Xunit;
 
 namespace WindowsFormsApp3.Tests.Forms
@@ -59,12 +61,179 @@ namespace WindowsFormsApp3.Tests.Forms
             }
         }
 
+        [UIFact]
+        public async Task PrefixSwitchAffectsOnlyTheCurrentFileAndNewFilesUseTheSettingsDefault()
+        {
+            string plainPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + " 100张.pdf");
+            string snPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + " 30张.pdf");
+            string snDotPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + " 45张.pdf");
+            string serialNoPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + " 40张.pdf");
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions();
+
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+            var preview = Assert.Single(view.Controls.Find("PitStopPreview", true));
+            var range = Assert.Single(view.Controls.Find("PitStopSerialRange", true));
+            var confirmJob = Assert.Single(view.Controls.Find("PitStopConfirmJob", true));
+            var prefixSwitch = Assert.Single(view.Controls.Find("PitStopToggleSerialPrefix", true));
+            var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            try
+            {
+                view.Show();
+                void WritePdf(string path, string text, int pages = 1)
+                {
+                    using var pdf = new PdfDocument(new PdfWriter(path));
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    for (int page = 0; page < pages; page++)
+                    {
+                        new PdfCanvas(pdf.AddNewPage()).BeginText().SetFontAndSize(font, 12).MoveText(60, 600)
+                            .ShowText(text).EndText();
+                    }
+                }
+
+                WritePdf(plainPath, "122S0011226-122S1001226");
+                WritePdf(snPath, "S/N:GNC10082BXII5328V1-S/N:GNC10082BXII5357V1", pages: 2);
+                WritePdf(snDotPath, "S/N.:GCP10402BXII3683V1-GCP10402BXII3727V1");
+                WritePdf(serialNoPath, "Serial No.: DA3960001-DA3960040");
+
+                // 1. 原稿无前缀时：卡片内前缀开关完全隐藏，不会误加前缀
+                await presenter.OpenPathAsync(plainPath, 1);
+                Assert.False(prefixSwitch.Visible);
+                Assert.DoesNotContain("S/N:", preview.Text);
+
+                // 2. 原稿带 S/N:：按需显示开关，开启只影响本稿。
+                await presenter.OpenPathAsync(snPath, 1);
+                const string snTemplate = "GNC10082BXII%Page Number;padding=4;offset=5327%V1";
+                Assert.True(prefixSwitch.Visible);
+                Assert.Equal("S/N: 不附带", prefixSwitch.Text);
+                Assert.Contains(snTemplate, preview.Text);
+                Assert.DoesNotContain("S/N:", range.Text);
+
+                onClick.Invoke(prefixSwitch, new object[] { EventArgs.Empty });
+                Assert.Equal("S/N: 已附带", prefixSwitch.Text);
+                Assert.False(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+                Assert.Contains("S/N:GNC10082BXII5328V1", range.Text);
+                Assert.Contains("S/N:" + snTemplate, preview.Text);
+
+                // 同文件翻页保持开启
+                await presenter.OpenPathAsync(snPath, 2);
+                Assert.True(prefixSwitch.Visible);
+                Assert.Equal("S/N: 已附带", prefixSwitch.Text);
+                Assert.Contains("S/N:" + snTemplate, preview.Text);
+                File.SetLastWriteTimeUtc(snPath, File.GetLastWriteTimeUtc(snPath).AddMinutes(1));
+                await presenter.OpenPathAsync(snPath, 1);
+                Assert.Contains("S/N:" + snTemplate, preview.Text);
+
+                // 3. 切到无前缀原稿后隐藏开关；本稿选择不会传给另一份文件。
+                await presenter.OpenPathAsync(plainPath, 1);
+                Assert.False(prefixSwitch.Visible);
+                Assert.DoesNotContain("S/N:", preview.Text);
+                Assert.False(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+
+                // 4. 设置里的默认值用于新稿，并保留原稿字样。
+                presenter.ApplyOptions(new PitStopSerialOptions { IncludeDetectedPrefix = true });
+                await presenter.OpenPathAsync(snDotPath, 1);
+                const string snDotTemplate = "GCP10402BXII%Page Number;padding=4;offset=3682%V1";
+                Assert.True(prefixSwitch.Visible);
+                Assert.Equal("S/N.: 已附带", prefixSwitch.Text);
+                Assert.Contains("S/N.:GCP10402BXII3683V1", range.Text);
+                Assert.Contains("S/N.:" + snDotTemplate, preview.Text);
+
+                // 5. 关闭本稿开关不影响默认值。新稿仍按原样附带前缀和末尾空格。
+                onClick.Invoke(prefixSwitch, new object[] { EventArgs.Empty });
+                Assert.Equal("S/N.: 不附带", prefixSwitch.Text);
+                Assert.True(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+                Assert.DoesNotContain("S/N.:", preview.Text);
+
+                await presenter.OpenPathAsync(serialNoPath, 1);
+                Assert.True(prefixSwitch.Visible);
+                Assert.Equal("Serial No.: 已附带", prefixSwitch.Text);
+                Assert.Contains("Serial No.:", preview.Text);
+                onClick.Invoke(prefixSwitch, new object[] { EventArgs.Empty });
+                Assert.Equal("Serial No.: 不附带", prefixSwitch.Text);
+
+                using (var timer = new System.Windows.Forms.Timer { Interval = 20 })
+                {
+                    timer.Tick += (_, _) =>
+                    {
+                        var form = Application.OpenForms.OfType<PitStopJobConfirmationForm>().FirstOrDefault();
+                        if (form == null)
+                            return;
+                        timer.Stop();
+                        var preset = form.Controls.Find("PitStopUseSerialPrefix", true).FirstOrDefault();
+                        if (preset != null)
+                            onClick.Invoke(preset, new object[] { EventArgs.Empty });
+                        form.DialogResult = DialogResult.OK;
+                    };
+                    timer.Start();
+                    onClick.Invoke(confirmJob, new object[] { EventArgs.Empty });
+                }
+
+                Assert.Equal("Serial No.: 已附带", prefixSwitch.Text);
+                Assert.Contains("Serial No.: DA3960001", range.Text);
+                Assert.Contains("Serial No.: DA396%Page Number;padding=4;offset=0%", preview.Text);
+                Assert.True(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+                foreach (string file in new[] { plainPath, snPath, snDotPath, serialNoPath })
+                {
+                    if (File.Exists(file))
+                        File.Delete(file);
+                }
+            }
+        }
+
         [StaFact]
-        public void ReadAndCaptureButtonsDispatchTheirOwnCommands()
+        public void UnrelatedSettingsKeepTheConfirmationAndChangingCountingRulesRefreshesScreenOcr()
+        {
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions();
+            try
+            {
+                using var view = new PitStopSerialFloatingForm();
+                using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(PitStopSerialPresenter);
+                var confirmed = type.GetField("_confirmedCounter", flags);
+                var mapping = type.GetField("_mappingConfirmed", flags);
+                var serial = type.GetField("_serial", flags);
+                type.GetField("_ocrSerial", flags).SetValue(presenter, "SERIAL: AA0051-AA0053");
+                type.GetMethod("RefreshScreenAnalysis", flags).Invoke(presenter, null);
+                var selected = ((PitStopSerialExtractResult)serial.GetValue(presenter)).Selected;
+                Assert.NotNull(selected);
+                confirmed.SetValue(presenter, selected);
+                mapping.SetValue(presenter, true);
+
+                presenter.ApplyOptions(new PitStopSerialOptions { WorkDirectory = @"D:\当天稿件", IncludeDetectedPrefix = true });
+                Assert.Same(selected, confirmed.GetValue(presenter));
+                Assert.True((bool)mapping.GetValue(presenter));
+
+                presenter.ApplyOptions(new PitStopSerialOptions
+                {
+                    WorkDirectory = @"D:\当天稿件",
+                    IncludeDetectedPrefix = true,
+                    TailWidth = 5
+                });
+                Assert.Null(confirmed.GetValue(presenter));
+                Assert.False((bool)mapping.GetValue(presenter));
+                Assert.Null(((PitStopSerialExtractResult)serial.GetValue(presenter)).Selected);
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+            }
+        }
+
+        [StaFact]
+        public void ReadCaptureAndPasteButtonsDispatchTheirOwnCommands()
         {
             using var view = new PitStopSerialFloatingForm();
             var read = Assert.Single(view.Controls.Find("PitStopReadAcrobat", true));
             var capture = Assert.Single(view.Controls.Find("PitStopCaptureOcr", true));
+            var paste = Assert.Single(view.Controls.Find("PitStopPasteFirst", true));
             var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
             PitStopHelperCommand? dispatched = null;
             view.Command += command => dispatched = command;
@@ -73,6 +242,86 @@ namespace WindowsFormsApp3.Tests.Forms
             Assert.Equal(PitStopHelperCommand.ReadAcrobat, dispatched);
             onClick.Invoke(capture, new object[] { EventArgs.Empty });
             Assert.Equal(PitStopHelperCommand.CaptureOcr, dispatched);
+            Assert.False(paste.Enabled);
+            view.Display(new PitStopFloatingDisplayModel { HasDocument = true, CanCopyFirst = true, CanCopyTemplate = false });
+            Assert.False(paste.Enabled);
+            view.Display(new PitStopFloatingDisplayModel { HasDocument = true, CanCopyFirst = true, CanCopyTemplate = true });
+            Assert.True(paste.Enabled);
+            Assert.Equal("填变量", paste.Text);
+            Assert.Same(read.Parent, paste.Parent);
+            Assert.True(read.Right < paste.Left);
+            onClick.Invoke(paste, new object[] { EventArgs.Empty });
+            Assert.Equal(PitStopHelperCommand.PasteFirst, dispatched);
+        }
+
+        [UIFact]
+        public async Task LinkedPdfClearsExtractedDataWhenClosedOrSwitchedOrSavedAs()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "防呆测试 " + Guid.NewGuid().ToString("N") + ".pdf");
+            var linkedState = AcrobatLinkedDocState.Active;
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { }, checkLinkedDocumentState: (_, _) => linkedState);
+            var pageTag = Assert.Single(view.Controls.Find("PitStopPageTag", true));
+            var status = Assert.Single(view.Controls.Find("PitStopStatus", true));
+            var paste = Assert.Single(view.Controls.Find("PitStopPasteFirst", true));
+            var copyTemplate = Assert.Single(view.Controls.Find("PitStopCopyTemplate", true));
+            var preview = Assert.Single(view.Controls.Find("PitStopPreview", true));
+            try
+            {
+                using (var doc = new PdfDocument(new PdfWriter(path)))
+                {
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    new PdfCanvas(doc.AddNewPage()).BeginText().SetFontAndSize(font, 12)
+                        .MoveText(60, 600).ShowText("S/N:AA0051-AA0053").EndText();
+                }
+
+                var linked = new AcrobatActiveDocState
+                {
+                    SchemaVersion = 1,
+                    Seq = 1,
+                    AcrobatPid = 1234,
+                    SessionId = Guid.NewGuid(),
+                    WindowHandle = "0x1000",
+                    HasActiveDoc = true,
+                    NeedsSave = false,
+                    PageNumber = 1,
+                    TotalPages = 1,
+                    FilePath = path
+                };
+
+                // 1. 正常处于当前 PDF 时保留数据
+                await presenter.OpenPathAsync(path, 1, linked);
+                Assert.Equal("P1/1", pageTag.Text);
+                Assert.True(paste.Enabled);
+                Assert.True(copyTemplate.Enabled);
+                Assert.Contains("AA%Page Number;padding=4;offset=50%", preview.Text);
+                Assert.True(presenter.CheckLinkedDocumentStillOpen());
+
+                // 2. 未关闭原稿但打开/切换了另一份文件，或用 MyAcroPlugin 另存为新路径 -> 立刻清空旧数据
+                linkedState = AcrobatLinkedDocState.SwitchedOrSavedAs;
+                Assert.False(presenter.CheckLinkedDocumentStillOpen());
+                Assert.Equal("待读取", pageTag.Text);
+                Assert.False(paste.Enabled);
+                Assert.False(copyTemplate.Enabled);
+                Assert.Empty(preview.Text);
+                Assert.Contains("已切换或另存", status.Text);
+
+                // 3. 重新读入后原 PDF 被关闭 -> 同样立刻清空旧数据
+                linkedState = AcrobatLinkedDocState.Active;
+                await presenter.OpenPathAsync(path, 1, linked);
+                Assert.Equal("P1/1", pageTag.Text);
+                linkedState = AcrobatLinkedDocState.Closed;
+                Assert.False(presenter.CheckLinkedDocumentStillOpen());
+                Assert.Equal("待读取", pageTag.Text);
+                Assert.False(paste.Enabled);
+                Assert.False(copyTemplate.Enabled);
+                Assert.Contains("已关闭", status.Text);
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
         }
 
         [StaFact]

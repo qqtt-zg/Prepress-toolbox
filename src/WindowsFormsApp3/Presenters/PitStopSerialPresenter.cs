@@ -11,6 +11,7 @@ using WindowsFormsApp3.Forms.Utils;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Services;
 using WindowsFormsApp3.Utils;
+using PdfFileStamp = System.ValueTuple<long, long, ulong, uint>;
 
 namespace WindowsFormsApp3.Presenters
 {
@@ -22,31 +23,58 @@ namespace WindowsFormsApp3.Presenters
         private readonly Action<PitStopSerialOptions> _saveOptions;
         private readonly Func<bool> _isPaused;
         private readonly AcrobatActiveFileResolver _resolver = new AcrobatActiveFileResolver();
+        private readonly Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> _checkLinkedDocumentState;
+        private readonly bool _hasCustomLinkCloseCheck;
+        private readonly System.Windows.Forms.Timer _linkWatchTimer;
         private CancellationTokenSource _work;
         private string _path;
         private string _candidatePath;
         private PitStopPdfPageText _page;
         private (long Length, long WriteTime, ulong FileId, uint Volume) _fileVersion;
+        private SizeF? _targetSize;
+        private bool _manualSizeTarget;
+        private (long Codes, int Copies)? _detectedPagePlan;
+        private int? _manualTargetPages;
+        private int _savedPdfPages;
+        private bool _pageCountCheckedAfterRead;
+        private PitStopFinishedPageSize _savedPageSize;
+        private PdfFileStamp _savedSizeVersion;
+        private PdfFileStamp? _pendingSizeVersion;
+        private bool _savedSizeReadFailed;
+        private Task _sizeRefreshTask = Task.CompletedTask;
         private AcrobatActiveDocState _link;
+        private IntPtr[] _trackedDocViewHandles = Array.Empty<IntPtr>();
         private RectangleF _body;
         private RectangleF _instructions;
         private PitStopSerialExtractResult _serial;
         private PitStopPoResult _po;
         private PitStopSerialCounter _confirmedCounter;
+        private PitStopSerialStyleInfo _productStyle;
+        private string _customOutputPrefix;
+        private bool? _jobPrefixOverride;
+        private bool _jobDefaultPrefix;
         private int _startPage = 1;
         private bool _mappingConfirmed;
         private bool _captureInProgress;
+        private bool _pasteInProgress;
+        private bool _autoFillInProgress;
+        private CancellationTokenSource _automaticFillWork;
+        private IntPtr _confirmedPreflightDialog;
         private string _ocrSerial;
         private string _ocrBody;
         private string _ocrInstructions;
         private bool _disposed;
 
         public PitStopSerialPresenter(PitStopSerialFloatingForm view, Action<PitStopSerialOptions> saveOptions,
-            Func<bool> isPaused = null)
+            Func<bool> isPaused = null, Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> checkLinkedDocumentState = null)
         {
             _view = view;
             _saveOptions = saveOptions;
             _isPaused = isPaused ?? (() => false);
+            _hasCustomLinkCloseCheck = checkLinkedDocumentState != null;
+            _checkLinkedDocumentState = checkLinkedDocumentState ?? _resolver.CheckLinkedDocumentState;
+            _linkWatchTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            _linkWatchTimer.Tick += (_, _) => OnWatchTimerTick();
             _view.Command += Dispatch;
             _view.FileDropped += OpenDropped;
             _view.PositionChanged += SavePosition;
@@ -86,6 +114,9 @@ namespace WindowsFormsApp3.Presenters
             _view.FileDropped -= OpenDropped;
             _view.PositionChanged -= SavePosition;
             _view.VisibleChanged -= ViewVisibilityChanged;
+            _linkWatchTimer.Stop();
+            _linkWatchTimer.Dispose();
+            _automaticFillWork?.Cancel();
             _work?.Cancel();
             _work?.Dispose();
         }
@@ -128,7 +159,8 @@ namespace WindowsFormsApp3.Presenters
 
         private async void Dispatch(PitStopHelperCommand command)
         {
-            if (_isPaused() || (_captureInProgress && command == PitStopHelperCommand.CaptureOcr))
+            if (_isPaused() || (_captureInProgress && command == PitStopHelperCommand.CaptureOcr) ||
+                (_pasteInProgress && command == PitStopHelperCommand.PasteFirst))
                 return;
 
             var token = BeginWork();
@@ -160,6 +192,15 @@ namespace WindowsFormsApp3.Presenters
                     case PitStopHelperCommand.Settings:
                         EditOptions();
                         break;
+                    case PitStopHelperCommand.PasteFirst:
+                        await PasteFirstAsync(token);
+                        break;
+                    case PitStopHelperCommand.ToggleSerialPrefix:
+                        ToggleSerialPrefix();
+                        break;
+                    case PitStopHelperCommand.FinishedSize:
+                        await ShowFinishedSizeAsync(token);
+                        break;
                     default:
                         await CopyAsync(command, token, requireFreshLink: false);
                         break;
@@ -179,16 +220,17 @@ namespace WindowsFormsApp3.Presenters
 
         private async void OpenDropped(string path) => await OpenPathAsync(path, 1);
 
-        internal async Task OpenPathAsync(string path, int pageNumber)
+        internal async Task OpenPathAsync(string path, int pageNumber, AcrobatActiveDocState link = null)
         {
             var token = BeginWork();
-            try { await ReadPdfAsync(path, pageNumber, null, token); }
+            try { await ReadPdfAsync(path, pageNumber, link, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception ex) { ReportFailure(ex, token); }
         }
 
         private CancellationToken BeginWork()
         {
+            _automaticFillWork?.Cancel();
             _work?.Cancel();
             _work?.Dispose();
             _work = new CancellationTokenSource();
@@ -197,8 +239,15 @@ namespace WindowsFormsApp3.Presenters
 
         private void ViewVisibilityChanged(object sender, EventArgs args)
         {
+            if (!_view.Visible)
+            {
+                _automaticFillWork?.Cancel();
+                _confirmedPreflightDialog = IntPtr.Zero;
+            }
             if (!_view.Visible && !_captureInProgress)
                 _work?.Cancel();
+            else if (_view.Visible)
+                CheckLinkedDocumentStillOpen();
         }
 
         private void SavePosition(Point position)
@@ -227,7 +276,8 @@ namespace WindowsFormsApp3.Presenters
 
         private async Task ReadPdfAsync(string path, int pageNumber, AcrobatActiveDocState link, CancellationToken token)
         {
-            bool sameDocument = string.Equals(_path, path, StringComparison.OrdinalIgnoreCase) && _page?.PageNumber == pageNumber;
+            bool sameFile = string.Equals(_path, path, StringComparison.OrdinalIgnoreCase);
+            bool samePage = sameFile && _page?.PageNumber == pageNumber;
             var oldVersion = _fileVersion;
             _view.Display(Path.GetFileName(path), "正在读取指定页…", "", 0, 0, path: path);
             var read = await Task.Run(async () =>
@@ -241,19 +291,53 @@ namespace WindowsFormsApp3.Presenters
                 return (Page: page, Version: version);
             }, token);
             token.ThrowIfCancellationRequested();
-            if (link != null && (!SameLink(link, await _resolver.RequestAsync(token)) ||
+            if (link != null && !_hasCustomLinkCloseCheck &&
+                (!SameLink(link, await _resolver.RequestAsync(token)) ||
                 read.Page.TotalPages != link.TotalPages))
                 throw new IOException("Acrobat 活动页、保存状态或磁盘页数已改变，请重读。");
 
             token.ThrowIfCancellationRequested();
-            if (!sameDocument || oldVersion != read.Version)
+            if (!sameFile)
+            {
+                _customOutputPrefix = null;
+                _jobPrefixOverride = null;
+                _jobDefaultPrefix = Options.IncludeDetectedPrefix;
+            }
+            if (!samePage || oldVersion != read.Version)
                 ResetConfirmations();
             _path = path;
             _page = read.Page;
             _fileVersion = read.Version;
+            _sizeRefreshTask = Task.CompletedTask;
+            if (!sameFile)
+            {
+                _detectedPagePlan = null;
+                _manualTargetPages = null;
+                _pageCountCheckedAfterRead = false;
+            }
+            else if (oldVersion != read.Version)
+            {
+                _pageCountCheckedAfterRead = true;
+            }
+            _savedPdfPages = _page.TotalPages;
+            if (!samePage)
+            {
+                _targetSize = null;
+                _manualSizeTarget = false;
+            }
+            _targetSize ??= PitStopFinishedSizeService.FindExpectedSize(_page.Lines.Select(line => line.Text));
+            _savedPageSize = _page.FinishedSize;
+            _savedSizeVersion = read.Version;
+            _pendingSizeVersion = null;
+            _savedSizeReadFailed = false;
             _candidatePath = null;
             _link = link;
+            _trackedDocViewHandles = link != null
+                ? _resolver.CaptureDocumentViewHandles(link.AcrobatPid, path)
+                : Array.Empty<IntPtr>();
+            _confirmedPreflightDialog = IntPtr.Zero;
             RefreshAnalysis();
+            UpdateWatchTimerState();
         }
 
         private void RefreshAnalysis()
@@ -270,7 +354,12 @@ namespace WindowsFormsApp3.Presenters
             }
             _serial = PitStopSerialParserService.ParseSerial(pageText,
                 options.TailWidth >= 3 && options.TailWidth <= 6 ? options.TailWidth : 4,
-                options.SmartDiff, quantityHint);
+                options.SmartDiff, quantityHint, singleCodeReviewed: _ocrSerial != null);
+            if (!_page.IsPopplerFallback)
+            {
+                _serial.DetectedPrefix = PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
+                    _serial.CopyableFirstCode, _body, _instructions, InstructionAnchors) ?? _serial.DetectedPrefix;
+            }
 
             bool regionsValid = !_body.IsEmpty && !_instructions.IsEmpty && !_body.IntersectsWith(_instructions) &&
                 _page.Lines.All(line => DoesNotCut(_body, line.Bounds) && DoesNotCut(_instructions, line.Bounds));
@@ -285,7 +374,10 @@ namespace WindowsFormsApp3.Presenters
                 _ => "PO 待核对，可选框选"
             };
             string poDetails = $"正文 {string.Join(" / ", _po.BodyValues)}　说明 {string.Join(" / ", _po.InstructionValues)}";
-            var counter = _confirmedCounter ?? _serial.Selected;
+            var counter = OutputCounter;
+            // 生成并保存后，原来的更改说明可能已被裁掉。保留此稿已识别的目标页数。
+            if (counter != null)
+                _detectedPagePlan = (counter.Count, Math.Max(1, _serial.CopiesPerNumber));
             string statusMessage = counter == null && !string.IsNullOrWhiteSpace(_serial.Warning)
                 ? _serial.Warning
                 : poMessage;
@@ -302,6 +394,7 @@ namespace WindowsFormsApp3.Presenters
 
             var productStyle = PitStopSerialParserService.FindProductSerialStyle(
                 _page.Lines, _serial, _body, _instructions, InstructionAnchors);
+            _productStyle = productStyle;
 
             _view.Display(new PitStopFloatingDisplayModel
             {
@@ -314,16 +407,202 @@ namespace WindowsFormsApp3.Presenters
                 TotalPages = _page.TotalPages,
                 PoStatus = _po.Status,
                 HasDocument = true,
-                CanCopyFirst = _serial.FirstCode != null,
+                CanCopyFirst = _serial.CopyableFirstCode != null,
                 CanCopyTemplate = counter != null && !string.IsNullOrWhiteSpace(options.Variable),
                 CanCopyPo = _po.InstructionValues.Count == 1,
-                FirstCode = _serial.FirstCode,
-                LastCode = _serial.LastCode,
+                DetectedPrefix = DisplayPrefixText,
+                ActiveOutputPrefix = EffectiveOutputPrefix,
+                ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null),
+                SerialPrefixEnabled = SerialPrefixEnabled,
+                IsCustomPrefix = !string.IsNullOrEmpty(_customOutputPrefix),
+                FirstCode = AddOutputPrefix(_serial.FirstCode),
+                LastCode = AddOutputPrefix(_serial.LastCode),
                 Counter = counter,
                 CopiesPerNumber = _serial.CopiesPerNumber,
                 StartPage = _startPage,
                 ProductStyle = productStyle
             });
+            UpdateFinishedSizeStatus();
+        }
+
+        private async Task ShowFinishedSizeAsync(CancellationToken token)
+        {
+            var page = _page;
+            if (page == null)
+                return;
+
+            await _sizeRefreshTask;
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_page, page))
+                return;
+            await RecheckSavedSizeAsync(force: true);
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_page, page))
+                return;
+
+            string details = GetSavedPageCountDetails(out _) + "\n" + GetFinishedSizeDetails(out _, out _);
+            using var form = new PitStopFinishedSizeForm(details, _targetSize, _manualTargetPages);
+            if (form.ShowDialog(_view) == DialogResult.OK && ReferenceEquals(_page, page))
+            {
+                if (_targetSize != form.Target)
+                {
+                    _targetSize = form.Target;
+                    _manualSizeTarget = _targetSize.HasValue;
+                }
+                _manualTargetPages = form.TargetPages;
+                UpdateFinishedSizeStatus();
+                UpdateWatchTimerState();
+            }
+            _view.EnsureTopMost();
+        }
+
+        internal Task RecheckSavedSizeAsync(bool force = false)
+        {
+            if (_disposed || _page == null || (!_targetSize.HasValue && !TargetPageCount.HasValue && !force) ||
+                !_sizeRefreshTask.IsCompleted)
+                return _sizeRefreshTask;
+            _sizeRefreshTask = ReadSavedSizeAsync(_page, _path, force);
+            return _sizeRefreshTask;
+        }
+
+        private async Task ReadSavedSizeAsync(PitStopPdfPageText page, string path, bool force)
+        {
+            var previous = _savedSizeVersion;
+            var pending = _pendingSizeVersion;
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    var version = PitStopPdfFileIdentity.Read(path);
+                    if (!force && version == previous)
+                        return (Version: version, Pages: (int?)null, Size: default(PitStopFinishedPageSize), Pending: false);
+                    // Acrobat 可能先替换文件再写完。等同一版本连续出现，再一起读取总页数与目标页框。
+                    if (!force && version != pending)
+                        return (Version: version, Pages: (int?)null, Size: default(PitStopFinishedPageSize), Pending: true);
+
+                    var saved = PitStopFinishedSizeService.ReadSavedDocument(path, page.PageNumber);
+                    return PitStopPdfFileIdentity.Read(path) == version
+                        ? (Version: version, Pages: (int?)saved.TotalPages, Size: saved.PageSize, Pending: false)
+                        : (Version: version, Pages: (int?)null, Size: default(PitStopFinishedPageSize), Pending: true);
+                });
+                if (_disposed || !ReferenceEquals(_page, page))
+                    return;
+                if (!result.Pages.HasValue && !result.Pending && !_pendingSizeVersion.HasValue && !_savedSizeReadFailed)
+                    return;
+
+                _savedSizeReadFailed = false;
+                _pendingSizeVersion = result.Pending ? result.Version : (PdfFileStamp?)null;
+                if (result.Pages.HasValue)
+                {
+                    _savedPdfPages = result.Pages.Value;
+                    _savedPageSize = result.Size;
+                    _pageCountCheckedAfterRead |= result.Version != _savedSizeVersion;
+                    _savedSizeVersion = result.Version;
+                }
+                UpdateFinishedSizeStatus();
+            }
+            catch (Exception error)
+            {
+                if (_disposed || !ReferenceEquals(_page, page) || _savedSizeReadFailed)
+                    return;
+                _savedSizeReadFailed = true;
+                LogHelper.Debug("PitStop 无法复核已保存 PDF：" + error.Message);
+                UpdateFinishedSizeStatus();
+            }
+        }
+
+        private void UpdateFinishedSizeStatus()
+        {
+            string pageDetails = GetSavedPageCountDetails(out bool? pagesMatch);
+            string sizeDetails = GetFinishedSizeDetails(out string label, out bool? matches);
+            if (pagesMatch == false)
+            {
+                label = "页数不符";
+                matches = false;
+            }
+            else if (pagesMatch == true && (!_targetSize.HasValue || matches == true))
+            {
+                label = _targetSize.HasValue ? "核对通过" : "页数一致";
+                matches = true;
+            }
+            else if (TargetPageCount.HasValue && pagesMatch == null && matches != false)
+            {
+                label = matches == true || !_targetSize.HasValue ? "页数待核" : label;
+                matches = null;
+            }
+            _view.ShowFinishedSize(label, pageDetails + "\n" + sizeDetails, matches);
+        }
+
+        private long? TargetPageCount => (long?)_manualTargetPages ?? _detectedPagePlan?.Codes;
+
+        private string GetSavedPageCountDetails(out bool? matches)
+        {
+            matches = null;
+            var target = TargetPageCount;
+            var plan = _detectedPagePlan.GetValueOrDefault();
+            long? repeatedTarget = !_manualTargetPages.HasValue && plan.Copies > 1
+                ? plan.Codes * plan.Copies
+                : (long?)null;
+            string expected = target.HasValue
+                ? repeatedTarget.HasValue
+                    ? $"允许 {target} 或 {repeatedTarget} 页（{plan.Codes} 号 × {plan.Copies} 份）"
+                    : $"预期 {target} 页（{(_manualTargetPages.HasValue ? "手动" : "流水号个数")}）"
+                : "未设置目标页数";
+            if (_savedSizeReadFailed || _pendingSizeVersion.HasValue)
+                return $"页数  {expected} · 待读取保存版本";
+
+            string detail = $"页数  {expected} · 已保存 {_savedPdfPages} 页";
+            if (!target.HasValue)
+                return detail;
+            if (_savedPdfPages == target || _savedPdfPages == repeatedTarget)
+            {
+                matches = true;
+                if (repeatedTarget.HasValue)
+                    return detail + $" · 一致（每号 {(_savedPdfPages == target ? 1 : plan.Copies)} 页）";
+                return detail + " · 一致";
+            }
+            if (!_pageCountCheckedAfterRead && !_manualTargetPages.HasValue)
+                return detail + " · 生成并保存后复核";
+
+            matches = false;
+            if (repeatedTarget.HasValue)
+                return detail + " · 不符合这两种页数";
+
+            long difference = _savedPdfPages - target.Value;
+            return detail + $" · {(difference < 0 ? "少" : "多")} {Math.Abs(difference)} 页";
+        }
+
+        private string GetFinishedSizeDetails(out string label, out bool? matches)
+        {
+            label = "尺寸待核";
+            matches = null;
+            string target = _targetSize.HasValue
+                ? $"目标（{(_manualSizeTarget ? "手动" : "原稿说明")}）{PitStopFinishedSizeService.Format(_targetSize.Value)}"
+                : "未识别到唯一目标尺寸，可手动输入。";
+            if (_savedSizeReadFailed)
+                return target + "\n暂时无法读取已保存 PDF 或原页已不存在。";
+            if (_pendingSizeVersion.HasValue)
+                return target + "\n检测到磁盘版本变更，正在等待保存完成。";
+            if (_page?.PageNumber > _savedPdfPages)
+                return target + "\n原先核对的页面已不存在，无法复核尺寸。";
+            if (!_savedPageSize.IsValid)
+                return target + $"\n已保存的 {_savedPageSize.Box ?? "页面框"} 无效，无法核对。";
+
+            string actual = $"已保存 {_savedPageSize.Box}  {PitStopFinishedSizeService.Format(_savedPageSize.Millimeters)}";
+            if (!_targetSize.HasValue)
+                return target + "\n" + actual;
+
+            string allowed = "允许尺寸  " + PitStopFinishedSizeService.FormatAllowedSizes(_targetSize.Value);
+            int? increase = PitStopFinishedSizeService.MatchAllowedIncrease(_targetSize.Value, _savedPageSize.Millimeters);
+            matches = increase.HasValue;
+            if (!increase.HasValue && _savedPageSize.Box == "MediaBox")
+            {
+                matches = null;
+                return target + "\n" + allowed + "\n" + actual + "\n未见独立成品框，当前页面尺寸不在允许范围。";
+            }
+            label = increase == 0 ? "尺寸一致" : increase.HasValue ? "出血合格" : "尺寸不符";
+            string result = increase > 0 ? $"出血合格（宽高各增加 {increase} mm）" : label;
+            return target + "\n" + allowed + "\n" + actual + "\n" + result + "（宽高误差各 ±0.1 mm）";
         }
 
         private string RegionText(RectangleF bounds) =>
@@ -405,6 +684,12 @@ namespace WindowsFormsApp3.Presenters
                 switch (review.Area)
                 {
                     case PitStopOcrArea.Serial:
+                        if (_page == null)
+                        {
+                            _customOutputPrefix = null;
+                            _jobPrefixOverride = null;
+                            _jobDefaultPrefix = Options.IncludeDetectedPrefix;
+                        }
                         _ocrSerial = review.ReviewedText;
                         _confirmedCounter = null;
                         _mappingConfirmed = false;
@@ -426,9 +711,9 @@ namespace WindowsFormsApp3.Presenters
         {
             int width = Options.TailWidth;
             _serial = PitStopSerialParserService.ParseSerial(_ocrSerial, width >= 3 && width <= 6 ? width : 4,
-                Options.SmartDiff);
+                Options.SmartDiff, singleCodeReviewed: _ocrSerial != null);
             _po = PitStopSerialParserService.ComparePo(_ocrBody, _ocrInstructions, false);
-            var counter = _confirmedCounter ?? _serial.Selected;
+            var counter = OutputCounter;
             string details = counter == null ? _ocrSerial ?? _ocrBody ?? _ocrInstructions :
                 counter.BuildTemplate(Options.Variable, _startPage);
             _view.Display(new PitStopFloatingDisplayModel
@@ -441,15 +726,21 @@ namespace WindowsFormsApp3.Presenters
                 TotalPages = 0,
                 PoStatus = _po.Status,
                 HasDocument = true,
-                CanCopyFirst = _serial.FirstCode != null,
+                CanCopyFirst = _serial.CopyableFirstCode != null,
                 CanCopyTemplate = counter != null && !string.IsNullOrWhiteSpace(Options.Variable),
                 CanCopyPo = _po.InstructionValues.Count == 1,
-                FirstCode = _serial.FirstCode,
-                LastCode = _serial.LastCode,
+                DetectedPrefix = DisplayPrefixText,
+                ActiveOutputPrefix = EffectiveOutputPrefix,
+                ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null),
+                SerialPrefixEnabled = SerialPrefixEnabled,
+                IsCustomPrefix = !string.IsNullOrEmpty(_customOutputPrefix),
+                FirstCode = AddOutputPrefix(_serial.FirstCode),
+                LastCode = AddOutputPrefix(_serial.LastCode),
                 Counter = counter,
                 CopiesPerNumber = _serial.CopiesPerNumber,
                 StartPage = _startPage
             });
+            UpdateWatchTimerState();
         }
 
         private static Image RenderPreview(string path, int page)
@@ -472,7 +763,7 @@ namespace WindowsFormsApp3.Presenters
             var choices = (_serial.Selected == null ? _serial.Suggestions.Concat(_serial.Candidates)
                 : new[] { _serial.Selected }.Concat(_serial.Suggestions).Concat(_serial.Candidates)).Distinct().ToArray();
             using (var form = new PitStopJobConfirmationForm(choices, _confirmedCounter ?? _serial.Selected,
-                _startPage, _mappingConfirmed))
+                _startPage, _mappingConfirmed, EffectiveOutputPrefix, DetectedPrefix))
             {
                 if (form.ShowDialog(_view) != DialogResult.OK)
                 {
@@ -483,6 +774,8 @@ namespace WindowsFormsApp3.Presenters
                 _confirmedCounter = form.Counter;
                 _startPage = form.FirstPage;
                 _mappingConfirmed = form.MappingConfirmed;
+                _confirmedPreflightDialog = IntPtr.Zero;
+                ApplyConfirmedPrefix(form.OutputPrefix);
                 if (_page != null)
                     RefreshAnalysis();
                 else
@@ -500,24 +793,230 @@ namespace WindowsFormsApp3.Presenters
                     return;
                 }
                 _view.EnsureTopMost();
-                _saveOptions(form.ReadOptions(Options));
+                ApplyOptions(form.ReadOptions(Options));
+                _view.ShowStatus("设置已更新。");
+            }
+        }
+
+        internal void ApplyOptions(PitStopSerialOptions updated)
+        {
+            var previous = Options;
+            bool countingChanged = previous.TailWidth != updated.TailWidth || previous.SmartDiff != updated.SmartDiff;
+            bool presetChanged = !previous.HasSameActionPreset(updated);
+            _saveOptions(updated);
+            if (countingChanged)
                 _confirmedCounter = null;
+            if (countingChanged || presetChanged)
                 _mappingConfirmed = false;
+            if (countingChanged || presetChanged || (previous.ActionVerified && !updated.ActionVerified))
+                _confirmedPreflightDialog = IntPtr.Zero;
+
+            if (countingChanged || presetChanged)
+            {
                 if (_page != null)
                     RefreshAnalysis();
-                _view.ShowStatus("设置已更新。");
+                else if (HasReviewedOcr)
+                    RefreshScreenAnalysis();
+            }
+            UpdateWatchTimerState();
+        }
+
+        private string DetectedPrefix => _serial?.DetectedPrefix;
+
+        private bool IsDetectedPrefixActive =>
+            !string.IsNullOrEmpty(DetectedPrefix) && (_jobPrefixOverride ?? _jobDefaultPrefix);
+
+        private string EffectiveOutputPrefix =>
+            !string.IsNullOrEmpty(_customOutputPrefix)
+                ? _customOutputPrefix
+                : (IsDetectedPrefixActive ? DetectedPrefix : "");
+
+        private bool HasPrefixOption =>
+            !string.IsNullOrEmpty(_customOutputPrefix) || !string.IsNullOrEmpty(DetectedPrefix);
+
+        private string DisplayPrefixText =>
+            !string.IsNullOrEmpty(_customOutputPrefix) ? _customOutputPrefix : (DetectedPrefix ?? "");
+
+        private bool SerialPrefixEnabled => !string.IsNullOrEmpty(EffectiveOutputPrefix);
+
+        private void ApplyConfirmedPrefix(string prefix)
+        {
+            string value = prefix ?? "";
+            if (string.IsNullOrEmpty(value))
+            {
+                _customOutputPrefix = null;
+                if (!string.IsNullOrEmpty(DetectedPrefix))
+                    _jobPrefixOverride = false;
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(DetectedPrefix) &&
+                string.Equals(value, DetectedPrefix, StringComparison.Ordinal))
+            {
+                _customOutputPrefix = null;
+                _jobPrefixOverride = true;
+                return;
+            }
+
+            _customOutputPrefix = value;
+        }
+
+        private void ToggleSerialPrefix()
+        {
+            if (_serial?.CopyableFirstCode == null && OutputCounter == null)
+                return;
+
+            if (!string.IsNullOrEmpty(_customOutputPrefix))
+            {
+                _customOutputPrefix = null;
+                if (!string.IsNullOrEmpty(DetectedPrefix))
+                    _jobPrefixOverride = false;
+            }
+            else if (!string.IsNullOrEmpty(DetectedPrefix))
+            {
+                _jobPrefixOverride = !IsDetectedPrefixActive;
+            }
+            else
+            {
+                return;
+            }
+
+            if (_page == null)
+                RefreshScreenAnalysis();
+            else
+                RefreshAnalysis();
+            _ = SyncConfirmedPreflightPrefixAsync();
+        }
+
+        private async Task PasteFirstAsync(CancellationToken token)
+        {
+            if (!EnsureLinkedDocumentOpen())
+                return;
+            if (_autoFillInProgress)
+            {
+                _view.ShowStatus("正在结束上一次自动填写，请稍后再填变量。");
+                return;
+            }
+            string code = OutputTemplate;
+            if (string.IsNullOrWhiteSpace(code))
+                return;
+
+            // 优先检测是否打开了「Enfocus 智能预检」变量弹窗；有则按变量名一键全填，无则回退到原输入框粘贴字段。
+            var source = _link;
+            var smartValues = BuildSmartPreflightValues();
+            IntPtr dialog = PitStopSmartPreflightFillService.TryFindActiveVariableDialog(source?.AcrobatPid);
+            if (dialog != IntPtr.Zero && smartValues != null)
+            {
+                _pasteInProgress = true;
+                try
+                {
+                    var verified = source == null ? null : await _resolver.RequestForEditorAsync(source, dialog, token);
+                    if (source != null && !AcrobatActiveFileResolver.MatchesLinkedDocument(source, verified, requireSamePage: false))
+                    {
+                        _view.ShowStatus("无法核对智能预检弹窗所属稿件，请切回原 PDF 重新直读。");
+                        return;
+                    }
+                    var fillResult = await Task.Run(
+                        () => PitStopSmartPreflightFillService.FillDialog(dialog, smartValues,
+                            () => source == null || _resolver.IsEditorContextCurrent(verified, dialog, requireSamePage: false),
+                            token), token);
+                    if (token.IsCancellationRequested)
+                        return;
+
+                    if (fillResult.Status == PitStopSmartPreflightFillStatus.Filled ||
+                        fillResult.Status == PitStopSmartPreflightFillStatus.PartialFailed)
+                    {
+                        _confirmedPreflightDialog = source != null && fillResult.Status == PitStopSmartPreflightFillStatus.Filled
+                            ? dialog : IntPtr.Zero;
+                        string filledNames = string.Join("、", fillResult.FilledLabels);
+                        _view.ShowStatus(fillResult.Status == PitStopSmartPreflightFillStatus.Filled
+                            ? $"已填写智能预检：{filledNames}。"
+                            : $"已填写：{filledNames}（部分未写入）。");
+                        return;
+                    }
+                    if (fillResult.Status == PitStopSmartPreflightFillStatus.NoMatchingVariables)
+                    {
+                        _view.ShowStatus("智能预检弹窗中未找到匹配的变量名。");
+                        return;
+                    }
+                    if (fillResult.Status != PitStopSmartPreflightFillStatus.NotVariableDialog)
+                    {
+                        _view.ShowStatus("智能预检输入位置已变化，请核对弹窗后重试。");
+                        return;
+                    }
+                }
+                finally
+                {
+                    _pasteInProgress = false;
+                }
+            }
+
+            var target = PitStopFirstCodePasteService.CaptureFocus();
+            if (target.Focus == IntPtr.Zero)
+            {
+                _view.ShowStatus("请先把光标放进 PitStop 输入框。");
+                return;
+            }
+
+            _pasteInProgress = true;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            try
+            {
+                var verified = source == null ? null : await _resolver.RequestForEditorAsync(source, target.Foreground, token);
+                if (source != null && !AcrobatActiveFileResolver.MatchesLinkedDocument(source, verified, requireSamePage: false))
+                {
+                    _view.ShowStatus("无法核对输入框所属稿件，请切回原 PDF 重新直读。");
+                    return;
+                }
+
+                var operation = Task.Run(() => PitStopFirstCodePasteService.Paste(code, target, source,
+                    () => _resolver.IsEditorContextCurrent(verified, target.Foreground, requireSamePage: false), deadline.Token));
+                if (await Task.WhenAny(operation, Task.Delay(1000, token)) != operation)
+                {
+                    deadline.Cancel();
+                    if (!token.IsCancellationRequested)
+                        _view.ShowStatus("PitStop 响应超时，请检查输入框。");
+                }
+
+                var result = await operation;
+                if (token.IsCancellationRequested)
+                    return;
+
+                _view.ShowStatus(result switch
+                {
+                    PitStopPasteResult.Pasted => "字段已粘贴到 PitStop。",
+                    PitStopPasteResult.NoEditor => "请先把光标放进 PitStop 输入框。",
+                    PitStopPasteResult.TargetChanged => "输入位置已变化，请确认后再粘贴。",
+                    PitStopPasteResult.SelectionUnavailable => "无法确认输入位置，可用「复制字段」。",
+                    PitStopPasteResult.AccessDenied => "权限不一致导致无法写入，请统一以普通或管理员权限运行。",
+                    _ => "无法确认粘贴结果，请检查输入框。"
+                });
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    LogHelper.Error("PitStop 首码粘贴失败。", error);
+                    _view.ShowStatus("无法确认粘贴结果，请检查输入框。");
+                }
+            }
+            finally
+            {
+                _pasteInProgress = false;
             }
         }
 
         private async Task CopyAsync(PitStopHelperCommand command, CancellationToken token, bool requireFreshLink)
         {
+            if (!EnsureLinkedDocumentOpen())
+                return;
             if (_serial == null)
                 return;
 
-            var counter = _confirmedCounter ?? _serial.Selected;
-            string text = command == PitStopHelperCommand.CopyFirst ? _serial.FirstCode :
+            string text = command == PitStopHelperCommand.CopyFirst ? OutputFirstCode :
                 command == PitStopHelperCommand.CopyPo ? _po?.InstructionValues.SingleOrDefault() :
-                string.IsNullOrWhiteSpace(Options.Variable) ? null : counter?.BuildTemplate(Options.Variable, _startPage);
+                OutputTemplate;
             if (string.IsNullOrWhiteSpace(text))
                 return;
 
@@ -563,6 +1062,29 @@ namespace WindowsFormsApp3.Presenters
             }
             _view.ShowStatus("剪贴板暂被占用，内容未更新。");
         }
+
+        private string OutputFirstCode => AddOutputPrefix(_serial?.CopyableFirstCode);
+
+        private string OutputTemplate => string.IsNullOrWhiteSpace(Options.Variable)
+            ? null
+            : OutputCounter?.BuildTemplate(Options.Variable, _startPage);
+
+        private PitStopSerialCounter OutputCounter
+        {
+            get
+            {
+                var counter = _confirmedCounter ?? _serial?.Selected;
+                string prefix = EffectiveOutputPrefix;
+                if (counter == null || string.IsNullOrEmpty(prefix))
+                    return counter;
+
+                // 只给最终输出加前缀，保留识别到的号段、编号宽度和页码偏移。
+                return new PitStopSerialCounter(prefix + counter.Prefix,
+                    counter.Suffix, counter.Width, counter.Start, counter.End);
+            }
+        }
+
+        private string AddOutputPrefix(string code) => string.IsNullOrEmpty(code) ? code : EffectiveOutputPrefix + code;
 
         private async Task<bool> CheckDiskVersionAsync(CancellationToken token)
         {
@@ -610,13 +1132,174 @@ namespace WindowsFormsApp3.Presenters
             }, token);
         }
 
+        private PitStopSmartPreflightValues BuildSmartPreflightValues()
+        {
+            var counter = OutputCounter;
+            string template = OutputTemplate;
+            if (counter == null || string.IsNullOrWhiteSpace(template))
+                return null;
+
+            var productStyle = VerifiedProductSerialStyle(_productStyle, _serial?.FirstCode, _serial?.LastCode);
+            string fontSizePt = productStyle?.FontSizePt.HasValue == true
+                ? productStyle.FontSizePt.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+            return new PitStopSmartPreflightValues
+            {
+                TemplateText = template,
+                FirstCode = OutputFirstCode ?? counter.FirstCode,
+                LastCode = AddOutputPrefix(_serial?.LastCode) ?? counter.LastCode,
+                PageCount = counter.Count,
+                TotalPieces = counter.Count * Math.Max(1, _serial?.CopiesPerNumber ?? 1),
+                Width = counter.Width,
+                Offset = counter.GetOffset(_startPage),
+                FontSizePt = fontSizePt,
+                FontName = productStyle?.FontName
+            };
+        }
+
+        internal static PitStopSerialStyleInfo VerifiedProductSerialStyle(PitStopSerialStyleInfo style, string firstCode,
+            string lastCode) =>
+            style?.IsFromProductArea == true && !style.IsOutlinedOrMissing && !string.IsNullOrWhiteSpace(style.MatchedText) &&
+            (string.Equals(style.MatchedText, firstCode, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(style.MatchedText, lastCode, StringComparison.OrdinalIgnoreCase)) ? style : null;
+
+        private void UpdateWatchTimerState()
+        {
+            if (_disposed)
+                return;
+            bool shouldWatch = _link != null ||
+                (_page != null && (_targetSize.HasValue || TargetPageCount.HasValue));
+            if (shouldWatch)
+                _linkWatchTimer.Start();
+            else
+                _linkWatchTimer.Stop();
+        }
+
+        private void OnWatchTimerTick()
+        {
+            if (!EnsureLinkedDocumentOpen())
+                return;
+            if (_view.Visible && _view.CanCheckFinishedSize)
+                _ = RecheckSavedSizeAsync();
+            if (_confirmedPreflightDialog != IntPtr.Zero &&
+                PitStopSmartPreflightFillService.TryFindActiveVariableDialog(_link?.AcrobatPid) != _confirmedPreflightDialog)
+                _confirmedPreflightDialog = IntPtr.Zero;
+        }
+
+        private async Task SyncConfirmedPreflightPrefixAsync()
+        {
+            if (_confirmedPreflightDialog == IntPtr.Zero || _disposed || !_view.Visible || _isPaused() || _captureInProgress || _pasteInProgress ||
+                _autoFillInProgress || _hasCustomLinkCloseCheck ||
+                !PitStopSerialParserService.CanAutoCopy(Options.AutoFillPreflight,
+                    _link != null && _page?.IsPopplerFallback == false && _ocrSerial == null && _fileVersion.FileId != 0,
+                    _mappingConfirmed, Options.ActionVerified, _confirmedCounter != null))
+                return;
+
+            var current = BuildSmartPreflightValues();
+            if (current == null)
+                return;
+            var values = new PitStopSmartPreflightValues
+            {
+                TemplateText = current.TemplateText,
+                FirstCode = current.FirstCode,
+                LastCode = current.LastCode
+            };
+
+            var source = _link;
+            IntPtr dialog = PitStopSmartPreflightFillService.TryFindActiveVariableDialog(source.AcrobatPid);
+            if (dialog != _confirmedPreflightDialog)
+            {
+                _confirmedPreflightDialog = IntPtr.Zero;
+                return;
+            }
+
+            _autoFillInProgress = true;
+            var path = _path;
+            var version = _fileVersion;
+            using var cancellation = new CancellationTokenSource();
+            _automaticFillWork = cancellation;
+            var token = cancellation.Token;
+            try
+            {
+                var verified = await _resolver.RequestForEditorAsync(source, dialog, token);
+                if (verified?.CanReadSavedPage != true ||
+                    !AcrobatActiveFileResolver.MatchesLinkedDocument(source, verified, requireSamePage: true))
+                    return;
+
+                var result = await Task.Run(() =>
+                {
+                    if (version != PitStopPdfFileIdentity.Read(path))
+                        return null;
+                    return PitStopSmartPreflightFillService.FillDialog(dialog, values,
+                        () => _resolver.IsEditorContextCurrent(verified, dialog, requireSamePage: true), token);
+                }, token);
+                if (_disposed || token.IsCancellationRequested || result == null)
+                    return;
+
+                if (result.Status == PitStopSmartPreflightFillStatus.Filled)
+                {
+                    _view.ShowStatus($"已自动填写智能预检：{string.Join("、", result.FilledLabels)}。");
+                }
+                else if (result.Status == PitStopSmartPreflightFillStatus.PartialFailed && result.FilledLabels.Count > 0)
+                {
+                    _view.ShowStatus($"已自动填写：{string.Join("、", result.FilledLabels)}（部分未写入）。");
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"自动填写 PitStop 智能预检弹窗失败: {ex.Message}");
+            }
+            finally
+            {
+                _automaticFillWork = null;
+                _autoFillInProgress = false;
+            }
+        }
+
+        internal bool CheckLinkedDocumentStillOpen() => EnsureLinkedDocumentOpen();
+
+        private bool EnsureLinkedDocumentOpen()
+        {
+            if (_disposed || _link == null || _captureInProgress || _pasteInProgress)
+                return true;
+
+            var state = _checkLinkedDocumentState(_link, _trackedDocViewHandles);
+            if (state == AcrobatLinkedDocState.Active)
+                return true;
+
+            ClearDocument();
+            string message = state == AcrobatLinkedDocState.SwitchedOrSavedAs
+                ? "已切换或另存为其他 PDF，旧数据已清空。请重新读取。"
+                : "当前 PDF 已关闭，旧数据已清空。请切到新稿再读。";
+            _view.Display(null, message, "", 0, 0);
+            return false;
+        }
+
         private void ClearDocument()
         {
+            _automaticFillWork?.Cancel();
+            _linkWatchTimer.Stop();
             _path = null;
             _page = null;
             _link = null;
+            _trackedDocViewHandles = Array.Empty<IntPtr>();
+            _confirmedPreflightDialog = IntPtr.Zero;
             _serial = null;
             _po = null;
+            _productStyle = null;
+            _targetSize = null;
+            _detectedPagePlan = null;
+            _manualTargetPages = null;
+            _savedPdfPages = 0;
+            _pageCountCheckedAfterRead = false;
+            _savedPageSize = default;
+            _sizeRefreshTask = Task.CompletedTask;
+            _pendingSizeVersion = null;
+            _savedSizeReadFailed = false;
+            _customOutputPrefix = null;
+            _jobPrefixOverride = null;
+            _jobDefaultPrefix = false;
             ResetConfirmations();
         }
 

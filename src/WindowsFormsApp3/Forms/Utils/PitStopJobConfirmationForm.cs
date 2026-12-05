@@ -10,16 +10,18 @@ namespace WindowsFormsApp3.Forms.Utils
     {
         private readonly AntdUI.Select _segments = new AntdUI.Select();
         private readonly AntdUI.Input _page = new AntdUI.Input();
+        private readonly AntdUI.Input _outputPrefix = new AntdUI.Input();
         private readonly AntdUI.Checkbox _mapping = new AntdUI.Checkbox();
         private readonly IReadOnlyList<PitStopSerialCounter> _choices;
 
         public PitStopJobConfirmationForm(IReadOnlyList<PitStopSerialCounter> choices,
-            PitStopSerialCounter current, int firstPage, bool mappingConfirmed)
+            PitStopSerialCounter current, int firstPage, bool mappingConfirmed, string outputPrefix,
+            string detectedPrefix = null)
         {
             _choices = choices;
             Text = "确认当前稿件的流水号";
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(665, 209);
+            ClientSize = new Size(665, 253);
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
                 WrapContents = false, Padding = new Padding(12) };
             flow.Controls.Add(new AntdUI.Label { Text = "计数段 · 位数 · 首码 / 次码 / 尾码", Width = 620, Height = 22 });
@@ -42,6 +44,28 @@ namespace WindowsFormsApp3.Forms.Utils
             _page.Text = firstPage.ToString();
             row.Controls.Add(_page);
             flow.Controls.Add(row);
+
+            var prefixRow = new FlowLayoutPanel { Width = 630, Height = 38, WrapContents = false };
+            prefixRow.Controls.Add(new AntdUI.Label { Text = "输出前缀（可选）", Width = 235, Height = 30 });
+            _outputPrefix.Name = "PitStopOutputPrefix";
+            _outputPrefix.Size = new Size(275, 33);
+            _outputPrefix.PlaceholderText = "留空则只输出流水号";
+            _outputPrefix.Text = outputPrefix;
+            prefixRow.Controls.Add(_outputPrefix);
+            string presetPrefix = string.IsNullOrEmpty(detectedPrefix) ? "S/N:" : detectedPrefix;
+            string presetLabel = presetPrefix.Trim();
+            if (presetLabel.Length > 10)
+                presetLabel = presetLabel.Substring(0, 10) + "…";
+            var serialPrefix = new AntdUI.Button
+            {
+                Name = "PitStopUseSerialPrefix",
+                Text = "用 " + presetLabel,
+                Width = 96,
+                Height = 33
+            };
+            serialPrefix.Click += (_, _) => _outputPrefix.Text = presetPrefix;
+            prefixRow.Controls.Add(serialPrefix);
+            flow.Controls.Add(prefixRow);
             _mapping.Text = "已核对目标动作每页递增一个号码，打印份数另行处理";
             _mapping.Size = new Size(625, 29);
             _mapping.Checked = mappingConfirmed;
@@ -71,5 +95,6 @@ namespace WindowsFormsApp3.Forms.Utils
 
         public int FirstPage => int.Parse(_page.Text);
         public bool MappingConfirmed => Counter != null && _mapping.Checked;
+        public string OutputPrefix => _outputPrefix.Text;
     }
 }

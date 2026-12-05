@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -115,6 +116,61 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [Fact]
+        public async Task DetachedEditorMustProveTheDocumentPathAndStopOnATabSwitch()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "PitStop-bridge-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var source = Reply();
+                string snapshotPath = Path.Combine(root, $"acrobat_active_doc.45.{_session:D}.json");
+                File.WriteAllText(snapshotPath, JObject.FromObject(source).ToString());
+                (int Pid, long Window, DateTime Started)? foreground = (45, 0xBEE, Started);
+                var resolver = new AcrobatActiveFileResolver(root, () => foreground);
+                var editor = new IntPtr(0xBEE);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var pending = resolver.RequestForEditorAsync(source, editor, timeout.Token);
+                string request = null;
+                while (request == null && !pending.IsCompleted)
+                {
+                    request = Directory.EnumerateFiles(root, "acrobat_request.*.json").SingleOrDefault();
+                    if (request == null)
+                        await Task.Delay(10);
+                }
+
+                Assert.NotNull(request);
+                var input = JObject.Parse(File.ReadAllText(request));
+                Assert.Equal(source.WindowHandle, (string)input["windowHandle"]);
+                string nonce = (string)input["requestNonce"];
+                var response = Reply();
+                response.RequestNonce = Guid.Parse(nonce);
+                response.Seq = 4;
+                string reply = Path.Combine(root, $"acrobat_reply.45.{_session:D}.{nonce}.json");
+                File.WriteAllText(reply + ".tmp", JObject.FromObject(response).ToString());
+                File.Move(reply + ".tmp", reply);
+
+                var verified = await pending;
+                Assert.True(AcrobatActiveFileResolver.MatchesLinkedDocument(source, verified, requireSamePage: true));
+                Assert.True(resolver.IsEditorContextCurrent(verified, editor, requireSamePage: true));
+
+                response.Seq = 5;
+                response.FilePath = @"\\车间\其他订单\字 体.pdf";
+                File.WriteAllText(snapshotPath, JObject.FromObject(response).ToString());
+                Assert.False(AcrobatActiveFileResolver.MatchesLinkedDocument(source, response, requireSamePage: false));
+                Assert.False(resolver.IsEditorContextCurrent(verified, editor, requireSamePage: true));
+
+                foreground = (45, 0xBAD, Started);
+                Assert.Null(await resolver.RequestForEditorAsync(source, editor, timeout.Token));
+            }
+            finally
+            {
+                foreach (string file in Directory.EnumerateFiles(root))
+                    File.Delete(file);
+                Directory.Delete(root);
+            }
+        }
+
+        [Fact]
         public async Task ValidDiscoverySnapshotAndExpiredReplyCannotSatisfyNewCaptureRequest()
         {
             string root = Path.Combine(Path.GetTempPath(), "PitStop-bridge-" + Guid.NewGuid().ToString("N"));
@@ -183,6 +239,81 @@ namespace WindowsFormsApp3.Tests.Services
             state.FilePath = raw;
             Assert.True(state.CanReadSavedPage);
             Assert.Equal(expected, state.NormalizedFilePath);
+        }
+
+        [Fact]
+        public void CheckLinkedDocumentStateDetectsSwitchSaveAsAndCloseWhileKeepingSameDocumentActive()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "PitStop-bridge-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                using var current = Process.GetCurrentProcess();
+                int pid = current.Id;
+                DateTime started = current.StartTime.ToUniversalTime();
+                var linked = new AcrobatActiveDocState
+                {
+                    SchemaVersion = 1,
+                    AcrobatPid = pid,
+                    ProcessStartUtc = started,
+                    SessionId = _session,
+                    WindowHandle = "0x123",
+                    Seq = 10,
+                    HasActiveDoc = true,
+                    NeedsSave = false,
+                    PageNumber = 1,
+                    TotalPages = 1,
+                    FilePath = @"D:\原稿\276 铭牌.pdf"
+                };
+
+                string snapshotPath = Path.Combine(root, $"acrobat_active_doc.{pid}.{_session:D}.json");
+                var resolver = new AcrobatActiveFileResolver(root);
+
+                void WriteSnapshot(long seq, bool hasActiveDoc, string filePath, bool needsSave = false, int totalPages = 1)
+                {
+                    var state = new AcrobatActiveDocState
+                    {
+                        SchemaVersion = 1,
+                        AcrobatPid = pid,
+                        ProcessStartUtc = started,
+                        SessionId = _session,
+                        WindowHandle = "0x123",
+                        Seq = seq,
+                        HasActiveDoc = hasActiveDoc,
+                        NeedsSave = needsSave,
+                        PageNumber = 1,
+                        TotalPages = totalPages,
+                        FilePath = filePath
+                    };
+                    File.WriteAllText(snapshotPath, JObject.FromObject(state).ToString());
+                }
+
+                // 1. 读取前的旧快照（Seq < linked.Seq）不会误触发清空
+                WriteSnapshot(seq: 9, hasActiveDoc: true, filePath: @"D:\原稿\上一款.pdf");
+                Assert.Equal(AcrobatLinkedDocState.Active, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 2. 同文件编辑、跑完 PitStop 动作增加页数或原位保存 -> 保持 Active
+                WriteSnapshot(seq: 11, hasActiveDoc: true, filePath: @"D:\原稿\276 铭牌.pdf", needsSave: true, totalPages: 45);
+                Assert.Equal(AcrobatLinkedDocState.Active, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 3. 用 MyAcroPlugin 另存到监控路径（即使文件名相同但目录不同）-> 判定为 SwitchedOrSavedAs
+                WriteSnapshot(seq: 12, hasActiveDoc: true, filePath: @"D:\监控路径\276 铭牌.pdf");
+                Assert.Equal(AcrobatLinkedDocState.SwitchedOrSavedAs, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 4. 未关闭旧文件但打开或切换到另一份 PDF -> 判定为 SwitchedOrSavedAs
+                WriteSnapshot(seq: 13, hasActiveDoc: true, filePath: @"D:\原稿\281 另一款.pdf");
+                Assert.Equal(AcrobatLinkedDocState.SwitchedOrSavedAs, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 5. 关闭所有文档 -> 判定为 Closed
+                WriteSnapshot(seq: 14, hasActiveDoc: false, filePath: "");
+                Assert.Equal(AcrobatLinkedDocState.Closed, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+            }
+            finally
+            {
+                foreach (string file in Directory.EnumerateFiles(root))
+                    File.Delete(file);
+                Directory.Delete(root);
+            }
         }
 
         private AcrobatActiveDocState Reply() => new AcrobatActiveDocState

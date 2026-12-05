@@ -86,7 +86,9 @@ namespace WindowsFormsApp3.Models
     public sealed class PitStopSerialExtractResult
     {
         public string FirstCode { get; internal set; }
+        public string CopyableFirstCode { get; internal set; }
         public string LastCode { get; internal set; }
+        public string DetectedPrefix { get; internal set; }
         public int CopiesPerNumber { get; internal set; }
         public PitStopSerialCounter Selected { get; internal set; }
         public IReadOnlyList<PitStopSerialCounter> Candidates { get; internal set; }

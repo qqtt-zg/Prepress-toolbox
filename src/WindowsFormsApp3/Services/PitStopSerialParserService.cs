@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using WindowsFormsApp3.Models;
 
@@ -11,67 +12,93 @@ namespace WindowsFormsApp3.Services
     public static class PitStopSerialParserService
     {
         private const string Code = @"[A-Z0-9]+(?:-[A-Z0-9]+)*";
+        private const string RangeSeparator = @"(?:到|至|~|—)";
         private const string PoLabel = @"(?<![A-Z0-9_])PO[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|号[ \t]*:?|:)";
         private const string OtherField = @"(?:MODEL[ \t]+(?:NO\.?|NUMBER)|型号|尺寸|日期|数量|[A-Z][A-Z \t]{0,30})[ \t]*:";
-        private const string SerialLabel = @"(?:(?:编辑内容|更改内容|修改内容)[ \t]*:[ \t]*)?(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码|SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S/N\.?)[ \t]*:?";
         private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S/N\.?)[ \t]*:?[ \t]*";
+        private const string SerialLabel =
+            @"(?:(?:编辑内容|更改内容|修改内容)[ \t]*:[ \t]*)?(?:(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码)[ \t]*:?[ \t]*(?<prefix>" + InlineSerialPrefix + @")?|(?<prefix>" + InlineSerialPrefix + @"))";
         private static readonly Regex Po = Pattern(PoLabel);
         private static readonly Regex NextField = Pattern(PoLabel + "|" + OtherField);
         private static readonly Regex PoValue = Pattern(@"^[A-Z0-9][A-Z0-9 /-]{1,23}[A-Z0-9]$");
         private static readonly Regex Interference = Pattern("^(?:" + PoLabel + "|" + OtherField + ")");
         private static readonly Regex Serial = Pattern("^" + SerialLabel);
-        private static readonly Regex PrefixedRange = Pattern(@"(?<![A-Z0-9_/-])" + InlineSerialPrefix + @"(" + Code + @")[ \t]*(?:到|至|~|—|-)[ \t]*" + InlineSerialPrefix + @"(" + Code + @")(?![A-Z0-9_/-])");
-        private static readonly Regex ExplicitRange = Pattern(@"(?<![A-Z0-9_/-])(" + Code + @")[ \t]*(?:到|至|~|—)[ \t]*(" + Code + @")(?![A-Z0-9_/-])");
+        private static readonly Regex TrailingInlinePrefix = Pattern(@"(?<![A-Z0-9_/-])(" + InlineSerialPrefix + @")$");
+        private static readonly Regex PrefixedRange = Pattern(
+            @"(?<![A-Z0-9_/-])(?<firstPrefix>" + InlineSerialPrefix + @")?(?<first>" + Code +
+            @")[ \t]*(?:" + RangeSeparator + @"|-)[ \t]*(?<lastPrefix>" + InlineSerialPrefix +
+            @")(?<last>" + Code + @")(?![A-Z0-9_/-])");
+        private static readonly Regex ExplicitRange = Pattern(@"(?<![A-Z0-9_/-])(" + Code + @")[ \t]*" + RangeSeparator + @"[ \t]*(" + Code + @")(?![A-Z0-9_/-])");
         private static readonly Regex DashedRange = Pattern(@"(?<![A-Z0-9_/-])" + Code + @"(?:[ \t]*-[ \t]+" + Code + @"|[ \t]+-[ \t]*" + Code + @")?(?![A-Z0-9_/-])");
         private static readonly Regex MeasurementUnitAfter = Pattern(@"^[ \t]*(?:V~?|VAC|VDC|HZ|W|KW|A|MA|MM|CM|KG|G|L|ML|℃|°C|°F)\b");
         private static readonly Regex SingleCode = Pattern("^" + Code + "$");
+        private static readonly Regex SerialFragment = Pattern(@"\A" + Code +
+            @"(?:-|[ \t]*" + RangeSeparator + @"[ \t]*(?:" + Code + @"-?)?)?\z");
         private static readonly Regex Date = Pattern(@"^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$");
         private static readonly Regex Copies = Pattern(@"一式[ \t]*(?:两|二|2)[ \t]*份");
 
+        internal static bool CanJoinSplitSerial(string left, string right)
+        {
+            // 只有标签后已经开始的号码，以及无分隔空白的编码片段，才可按字距拼接。
+            left = NormalizeWidth(left).TrimStart();
+            var label = Serial.Match(left);
+            return label.Success && label.Length < left.Length &&
+                SerialFragment.IsMatch(left.Substring(label.Length).TrimStart() + NormalizeWidth(right));
+        }
+
         public static PitStopSerialExtractResult ParseSerial(string text, int tailWidth = 4,
-            bool smartDiff = false, int? orderQuantity = null)
+            bool smartDiff = false, int? orderQuantity = null, bool singleCodeReviewed = false)
         {
             if (tailWidth < 3 || tailWidth > 6)
                 throw new ArgumentOutOfRangeException(nameof(tailWidth));
 
             string normalized = NormalizeWidth(text ?? "");
             var ranges = new HashSet<(string First, string Last)>();
+            var rangePrefixes = new Dictionary<(string First, string Last), string>();
             var singles = new HashSet<string>(StringComparer.Ordinal);
+            var singlePrefixes = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string input in Lines(normalized))
             {
-                string line = input.Trim();
-                bool labeled = Serial.IsMatch(line);
+                string originalLine = input.Trim();
+                var labelMatch = Serial.Match(originalLine);
+                bool labeled = labelMatch.Success;
+                if (!labeled && Interference.IsMatch(originalLine))
+                    continue;
+
+                string linePrefix = NormalizeDetectedPrefix(labelMatch.Groups["prefix"].Value);
+                var remaining = new StringBuilder(originalLine);
                 if (labeled)
-                    line = Serial.Replace(line, "", 1).Trim();
-                else if (Interference.IsMatch(line))
-                    continue;
+                    MaskRange(remaining, labelMatch);
 
-                var prefixedMatches = PrefixedRange.Matches(line);
-                if (prefixedMatches.Count > 0)
+                // 保留原行的首端标签，同时支持只在尾端写 S/N 的说明。
+                foreach (Match match in PrefixedRange.Matches(originalLine))
                 {
-                    bool addedPrefixed = false;
-                    foreach (Match match in prefixedMatches)
-                    {
-                        string first = match.Groups[1].Value;
-                        string last = match.Groups[2].Value;
-                        if (SameShape(first, last))
-                        {
-                            AddRange(first, last, ranges);
-                            addedPrefixed = true;
-                        }
-                    }
-                    if (addedPrefixed)
+                    string firstPrefix = match.Groups["firstPrefix"].Value;
+                    string lastPrefix = match.Groups["lastPrefix"].Value;
+                    if (!labeled && firstPrefix.Length == 0 &&
+                        !lastPrefix.TrimEnd().EndsWith(":", StringComparison.Ordinal))
                         continue;
+
+                    string first = match.Groups["first"].Value;
+                    string last = match.Groups["last"].Value;
+                    if (SameShape(first, last))
+                    {
+                        string detected = NormalizeDetectedPrefix(firstPrefix.Length == 0 ? lastPrefix : firstPrefix);
+                        AddRange(first, last, ranges, rangePrefixes, detected);
+                        MaskRange(remaining, match);
+                    }
                 }
 
-                var matches = ExplicitRange.Matches(line);
-                if (matches.Count > 0)
+                // 只屏蔽已经处理的范围，继续核对同一行里的其他范围。
+                string line = remaining.ToString();
+                foreach (Match match in ExplicitRange.Matches(line))
                 {
-                    foreach (Match match in matches)
-                        AddRange(match.Groups[1].Value, match.Groups[2].Value, ranges);
-                    continue;
+                    string detected = linePrefix ?? ExtractPrefixBefore(line, match.Index);
+                    AddRange(match.Groups[1].Value, match.Groups[2].Value, ranges, rangePrefixes, detected);
+                    MaskRange(remaining, match);
                 }
 
+                line = remaining.ToString();
                 foreach (Match match in DashedRange.Matches(line))
                 {
                     string value = match.Value;
@@ -81,17 +108,23 @@ namespace WindowsFormsApp3.Services
                     string trailing = line.Substring(match.Index + match.Length);
                     if (MeasurementUnitAfter.IsMatch(trailing))
                         continue;
+                    string detected = linePrefix ?? ExtractPrefixBefore(line, match.Index);
                     for (int index = value.IndexOf('-'); index >= 0; index = value.IndexOf('-', index + 1))
                     {
                         string first = value.Substring(0, index).TrimEnd();
                         string last = value.Substring(index + 1).TrimStart();
                         if (SameShape(first, last))
-                            AddRange(first, last, ranges);
+                            AddRange(first, last, ranges, rangePrefixes, detected);
                     }
                 }
 
-                if (labeled && IsCode(line))
-                    singles.Add(line);
+                string single = originalLine.Substring(labelMatch.Length).Trim();
+                if (labeled && IsCode(single))
+                {
+                    singles.Add(single);
+                    if (!string.IsNullOrEmpty(linePrefix) && !singlePrefixes.ContainsKey(single))
+                        singlePrefixes[single] = linePrefix;
+                }
             }
 
             var result = new PitStopSerialExtractResult
@@ -100,10 +133,20 @@ namespace WindowsFormsApp3.Services
                 Candidates = Array.Empty<PitStopSerialCounter>(),
                 Suggestions = Array.Empty<PitStopSerialCounter>()
             };
+            bool MatchesQuantity(long count) => !orderQuantity.HasValue ||
+                count == orderQuantity.Value || count * result.CopiesPerNumber == orderQuantity.Value;
+
             if (ranges.Count != 1)
             {
-                if (ranges.Count == 0 && singles.Count == 1)
+                if (ranges.Count == 0 && singles.Count == 1 && MatchesQuantity(1))
+                {
                     result.FirstCode = singles.Single();
+                    if (singlePrefixes.TryGetValue(result.FirstCode, out string singlePrefix))
+                        result.DetectedPrefix = singlePrefix;
+                    // 数量无法证明孤立码的字符完整。只有操作员核对过裁片才能复制孤立码。
+                    if (singleCodeReviewed)
+                        result.CopyableFirstCode = result.FirstCode;
+                }
                 result.Warning = ranges.Count > 1 ? "找到多个流水号范围，请确认原稿。" : "未确认完整流水号范围。";
                 return result;
             }
@@ -111,18 +154,21 @@ namespace WindowsFormsApp3.Services
             (string firstCode, string lastCode) = ranges.Single();
             result.FirstCode = firstCode;
             result.LastCode = lastCode;
+            if (rangePrefixes.TryGetValue((firstCode, lastCode), out string rangePrefix))
+                result.DetectedPrefix = rangePrefix;
             var candidates = FindCounters(firstCode, lastCode);
             result.Candidates = candidates;
-            result.Suggestions = orderQuantity.HasValue
-                ? candidates.Where(item => item.Count == orderQuantity.Value).ToArray()
-                : candidates;
+            result.Suggestions = orderQuantity.HasValue ? candidates.Where(item => MatchesQuantity(item.Count)).ToArray() : candidates;
+            // 已验证的范围首码可单独复制。形状不符的范围仍显示端点以帮助人工复核。
+            if (candidates.Count > 0 || firstCode == lastCode)
+                result.CopyableFirstCode = firstCode;
 
             if (smartDiff && candidates.Count > 0)
             {
                 bool sameSequence = candidates.All(item =>
                     string.Equals(item.Suffix, candidates[0].Suffix, StringComparison.Ordinal) &&
                     item.Count == candidates[0].Count);
-                if (sameSequence && (!orderQuantity.HasValue || candidates[0].Count == orderQuantity.Value))
+                if (sameSequence && MatchesQuantity(candidates[0].Count))
                 {
                     result.Selected = candidates.FirstOrDefault(item => item.Width == tailWidth)
                         ?? candidates[candidates.Count - 1];
@@ -131,10 +177,10 @@ namespace WindowsFormsApp3.Services
             if (!smartDiff)
             {
                 // 允许固定非数字结尾后缀（如 "...3243V1" 里的 "V1"），后缀不以数字开头时右边界唯一无歧义。
-                result.Selected = candidates.SingleOrDefault(item =>
+                result.Selected = result.Suggestions.SingleOrDefault(item =>
                     item.Width == tailWidth && IsFixedNonDigitSuffix(item.Suffix));
                 if (firstCode == lastCode && firstCode.Length >= tailWidth &&
-                    (!orderQuantity.HasValue || orderQuantity.Value == 1))
+                    MatchesQuantity(1))
                 {
                     string tail = firstCode.Substring(firstCode.Length - tailWidth);
                     if (tail.All(IsDigit))
@@ -150,9 +196,7 @@ namespace WindowsFormsApp3.Services
             // 唯一命中同一右边界序列（计入一式两份），则安全自动选中，避免误吞前缀非零数字。
             if (result.Selected == null && orderQuantity.HasValue)
             {
-                var qtyMatches = candidates.Where(item =>
-                    item.Count == orderQuantity.Value ||
-                    (result.CopiesPerNumber > 1 && item.Count * result.CopiesPerNumber == orderQuantity.Value)).ToList();
+                var qtyMatches = result.Suggestions;
                 if (qtyMatches.Count > 0 &&
                     qtyMatches.All(item =>
                         string.Equals(item.Suffix, qtyMatches[0].Suffix, StringComparison.Ordinal) &&
@@ -167,10 +211,10 @@ namespace WindowsFormsApp3.Services
 
             if (result.Selected == null)
             {
-                result.Warning = orderQuantity.HasValue && result.Suggestions.Count == 0
-                    ? "号段计算结果与订单数量不一致，请复核。"
-                    : candidates.Count == 0
-                        ? "首尾码不构成固定宽度的递增号段，请核对进位、顺序或固定字符。"
+                result.Warning = candidates.Count == 0
+                    ? "首尾码不构成固定宽度的递增号段，请核对进位、顺序或固定字符。"
+                    : orderQuantity.HasValue && result.Suggestions.Count == 0
+                        ? "号段计算结果与订单数量不一致，请复核。"
                         : "请确认实际变化位后复制。";
             }
             return result;
@@ -207,6 +251,48 @@ namespace WindowsFormsApp3.Services
             enabled && sourceVerified && pageMappingConfirmed && actionVerified && serialConfirmed;
 
         private static readonly Regex CodeToken = Pattern(@"(?<![A-Z0-9_/-])(" + Code + @")(?![A-Z0-9_/-])");
+        private static readonly Regex LabeledProductCode = Pattern(
+            @"(?<![A-Z0-9_/-])(?<prefix>" + InlineSerialPrefix + @")(?<code>" + Code + @")(?![A-Z0-9_/-])");
+
+        internal static string FindProductSerialPrefix(IReadOnlyList<PitStopPdfTextLine> lines, string firstCode,
+            RectangleF bodyRegion, RectangleF instructionRegion, IEnumerable<string> instructionAnchors)
+        {
+            if (lines.Count == 0 || string.IsNullOrWhiteSpace(firstCode))
+                return null;
+
+            var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
+                out bool hasSplit, anchorTolerance: 0f);
+            if (!hasSplit)
+                return null;
+
+            string normalizedCode = NormalizeWidth(firstCode);
+            string detected = null;
+            foreach (var line in productLines)
+            {
+                if (!instructionRegion.IsEmpty && instructionRegion.IntersectsWith(line.Bounds))
+                    continue;
+
+                string text = NormalizeWidth(line.Text).TrimStart();
+                if (!Serial.IsMatch(text) && Interference.IsMatch(text))
+                    continue;
+
+                foreach (Match match in LabeledProductCode.Matches(text))
+                {
+                    if (!string.Equals(match.Groups["code"].Value, normalizedCode, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string label = match.Groups["prefix"].Value;
+                    if (label.All(char.IsLetter))
+                        continue;
+
+                    string prefix = NormalizeDetectedPrefix(label);
+                    if (detected != null && !string.Equals(detected, prefix, StringComparison.Ordinal))
+                        return null;
+                    detected = prefix;
+                }
+            }
+            return detected;
+        }
 
         /// <summary>
         /// 识别成品正文区中流水号位置的字体名称与实际渲染字号（pt）。
@@ -222,38 +308,8 @@ namespace WindowsFormsApp3.Services
             if (lines == null || lines.Count == 0 || serial == null)
                 return null;
 
-            bool hasExplicitBody = !bodyRegion.IsEmpty;
-            float anchorTop = 0f;
-            if (!hasExplicitBody && instructionAnchors != null)
-            {
-                string[] anchors = instructionAnchors.Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
-                if (anchors.Length > 0)
-                {
-                    anchorTop = lines
-                        .Where(line => anchors.Any(keyword => line.Text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
-                        .Select(line => line.Bounds.Top)
-                        .DefaultIfEmpty(0f)
-                        .Min();
-                }
-            }
-
-            bool hasSplit = hasExplicitBody || anchorTop > 0.15f;
-            List<PitStopPdfTextLine> productLines;
-            if (hasExplicitBody)
-            {
-                productLines = lines.Where(line =>
-                    bodyRegion.Contains(line.Bounds) &&
-                    (instructionRegion.IsEmpty || !instructionRegion.Contains(line.Bounds))).ToList();
-            }
-            else if (anchorTop > 0.15f)
-            {
-                productLines = lines.Where(line => line.Bounds.Bottom <= anchorTop + 0.01f).ToList();
-            }
-            else
-            {
-                productLines = lines.ToList();
-            }
-
+            var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
+                out bool hasSplit);
             var match = MatchBestSerialStyle(productLines, serial, isFromProductArea: hasSplit);
             if (match != null)
                 return match;
@@ -283,6 +339,37 @@ namespace WindowsFormsApp3.Services
             }
 
             return null;
+        }
+
+        private static List<PitStopPdfTextLine> GetProductLines(IReadOnlyList<PitStopPdfTextLine> lines,
+            RectangleF bodyRegion, RectangleF instructionRegion, IEnumerable<string> instructionAnchors,
+            out bool hasSplit, float anchorTolerance = 0.01f)
+        {
+            bool hasExplicitBody = !bodyRegion.IsEmpty;
+            float anchorTop = 0f;
+            if (!hasExplicitBody && instructionAnchors != null)
+            {
+                string[] anchors = instructionAnchors.Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
+                if (anchors.Length > 0)
+                {
+                    anchorTop = lines
+                        .Where(line => anchors.Any(keyword => line.Text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
+                        .Select(line => line.Bounds.Top)
+                        .DefaultIfEmpty(0f)
+                        .Min();
+                }
+            }
+
+            hasSplit = hasExplicitBody || anchorTop > 0.15f;
+            if (hasExplicitBody)
+            {
+                return lines.Where(line =>
+                    bodyRegion.Contains(line.Bounds) &&
+                    (instructionRegion.IsEmpty || !instructionRegion.Contains(line.Bounds))).ToList();
+            }
+            return hasSplit
+                ? lines.Where(line => line.Bounds.Bottom <= anchorTop + anchorTolerance).ToList()
+                : lines.ToList();
         }
 
         private static List<PitStopPdfTextLine> StitchSameRowLines(IReadOnlyList<PitStopPdfTextLine> sourceLines)
@@ -523,10 +610,42 @@ namespace WindowsFormsApp3.Services
             return (values.Values.ToArray(), malformed || values.Count > 1);
         }
 
-        private static void AddRange(string first, string last, HashSet<(string First, string Last)> ranges)
+        private static void AddRange(string first, string last, HashSet<(string First, string Last)> ranges,
+            Dictionary<(string First, string Last), string> rangePrefixes, string detectedPrefix)
         {
             if (IsCode(first) && IsCode(last) && !Date.IsMatch(first) && !Date.IsMatch(last))
-                ranges.Add((first, last));
+            {
+                var key = (first, last);
+                ranges.Add(key);
+                if (!string.IsNullOrEmpty(detectedPrefix) && !rangePrefixes.ContainsKey(key))
+                    rangePrefixes[key] = detectedPrefix;
+            }
+        }
+
+        private static void MaskRange(StringBuilder line, Match match)
+        {
+            for (int offset = match.Index; offset < match.Index + match.Length; offset++)
+                line[offset] = ' ';
+        }
+
+        private static string ExtractPrefixBefore(string line, int matchIndex)
+        {
+            if (matchIndex <= 0)
+                return null;
+            var match = TrailingInlinePrefix.Match(line.Substring(0, matchIndex));
+            return match.Success ? NormalizeDetectedPrefix(match.Groups[1].Value) : null;
+        }
+
+        private static string NormalizeDetectedPrefix(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            string trimmedStart = raw.TrimStart();
+            if (trimmedStart.Length == 0)
+                return null;
+            bool hadTrailingSpace = char.IsWhiteSpace(trimmedStart[trimmedStart.Length - 1]);
+            string core = trimmedStart.TrimEnd();
+            return hadTrailingSpace ? core + " " : core;
         }
 
         private static bool SameShape(string first, string last)

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Newtonsoft.Json.Linq;
+using WindowsFormsApp3.Forms.Utils;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Services;
 using WindowsFormsApp3.Utils;
@@ -11,6 +12,36 @@ namespace WindowsFormsApp3.Tests.Services
     [Collection("AppSettingsSerial")]
     public class PitStopSerialSettingsTests
     {
+        [StaFact]
+        public void ANewPresetCanBeVerifiedOnItsFirstSaveAndEditingItClearsVerification()
+        {
+            var previous = new PitStopSerialOptions();
+            using var form = new PitStopSerialSettingsForm(previous);
+            var name = Assert.Single(form.Controls.Find("PitStopPresetAction", true));
+            var version = Assert.Single(form.Controls.Find("PitStopPresetVersion", true));
+            var field = Assert.Single(form.Controls.Find("PitStopPresetField", true));
+            var variable = Assert.Single(form.Controls.Find("PitStopPresetVariable", true));
+            var verified = Assert.IsType<AntdUI.Checkbox>(Assert.Single(form.Controls.Find("PitStopPresetVerified", true)));
+            var defaultPrefix = Assert.IsType<AntdUI.Checkbox>(Assert.Single(form.Controls.Find("PitStopDefaultPrefix", true)));
+
+            Assert.False(verified.Enabled);
+            name.Text = "添加对象";
+            version.Text = "24.03";
+            field.Text = "文本";
+            Assert.True(verified.Enabled);
+            verified.Checked = true;
+            defaultPrefix.Checked = true;
+            var saved = form.ReadOptions(previous);
+            Assert.True(saved.ActionVerified);
+            Assert.True(saved.IncludeDetectedPrefix);
+            Assert.Equal("添加对象", saved.ActionName);
+
+            variable.Text = "%pagenr%";
+            Assert.False(form.ReadOptions(previous).ActionVerified);
+            verified.Checked = true;
+            Assert.True(form.ReadOptions(previous).ActionVerified);
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -33,11 +64,14 @@ namespace WindowsFormsApp3.Tests.Services
                 service = new ApplicationSettingsService(logger);
                 Assert.False(service.PitStopSerialOptions.Enabled);
                 Assert.False(service.PitStopSerialOptions.AutoCopy);
+                Assert.False(service.PitStopSerialOptions.AutoFillPreflight);
 
                 service.PitStopSerialOptions = new PitStopSerialOptions
                 {
                     Enabled = true,
                     AutoCopy = false,
+                    AutoFillPreflight = true,
+                    IncludeDetectedPrefix = true,
                     Left = -1170,
                     Top = 135,
                     WorkDirectory = @"\\车间\印前"
@@ -48,6 +82,8 @@ namespace WindowsFormsApp3.Tests.Services
 
                 Assert.True(service.PitStopSerialOptions.Enabled);
                 Assert.False(service.PitStopSerialOptions.AutoCopy);
+                Assert.True(service.PitStopSerialOptions.AutoFillPreflight);
+                Assert.True(service.PitStopSerialOptions.IncludeDetectedPrefix);
                 Assert.Equal(-1170, service.PitStopSerialOptions.Left);
                 Assert.Equal(135, service.PitStopSerialOptions.Top);
                 Assert.Equal(@"\\车间\印前", service.PitStopSerialOptions.WorkDirectory);

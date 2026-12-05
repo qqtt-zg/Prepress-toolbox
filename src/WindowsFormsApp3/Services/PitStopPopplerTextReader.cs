@@ -117,7 +117,8 @@ namespace WindowsFormsApp3.Services
                             right / width, bottom / height)));
                 }
                 return new PitStopPdfPageText(expected.PageNumber, expected.TotalPages, expected.Size,
-                    lines.OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left).ToArray(), true);
+                    lines.OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left).ToArray(), true,
+                    expected.FinishedSize);
             }
         }
 

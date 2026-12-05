@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -33,6 +34,13 @@ namespace WindowsFormsApp3.Services
             PageNumber <= TotalPages && AcrobatActiveFileResolver.IsFullPdfPath(NormalizedFilePath);
     }
 
+    internal enum AcrobatLinkedDocState
+    {
+        Active,
+        Closed,
+        SwitchedOrSavedAs
+    }
+
     internal sealed class AcrobatActiveFileResolver
     {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -62,11 +70,28 @@ namespace WindowsFormsApp3.Services
             if (foreground == null)
                 return Task.FromResult<AcrobatActiveDocState>(null);
 
-            return Task.Run(() => RequestAsync(foreground.Value, cancellationToken), cancellationToken);
+            return Task.Run(() => RequestAsync(foreground.Value, () => _readForeground() == foreground,
+                cancellationToken), cancellationToken);
+        }
+
+        internal Task<AcrobatActiveDocState> RequestForEditorAsync(AcrobatActiveDocState linked, IntPtr editor,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var foreground = _readForeground();
+            if (!foreground.HasValue || foreground.Value.Window != editor.ToInt64() ||
+                !MatchesProcess(linked, foreground.Value.Pid, foreground.Value.Started) ||
+                !TryGetWindowHandle(linked, out long documentWindow))
+                return Task.FromResult<AcrobatActiveDocState>(null);
+
+            // 前台可为 Qt 编辑器，但请求仍必须由 Acrobat SDK 对实际活动文档的主窗口应答。
+            var document = (foreground.Value.Pid, documentWindow, foreground.Value.Started);
+            return Task.Run(() => RequestAsync(document, () => _readForeground() == foreground,
+                cancellationToken), cancellationToken);
         }
 
         private async Task<AcrobatActiveDocState> RequestAsync((int Pid, long Window, DateTime Started) foreground,
-            CancellationToken cancellationToken)
+            Func<bool> isStillForeground, CancellationToken cancellationToken)
         {
             if (!Directory.Exists(_directory))
                 return null;
@@ -102,7 +127,7 @@ namespace WindowsFormsApp3.Services
                 while (elapsed.ElapsedMilliseconds < 1500)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (_readForeground() != foreground)
+                    if (!isStillForeground())
                         return null;
 
                     var state = TryRead(reply);
@@ -136,12 +161,38 @@ namespace WindowsFormsApp3.Services
                 MatchesWindow(sampled, current.Value.Window);
         }
 
-        private static bool MatchesWindow(AcrobatActiveDocState state, long window)
+        internal static bool MatchesWindow(AcrobatActiveDocState state, long window) =>
+            TryGetWindowHandle(state, out long actual) && actual == window;
+
+        private static bool TryGetWindowHandle(AcrobatActiveDocState state, out long actual)
         {
-            string handle = state.WindowHandle;
+            actual = 0;
+            string handle = state?.WindowHandle;
             return handle != null && handle.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
-                long.TryParse(handle.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long actual) &&
-                actual == window;
+                long.TryParse(handle.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out actual) &&
+                actual != 0;
+        }
+
+        internal static bool MatchesLinkedDocument(AcrobatActiveDocState source, AcrobatActiveDocState observed,
+            bool requireSamePage) =>
+            source != null && observed?.HasActiveDoc == true &&
+            MatchesProcess(observed, source.AcrobatPid, source.ProcessStartUtc.ToUniversalTime()) &&
+            observed.SessionId == source.SessionId &&
+            TryGetWindowHandle(source, out long sourceWindow) && MatchesWindow(observed, sourceWindow) &&
+            IsFullPdfPath(source.NormalizedFilePath) &&
+            string.Equals(source.NormalizedFilePath, observed.NormalizedFilePath, StringComparison.OrdinalIgnoreCase) &&
+            (!requireSamePage || (observed.PageNumber == source.PageNumber && observed.TotalPages == source.TotalPages));
+
+        internal bool IsEditorContextCurrent(AcrobatActiveDocState verified, IntPtr editor, bool requireSamePage)
+        {
+            var foreground = _readForeground();
+            if (!foreground.HasValue || foreground.Value.Window != editor.ToInt64() ||
+                !MatchesProcess(verified, foreground.Value.Pid, foreground.Value.Started))
+                return false;
+
+            var snapshot = ReadSessionSnapshot(verified);
+            return snapshot != null && (snapshot.Seq < verified.Seq ||
+                MatchesLinkedDocument(verified, snapshot, requireSamePage));
         }
 
         internal static string NormalizePdfPath(string path)
@@ -171,7 +222,7 @@ namespace WindowsFormsApp3.Services
                     (normalized[2] == '\\' || normalized[2] == '/'));
         }
 
-        private static bool MatchesProcess(AcrobatActiveDocState state, int pid, DateTime started)
+        internal static bool MatchesProcess(AcrobatActiveDocState state, int pid, DateTime started)
         {
             // 插件使用 Windows FILETIME 转到毫秒 UTC，比较时采用同样的精度。
             return state != null && state.SchemaVersion == 1 && state.Seq > 0 &&
@@ -206,7 +257,7 @@ namespace WindowsFormsApp3.Services
             catch (UnauthorizedAccessException) { }
         }
 
-        private static (int Pid, long Window, DateTime Started)? ReadForeground()
+        internal static (int Pid, long Window, DateTime Started)? ReadForeground()
         {
             IntPtr window = GetForegroundWindow();
             if (window == IntPtr.Zero)
@@ -232,10 +283,143 @@ namespace WindowsFormsApp3.Services
             catch (System.ComponentModel.Win32Exception) { return null; }
         }
 
+        internal IntPtr[] CaptureDocumentViewHandles(int pid, string pdfPath)
+        {
+            if (pid <= 0 || string.IsNullOrWhiteSpace(pdfPath))
+                return Array.Empty<IntPtr>();
+
+            string fileName = Path.GetFileName(pdfPath);
+            if (string.IsNullOrWhiteSpace(fileName))
+                return Array.Empty<IntPtr>();
+
+            var matches = new List<IntPtr>();
+            EnumWindows((window, _) =>
+            {
+                if (GetWindowThreadProcessId(window, out int windowPid) == 0 || windowPid != pid)
+                    return true;
+                if (IsDocumentView(window, pid, fileName))
+                    matches.Add(window);
+                if (GetWindowClass(window) == "AcrobatSDIWindow")
+                {
+                    EnumChildWindows(window, (child, __) =>
+                    {
+                        if (IsDocumentView(child, pid, fileName))
+                            matches.Add(child);
+                        return true;
+                    }, IntPtr.Zero);
+                }
+                return true;
+            }, IntPtr.Zero);
+            // 同名不同路径的两个视图无法通过标题区分，不能把其中任何一个当作关闭凭据。
+            return matches.Count == 1 ? matches.ToArray() : Array.Empty<IntPtr>();
+        }
+
+        internal AcrobatLinkedDocState CheckLinkedDocumentState(AcrobatActiveDocState linked, IntPtr[] trackedViews)
+        {
+            if (linked == null)
+                return AcrobatLinkedDocState.Active;
+
+            if (!IsAcrobatProcessAlive(linked))
+                return AcrobatLinkedDocState.Closed;
+
+            // 先核对插件最新会话快照：未关闭原稿但切到/新打开另一份 PDF，或通过 MyAcroPlugin 另存到其他路径时，
+            // 快照路径会立即变为新路径；若所有文档均关闭，HasActiveDoc 会变为 false。
+            var snapshot = ReadSessionSnapshot(linked);
+            if (snapshot != null && snapshot.Seq >= linked.Seq)
+            {
+                if (!snapshot.HasActiveDoc)
+                    return AcrobatLinkedDocState.Closed;
+
+                if (IsFullPdfPath(linked.NormalizedFilePath) &&
+                    IsFullPdfPath(snapshot.NormalizedFilePath) &&
+                    !string.Equals(snapshot.NormalizedFilePath, linked.NormalizedFilePath, StringComparison.OrdinalIgnoreCase))
+                    return AcrobatLinkedDocState.SwitchedOrSavedAs;
+            }
+
+            if (trackedViews != null && trackedViews.Length > 0)
+            {
+                string fileName = Path.GetFileName(linked.NormalizedFilePath);
+                if (!trackedViews.Any(handle => IsDocumentView(handle, linked.AcrobatPid, fileName)))
+                    return AcrobatLinkedDocState.Closed;
+            }
+
+            return AcrobatLinkedDocState.Active;
+        }
+
+        internal bool IsLinkedDocumentClosed(AcrobatActiveDocState linked, IntPtr[] trackedViews) =>
+            CheckLinkedDocumentState(linked, trackedViews) != AcrobatLinkedDocState.Active;
+
+        private static bool IsDocumentView(IntPtr window, int pid, string fileName) =>
+            window != IntPtr.Zero && IsWindow(window) &&
+            GetWindowThreadProcessId(window, out int windowPid) != 0 && windowPid == pid &&
+            string.Equals(GetWindowClass(window), "AVL_AVView", StringComparison.Ordinal) &&
+            string.Equals(GetWindowTitle(window), fileName, StringComparison.OrdinalIgnoreCase);
+
+        private AcrobatActiveDocState ReadSessionSnapshot(AcrobatActiveDocState linked)
+        {
+            if (linked == null || string.IsNullOrEmpty(_directory))
+                return null;
+            string snapshotPath = Path.Combine(_directory, $"acrobat_active_doc.{linked.AcrobatPid}.{linked.SessionId:D}.json");
+            if (!File.Exists(snapshotPath))
+                return null;
+            var state = TryRead(snapshotPath);
+            if (!MatchesProcess(state, linked.AcrobatPid, linked.ProcessStartUtc.ToUniversalTime()) ||
+                state.SessionId != linked.SessionId)
+                return null;
+            return state;
+        }
+
+        private static bool IsAcrobatProcessAlive(AcrobatActiveDocState linked)
+        {
+            try
+            {
+                using (var process = Process.GetProcessById(linked.AcrobatPid))
+                {
+                    if (process.HasExited)
+                        return false;
+                    return MatchesProcess(linked, linked.AcrobatPid, process.StartTime.ToUniversalTime());
+                }
+            }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return true; }
+        }
+
+        private static string GetWindowClass(IntPtr handle)
+        {
+            var buffer = new StringBuilder(128);
+            GetClassName(handle, buffer, buffer.Capacity);
+            return buffer.ToString();
+        }
+
+        private static string GetWindowTitle(IntPtr handle)
+        {
+            var buffer = new StringBuilder(260);
+            GetWindowText(handle, buffer, buffer.Capacity);
+            return buffer.ToString();
+        }
+
+        private delegate bool EnumWindowCallback(IntPtr window, IntPtr data);
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr data);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumChildWindows(IntPtr parent, EnumWindowCallback callback, IntPtr data);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
     }
 }
