@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using iText.Kernel.Pdf;
+using WindowsFormsApp3.Helpers;
 using WindowsFormsApp3.Utils;
 
 namespace WindowsFormsApp3.Services
@@ -52,6 +56,100 @@ namespace WindowsFormsApp3.Services
         /// 页数
         /// </summary>
         public int PageCount => EndPage - StartPage + 1;
+    }
+
+    /// <summary>
+    /// 待合并 PDF 文件项
+    /// </summary>
+    public class PdfMergeFileItem
+    {
+        /// <summary>
+        /// 源文件完整路径
+        /// </summary>
+        public string FilePath { get; set; }
+
+        /// <summary>
+        /// 原文件名（含 .pdf）
+        /// </summary>
+        public string FileName { get; set; }
+
+        /// <summary>
+        /// 页数
+        /// </summary>
+        public int PageCount { get; set; }
+
+        /// <summary>
+        /// 页面尺寸文本（如 94 × 58 mm）
+        /// </summary>
+        public string PageSizeText { get; set; } = "—";
+
+        /// <summary>
+        /// 是否已执行过内容成品尺寸识别
+        /// </summary>
+        public bool IsFinishedSizeDetected { get; set; }
+
+        /// <summary>
+        /// 从 PDF 内容中识别到的成品尺寸（毫米）
+        /// </summary>
+        public SizeF? FinishedSize { get; set; }
+
+        /// <summary>
+        /// 成品尺寸展示文本
+        /// </summary>
+        public string FinishedSizeDisplay => !IsFinishedSizeDetected
+            ? "未识别"
+            : (FinishedSize.HasValue ? PitStopFinishedSizeService.Format(FinishedSize.Value) : "未识别");
+    }
+
+    /// <summary>
+    /// PDF 合并执行结果
+    /// </summary>
+    public class PdfMergeResult
+    {
+        public bool Success { get; set; }
+        public string OutputPath { get; set; }
+        public int TotalPages { get; set; }
+        public int MergedFileCount { get; set; }
+        public PdfMergeManifest Manifest { get; set; }
+        public string ErrorMessage { get; set; }
+    }
+
+    /// <summary>
+    /// 单个文件拆分状态
+    /// </summary>
+    public enum PdfSplitItemStatus
+    {
+        Succeeded,
+        Skipped,
+        Failed
+    }
+
+    /// <summary>
+    /// 单条拆分明细结果
+    /// </summary>
+    public class PdfSplitItemResult
+    {
+        public int Index { get; set; }
+        public string OutputFileName { get; set; }
+        public string OutputPath { get; set; }
+        public int StartPage { get; set; }
+        public int EndPage { get; set; }
+        public PdfSplitItemStatus Status { get; set; }
+        public string Message { get; set; }
+    }
+
+    /// <summary>
+    /// 批量拆分汇总结果
+    /// </summary>
+    public class PdfSplitExecutionResult
+    {
+        public bool Completed { get; set; }
+        public int TotalCount => Items.Count;
+        public int SucceededCount => Items.Count(i => i.Status == PdfSplitItemStatus.Succeeded);
+        public int SkippedCount => Items.Count(i => i.Status == PdfSplitItemStatus.Skipped);
+        public int FailedCount => Items.Count(i => i.Status == PdfSplitItemStatus.Failed);
+        public string ErrorMessage { get; set; }
+        public List<PdfSplitItemResult> Items { get; set; } = new List<PdfSplitItemResult>();
     }
 
     /// <summary>
@@ -143,16 +241,34 @@ namespace WindowsFormsApp3.Services
         /// <returns>是否全部成功</returns>
         public bool SplitPdfByPageRanges(string sourcePdfPath, string outputDir, List<PageRangeInfo> pageRanges, CancellationToken cancellationToken, Action<int, int, string> progressCallback = null)
         {
+            var detailed = SplitPdfByPageRangesDetailed(sourcePdfPath, outputDir, pageRanges, cancellationToken, progressCallback);
+            return detailed.Completed && detailed.FailedCount == 0;
+        }
+
+        /// <summary>
+        /// 根据页数范围列表拆分PDF并返回逐条明细结果（支持取消与文件名安全清洗）
+        /// </summary>
+        public PdfSplitExecutionResult SplitPdfByPageRangesDetailed(
+            string sourcePdfPath,
+            string outputDir,
+            List<PageRangeInfo> pageRanges,
+            CancellationToken cancellationToken = default,
+            Action<int, int, string> progressCallback = null)
+        {
+            var result = new PdfSplitExecutionResult();
+
             if (string.IsNullOrEmpty(sourcePdfPath) || !File.Exists(sourcePdfPath))
             {
-                LogHelper.Error($"PDF拆分失败：源文件不存在 - {sourcePdfPath}");
-                return false;
+                result.ErrorMessage = $"源文件不存在: {sourcePdfPath}";
+                LogHelper.Error($"PDF拆分失败：{result.ErrorMessage}");
+                return result;
             }
 
             if (pageRanges == null || pageRanges.Count == 0)
             {
-                LogHelper.Error("PDF拆分失败：页数范围列表为空");
-                return false;
+                result.ErrorMessage = "页数范围列表为空";
+                LogHelper.Error($"PDF拆分失败：{result.ErrorMessage}");
+                return result;
             }
 
             if (string.IsNullOrEmpty(outputDir))
@@ -162,18 +278,17 @@ namespace WindowsFormsApp3.Services
 
             try
             {
-                // 确保输出目录存在
                 if (!Directory.Exists(outputDir))
                 {
                     Directory.CreateDirectory(outputDir);
                 }
 
-                // 获取源PDF总页数
                 int? totalSourcePages = GetSourcePageCount(sourcePdfPath);
                 if (!totalSourcePages.HasValue)
                 {
-                    LogHelper.Error($"PDF拆分失败：无法读取源PDF页数 - {sourcePdfPath}");
-                    return false;
+                    result.ErrorMessage = $"无法读取源PDF页数: {sourcePdfPath}";
+                    LogHelper.Error($"PDF拆分失败：{result.ErrorMessage}");
+                    return result;
                 }
 
                 int totalFiles = pageRanges.Count;
@@ -181,66 +296,330 @@ namespace WindowsFormsApp3.Services
 
                 LogHelper.Info($"开始拆分PDF - 源文件: {sourcePdfPath}, 总页数: {totalSourcePages}, 将拆分为: {totalFiles} 个文件");
 
-                // 打开源PDF
-                using (PdfReader reader = new PdfReader(sourcePdfPath))
+                using (var stream = new FileStream(sourcePdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (PdfReader reader = new PdfReader(stream))
                 using (PdfDocument sourceDocument = new PdfDocument(reader))
                 {
                     foreach (var range in pageRanges)
                     {
-                        // 检查取消请求
                         cancellationToken.ThrowIfCancellationRequested();
 
                         currentFile++;
 
                         // 验证页数范围
-                        if (range.StartPage < 1 || range.EndPage > totalSourcePages.Value)
+                        if (range.StartPage < 1 || range.EndPage < range.StartPage || range.EndPage > totalSourcePages.Value)
                         {
-                            LogHelper.Warn($"文件 {range.Index} ({range.OutputFileName}) 页数范围 {range.StartPage}-{range.EndPage} 超出源文件范围 (1-{totalSourcePages})，跳过");
+                            string skipMsg = $"页数范围 {range.StartPage}-{range.EndPage} 超出源文件范围 (1-{totalSourcePages})";
+                            LogHelper.Warn($"文件 {range.Index} ({range.OutputFileName}) {skipMsg}，跳过");
+                            result.Items.Add(new PdfSplitItemResult
+                            {
+                                Index = range.Index,
+                                OutputFileName = range.OutputFileName,
+                                StartPage = range.StartPage,
+                                EndPage = range.EndPage,
+                                Status = PdfSplitItemStatus.Skipped,
+                                Message = skipMsg
+                            });
                             progressCallback?.Invoke(currentFile, totalFiles, $"跳过 {range.OutputFileName}：页数范围超出");
                             continue;
                         }
 
-                        // 构建输出文件路径
-                        string outputFileName = range.OutputFileName;
-                        if (!outputFileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                        // 清洗非法文件名字符并确保 .pdf 扩展名
+                        string baseName = PdfMergeManifestHelper.StripPdfExtension(range.OutputFileName);
+                        string cleanBase = PdfMergeManifestHelper.SanitizeFileName(baseName);
+                        if (string.IsNullOrWhiteSpace(cleanBase))
                         {
-                            outputFileName += ".pdf";
+                            cleanBase = $"文件_{range.Index:D2}";
                         }
-                        string outputPath = Path.Combine(outputDir, outputFileName);
-
-                        // 避免覆盖：如果文件已存在，添加序号
-                        outputPath = GetUniqueFilePath(outputPath);
+                        string outputFileName = PdfMergeManifestHelper.EnsurePdfExtension(cleanBase);
+                        string outputPath = GetUniqueFilePath(Path.Combine(outputDir, outputFileName));
 
                         try
                         {
-                            // 创建新的PDF文档
                             using (PdfWriter writer = new PdfWriter(outputPath))
                             using (PdfDocument outputDocument = new PdfDocument(writer))
                             {
-                                // 使用CopyPagesTo复制页面范围（这是正确的页面复制方式）
                                 sourceDocument.CopyPagesTo(range.StartPage, range.EndPage, outputDocument);
-
                                 outputDocument.Close();
                             }
 
                             LogHelper.Info($"PDF拆分成功 - 文件 {currentFile}/{totalFiles}: {outputPath} (页数: {range.StartPage}-{range.EndPage})");
-                            progressCallback?.Invoke(currentFile, totalFiles, $"已生成 {range.OutputFileName}");
+                            result.Items.Add(new PdfSplitItemResult
+                            {
+                                Index = range.Index,
+                                OutputFileName = Path.GetFileName(outputPath),
+                                OutputPath = outputPath,
+                                StartPage = range.StartPage,
+                                EndPage = range.EndPage,
+                                Status = PdfSplitItemStatus.Succeeded,
+                                Message = "成功"
+                            });
+                            progressCallback?.Invoke(currentFile, totalFiles, $"已生成 {Path.GetFileName(outputPath)}");
                         }
                         catch (Exception ex)
                         {
                             LogHelper.Error($"PDF拆分失败 - 文件: {outputPath}, 错误: {ex.Message}");
-                            progressCallback?.Invoke(currentFile, totalFiles, $"失败: {range.OutputFileName}");
+                            result.Items.Add(new PdfSplitItemResult
+                            {
+                                Index = range.Index,
+                                OutputFileName = outputFileName,
+                                OutputPath = outputPath,
+                                StartPage = range.StartPage,
+                                EndPage = range.EndPage,
+                                Status = PdfSplitItemStatus.Failed,
+                                Message = ex.Message
+                            });
+                            progressCallback?.Invoke(currentFile, totalFiles, $"失败: {outputFileName}");
                         }
                     }
                 }
 
-                LogHelper.Info($"PDF拆分完成 - 成功处理 {currentFile} 个文件");
-                return true;
+                result.Completed = true;
+                LogHelper.Info($"PDF拆分完成 - 成功: {result.SucceededCount}, 跳过: {result.SkippedCount}, 失败: {result.FailedCount}");
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                LogHelper.Info("PDF拆分操作已取消");
+                throw;
             }
             catch (Exception ex)
             {
+                result.ErrorMessage = ex.Message;
                 LogHelper.Error($"PDF拆分异常 - 源文件: {sourcePdfPath}, 错误: {ex.Message}");
-                return false;
+                return result;
+            }
+        }
+
+        /// <summary>
+        /// 快速读取单个待合并 PDF 的基础信息（页数与首页页面尺寸，不解析文本内容）
+        /// </summary>
+        public PdfMergeFileItem ReadMergeItemInfo(string pdfPath)
+        {
+            if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+                return null;
+
+            int pageCount = GetSourcePageCount(pdfPath) ?? 0;
+            string pageSizeText = "—";
+            try
+            {
+                if (IText7PdfTools.GetFirstPageSize(pdfPath, out double widthMm, out double heightMm)
+                    && widthMm > 0 && heightMm > 0)
+                {
+                    pageSizeText = $"{widthMm:0.##} × {heightMm:0.##} mm";
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Debug($"读取 PDF 页面尺寸失败 ({Path.GetFileName(pdfPath)}): {ex.Message}");
+            }
+
+            return new PdfMergeFileItem
+            {
+                FilePath = pdfPath,
+                FileName = Path.GetFileName(pdfPath),
+                PageCount = pageCount,
+                PageSizeText = pageSizeText,
+                IsFinishedSizeDetected = false,
+                FinishedSize = null
+            };
+        }
+
+        /// <summary>
+        /// 从 PDF 页面内容中异步识别成品尺寸（复用 PitStopFinishedSizeService + Poppler 文字回退）
+        /// 优先检查第 1 页，未识别且多页时再检查第 2 页
+        /// </summary>
+        public async Task<SizeF?> DetectFinishedSizeFromContentAsync(string pdfPath, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+                return null;
+
+            int maxPagesToInspect = Math.Min(2, GetSourcePageCount(pdfPath) ?? 1);
+            for (int pageNum = 1; pageNum <= maxPagesToInspect; pageNum++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var page = PdfRegionTextExtractor.Read(pdfPath, pageNum, cancellationToken);
+                    page = await PitStopPopplerTextReader.RecoverAsync(pdfPath, page, cancellationToken).ConfigureAwait(false);
+                    var found = PitStopFinishedSizeService.FindExpectedSize(page.Lines.Select(line => line.Text));
+                    if (found.HasValue)
+                    {
+                        return found.Value;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Debug($"识别 PDF 内容成品尺寸失败 ({Path.GetFileName(pdfPath)} P{pageNum}): {ex.Message}");
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 按内容成品尺寸排序待合并文件列表
+        /// 已识别的排在前面（按宽 → 高 → 文件名），未识别的统一排在末尾
+        /// </summary>
+        public static List<PdfMergeFileItem> SortMergeItemsByFinishedSize(IEnumerable<PdfMergeFileItem> items, bool ascending = true)
+        {
+            if (items == null)
+                return new List<PdfMergeFileItem>();
+
+            var list = items.ToList();
+            int dir = ascending ? 1 : -1;
+
+            list.Sort((a, b) =>
+            {
+                bool hasA = a.FinishedSize.HasValue;
+                bool hasB = b.FinishedSize.HasValue;
+
+                if (hasA && !hasB) return -1;
+                if (!hasA && hasB) return 1;
+                if (!hasA && !hasB)
+                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+
+                // 按宽比较（保留 0.1mm 容差，避免浮点微差拆散同尺寸组）
+                double diffW = a.FinishedSize.Value.Width - b.FinishedSize.Value.Width;
+                if (Math.Abs(diffW) > 0.1)
+                    return (diffW < 0 ? -1 : 1) * dir;
+
+                double diffH = a.FinishedSize.Value.Height - b.FinishedSize.Value.Height;
+                if (Math.Abs(diffH) > 0.1)
+                    return (diffH < 0 ? -1 : 1) * dir;
+
+                return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+            });
+
+            return list;
+        }
+
+        /// <summary>
+        /// 使用 iText 9 按顺序将多个 PDF 合并为一个大 PDF，并自动写入双保险合并账本（PDF 内嵌属性 + 本地历史记录）
+        /// </summary>
+        public PdfMergeResult MergePdfFiles(
+            List<PdfMergeFileItem> sourceItems,
+            string outputPdfPath,
+            CancellationToken cancellationToken = default,
+            Action<int, int, string> progressCallback = null,
+            string manifestStorePath = null)
+        {
+            var result = new PdfMergeResult();
+
+            if (sourceItems == null || sourceItems.Count == 0)
+            {
+                result.ErrorMessage = "待合并的 PDF 列表为空";
+                return result;
+            }
+
+            if (string.IsNullOrWhiteSpace(outputPdfPath))
+            {
+                result.ErrorMessage = "输出文件路径为空";
+                return result;
+            }
+
+            string finalOutputPath = null;
+            try
+            {
+                string outputDir = Path.GetDirectoryName(outputPdfPath);
+                if (!string.IsNullOrEmpty(outputDir) && !Directory.Exists(outputDir))
+                {
+                    Directory.CreateDirectory(outputDir);
+                }
+
+                // 避免覆盖已有同名文件
+                finalOutputPath = GetUniqueFilePath(outputPdfPath);
+                var manifestItems = new List<SplitFileInfo>();
+                int totalPages = 0;
+                int totalCount = sourceItems.Count;
+
+                LogHelper.Info($"开始合并 PDF - 文件数: {totalCount}, 目标: {finalOutputPath}");
+
+                using (var writer = new PdfWriter(finalOutputPath))
+                using (var mergedDoc = new PdfDocument(writer))
+                {
+                    for (int i = 0; i < totalCount; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        var item = sourceItems[i];
+                        if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+                        {
+                            throw new FileNotFoundException($"待合并的源文件不存在: {item.FileName}", item.FilePath);
+                        }
+
+                        using (var srcStream = new FileStream(item.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var reader = new PdfReader(srcStream))
+                        using (var srcDoc = new PdfDocument(reader))
+                        {
+                            int pageCount = srcDoc.GetNumberOfPages();
+                            if (pageCount <= 0)
+                                continue;
+
+                            srcDoc.CopyPagesTo(1, pageCount, mergedDoc);
+                            totalPages += pageCount;
+
+                            manifestItems.Add(new SplitFileInfo
+                            {
+                                FileName = string.IsNullOrWhiteSpace(item.FileName)
+                                    ? Path.GetFileName(item.FilePath)
+                                    : item.FileName,
+                                PageCount = pageCount
+                            });
+
+                            progressCallback?.Invoke(i + 1, totalCount, $"已合并 ({i + 1}/{totalCount}): {item.FileName}");
+                        }
+                    }
+
+                    // 构造合并账本并写入 PDF 自定义属性
+                    var manifest = new PdfMergeManifest
+                    {
+                        MergedFilePath = finalOutputPath,
+                        MergedFileName = Path.GetFileName(finalOutputPath),
+                        CreatedAt = DateTime.Now,
+                        TotalPages = totalPages,
+                        Items = manifestItems
+                    };
+
+                    mergedDoc.GetDocumentInfo().SetMoreInfo(
+                        PdfMergeManifestHelper.PdfMetadataKey,
+                        PdfMergeManifestHelper.SerializeManifest(manifest));
+
+                    mergedDoc.Close();
+
+                    // 同时写入本地历史记录（双保险）
+                    PdfMergeManifestHelper.SaveToLocalStore(manifest, manifestStorePath);
+
+                    result.Success = true;
+                    result.OutputPath = finalOutputPath;
+                    result.TotalPages = totalPages;
+                    result.MergedFileCount = manifestItems.Count;
+                    result.Manifest = manifest;
+                }
+
+                LogHelper.Info($"PDF 合并完成 - 输出: {result.OutputPath}, 合并文件数: {result.MergedFileCount}, 总页数: {result.TotalPages}");
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                LogHelper.Info("PDF 合并操作已取消");
+                try
+                {
+                    if (!string.IsNullOrEmpty(finalOutputPath) && File.Exists(finalOutputPath))
+                        File.Delete(finalOutputPath);
+                }
+                catch (Exception) { }
+                throw;
+            }
+            catch (Exception ex)
+            {
+                result.ErrorMessage = ex.Message;
+                LogHelper.Error($"PDF 合并失败: {ex.Message}");
+                return result;
             }
         }
 

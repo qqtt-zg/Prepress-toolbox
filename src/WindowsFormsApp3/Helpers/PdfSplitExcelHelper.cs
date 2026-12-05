@@ -231,8 +231,9 @@ namespace WindowsFormsApp3.Helpers
                     // 简单解析CSV（支持基本逗号分隔）
                     var columns = ParseCsvLine(line);
 
-                    int maxIndex = Math.Max(Math.Max(fileNameColumnIndex, pageCountColumnIndex), Math.Max(orderNumberColumnIndex, quantityColumnIndex));
-                    if (columns.Count <= maxIndex)
+                    // 仅强制要求文件名列和页数列存在，订单号和数量列为可选（兼容 2 列 CSV）
+                    int requiredMaxIndex = Math.Max(fileNameColumnIndex, pageCountColumnIndex);
+                    if (columns.Count <= requiredMaxIndex)
                         continue;
 
                     string fileName = columns[fileNameColumnIndex].Trim();
