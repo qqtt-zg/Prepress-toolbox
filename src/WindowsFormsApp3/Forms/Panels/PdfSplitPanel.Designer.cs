@@ -1,8 +1,58 @@
+using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace WindowsFormsApp3.Forms.Panels
 {
+    /// <summary>
+    /// 轻量圆角边框卡片容器（让 WinForms 面板具备清晰层次感并兼容浅/深色主题）
+    /// </summary>
+    internal class CleanCardPanel : Panel
+    {
+        public Color BorderColor { get; set; } = Color.FromArgb(226, 232, 240);
+        public int CornerRadius { get; set; } = 8;
+        public bool DashedBorder { get; set; }
+
+        public CleanCardPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.White;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var path = BuildRoundPath(rect, CornerRadius))
+            using (var pen = new Pen(BorderColor, DashedBorder ? 1.5f : 1f))
+            {
+                if (DashedBorder)
+                    pen.DashStyle = DashStyle.Dash;
+                e.Graphics.DrawPath(pen, path);
+            }
+        }
+
+        private static GraphicsPath BuildRoundPath(Rectangle rect, int radius)
+        {
+            var path = new GraphicsPath();
+            int d = Math.Max(2, radius * 2);
+            if (rect.Width < d || rect.Height < d)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
     partial class PdfSplitPanel
     {
         /// <summary>
@@ -27,20 +77,24 @@ namespace WindowsFormsApp3.Forms.Panels
         private void InitializeComponent()
         {
             this._modeHeaderPanel = new System.Windows.Forms.Panel();
+            this._modeSegmentWrap = new CleanCardPanel();
             this._modeButtonFlow = new System.Windows.Forms.FlowLayoutPanel();
             this._btnModeMerge = new AntdUI.Button();
             this._btnModeSplit = new AntdUI.Button();
             this._lblTopHint = new AntdUI.Label();
+            this._headerDivider = new System.Windows.Forms.Panel();
 
-            // 合并视图控件
+            // ==================== 合并视图控件 ====================
             this._mergePagePanel = new System.Windows.Forms.Panel();
-            this._mergeResultBanner = new System.Windows.Forms.Panel();
+
+            this._mergeResultBanner = new CleanCardPanel();
             this._lblMergeResultInfo = new AntdUI.Label();
             this._mergeResultActionsFlow = new System.Windows.Forms.FlowLayoutPanel();
             this._btnOpenMergedFile = new AntdUI.Button();
             this._btnOpenMergedFolder = new AntdUI.Button();
             this._btnGoToSplitAfterMerge = new AntdUI.Button();
 
+            this._mergeMainCard = new CleanCardPanel();
             this._mergeToolbarPanel = new System.Windows.Forms.Panel();
             this._mergeToolbarFlow = new System.Windows.Forms.FlowLayoutPanel();
             this._btnAddMergePdfs = new AntdUI.Button();
@@ -52,9 +106,11 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnRemoveMerge = new AntdUI.Button();
             this._btnClearMerge = new AntdUI.Button();
             this._lblMergeStats = new AntdUI.Label();
+            this._mergeToolbarDivider = new System.Windows.Forms.Panel();
 
             this._mergeGridContainer = new System.Windows.Forms.Panel();
             this._dgvMerge = new Krypton.Toolkit.KryptonDataGridView();
+            this._mergeEmptyCard = new CleanCardPanel();
             this._lblMergeEmptyHint = new AntdUI.Label();
             this.ColumnMergeIndex = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.ColumnMergeFileName = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -63,6 +119,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this.ColumnMergePageCount = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.ColumnMergeRange = new System.Windows.Forms.DataGridViewTextBoxColumn();
 
+            this._mergeOutputDivider = new System.Windows.Forms.Panel();
             this._mergeOutputPanel = new System.Windows.Forms.TableLayoutPanel();
             this._lblMergeFileNameTitle = new AntdUI.Label();
             this._txtMergeOutputName = new AntdUI.Input();
@@ -70,24 +127,26 @@ namespace WindowsFormsApp3.Forms.Panels
             this._txtMergeOutputDir = new AntdUI.Input();
             this._btnChangeMergeDir = new AntdUI.Button();
 
+            this._mergeBottomCard = new CleanCardPanel();
             this._mergeBottomPanel = new System.Windows.Forms.TableLayoutPanel();
             this._btnExecuteMerge = new AntdUI.Button();
             this._btnCancelMerge = new AntdUI.Button();
             this._mergeProgressBar = new AntdUI.Progress();
             this._lblMergeStatus = new AntdUI.Label();
 
-            // 拆分视图控件
+            // ==================== 拆分视图控件 ====================
             this._splitPagePanel = new System.Windows.Forms.Panel();
             this._splitTopContainer = new System.Windows.Forms.Panel();
 
+            this._splitSourceCard = new CleanCardPanel();
             this._splitSourcePanel = new System.Windows.Forms.TableLayoutPanel();
-            this._lblPdfIcon = new AntdUI.Label();
             this._lblPdf = new AntdUI.Label();
             this._txtPdfPath = new AntdUI.Input();
             this._btnBrowsePdf = new AntdUI.Button();
             this._lblSourcePageCount = new AntdUI.Label();
             this._lblAutoMatched = new AntdUI.Label();
 
+            this._splitRenameCard = new CleanCardPanel();
             this._splitRenamePanel = new System.Windows.Forms.FlowLayoutPanel();
             this._lblRenameTitle = new AntdUI.Label();
             this._lblPrefix = new AntdUI.Label();
@@ -103,7 +162,9 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnPresetSuffix = new AntdUI.Button();
             this._btnPresetImpose = new AntdUI.Button();
 
+            this._splitGridCard = new CleanCardPanel();
             this._toolbarRow = new System.Windows.Forms.FlowLayoutPanel();
+            this._splitToolbarDivider = new System.Windows.Forms.Panel();
             this._btnPaste = new AntdUI.Button();
             this._btnBrowseExcel = new AntdUI.Button();
             this._btnAddRow = new AntdUI.Button();
@@ -119,6 +180,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this.ColumnStartPage = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.ColumnEndPage = new System.Windows.Forms.DataGridViewTextBoxColumn();
 
+            this._splitBottomCard = new CleanCardPanel();
             this._bottomPanel = new System.Windows.Forms.TableLayoutPanel();
             this._lblSplitOutMode = new AntdUI.Label();
             this._cmbSplitOutputMode = new AntdUI.Select();
@@ -128,133 +190,176 @@ namespace WindowsFormsApp3.Forms.Panels
             this._lblStatus = new AntdUI.Label();
 
             this._modeHeaderPanel.SuspendLayout();
+            this._modeSegmentWrap.SuspendLayout();
             this._modeButtonFlow.SuspendLayout();
             this._mergePagePanel.SuspendLayout();
             this._mergeResultBanner.SuspendLayout();
             this._mergeResultActionsFlow.SuspendLayout();
+            this._mergeMainCard.SuspendLayout();
             this._mergeToolbarPanel.SuspendLayout();
             this._mergeToolbarFlow.SuspendLayout();
             this._mergeGridContainer.SuspendLayout();
+            this._mergeEmptyCard.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this._dgvMerge)).BeginInit();
             this._mergeOutputPanel.SuspendLayout();
+            this._mergeBottomCard.SuspendLayout();
             this._mergeBottomPanel.SuspendLayout();
             this._splitPagePanel.SuspendLayout();
             this._splitTopContainer.SuspendLayout();
+            this._splitSourceCard.SuspendLayout();
             this._splitSourcePanel.SuspendLayout();
+            this._splitRenameCard.SuspendLayout();
             this._splitRenamePanel.SuspendLayout();
+            this._splitGridCard.SuspendLayout();
             this._toolbarRow.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this._dgvPreview)).BeginInit();
+            this._splitBottomCard.SuspendLayout();
             this._bottomPanel.SuspendLayout();
             this.SuspendLayout();
 
-            // =================================================================
-            // 1. 顶部模式切换栏（1 合并 PDF / 2 拆分 PDF）
-            // =================================================================
-            this._modeHeaderPanel.Dock = System.Windows.Forms.DockStyle.Top;
-            this._modeHeaderPanel.Height = 52;
-            this._modeHeaderPanel.Padding = new System.Windows.Forms.Padding(16, 8, 16, 8);
-            this._modeHeaderPanel.BackColor = System.Drawing.Color.White;
-            this._modeHeaderPanel.Controls.Add(this._lblTopHint);
-            this._modeHeaderPanel.Controls.Add(this._modeButtonFlow);
+            Color canvasBg = Color.FromArgb(244, 246, 250);
+            Color subtleBg = Color.FromArgb(248, 250, 252);
+            Color dividerColor = Color.FromArgb(229, 233, 240);
+            Color mutedText = Color.FromArgb(100, 116, 139);
 
-            this._modeButtonFlow.Dock = System.Windows.Forms.DockStyle.Left;
-            this._modeButtonFlow.AutoSize = true;
+            // =================================================================
+            // 1. 顶部栏（浅灰胶囊分段切换 + 底部分割线）
+            // =================================================================
+            this._modeHeaderPanel.Dock = DockStyle.Top;
+            this._modeHeaderPanel.Height = 56;
+            this._modeHeaderPanel.BackColor = Color.White;
+            this._modeHeaderPanel.Padding = new Padding(16, 9, 16, 9);
+            this._modeHeaderPanel.Controls.Add(this._lblTopHint);
+            this._modeHeaderPanel.Controls.Add(this._modeSegmentWrap);
+
+            this._headerDivider.Dock = DockStyle.Top;
+            this._headerDivider.Height = 1;
+            this._headerDivider.BackColor = dividerColor;
+
+            this._modeSegmentWrap.Dock = DockStyle.Left;
+            this._modeSegmentWrap.Width = 270;
+            this._modeSegmentWrap.BackColor = Color.FromArgb(241, 245, 249);
+            this._modeSegmentWrap.BorderColor = Color.FromArgb(226, 232, 240);
+            this._modeSegmentWrap.CornerRadius = 8;
+            this._modeSegmentWrap.Padding = new Padding(3);
+            this._modeSegmentWrap.Controls.Add(this._modeButtonFlow);
+
+            this._modeButtonFlow.Dock = DockStyle.Fill;
             this._modeButtonFlow.WrapContents = false;
-            this._modeButtonFlow.FlowDirection = System.Windows.Forms.FlowDirection.LeftToRight;
+            this._modeButtonFlow.BackColor = Color.Transparent;
             this._modeButtonFlow.Controls.Add(this._btnModeMerge);
             this._modeButtonFlow.Controls.Add(this._btnModeSplit);
 
             this._btnModeMerge.Name = "_btnModeMerge";
             this._btnModeMerge.Text = "1. 合并 PDF";
             this._btnModeMerge.IconSvg = "MergeCellsOutlined";
-            this._btnModeMerge.Size = new System.Drawing.Size(134, 34);
-            this._btnModeMerge.Margin = new System.Windows.Forms.Padding(0, 0, 8, 0);
+            this._btnModeMerge.Size = new Size(128, 30);
+            this._btnModeMerge.Margin = new Padding(0, 0, 4, 0);
             this._btnModeMerge.Type = AntdUI.TTypeMini.Primary;
-            this._btnModeMerge.Font = new System.Drawing.Font("微软雅黑", 9.5F, System.Drawing.FontStyle.Bold);
-            this._btnModeMerge.Click += new System.EventHandler(this.BtnModeMerge_Click);
+            this._btnModeMerge.BorderWidth = 0f;
+            this._btnModeMerge.Radius = 6;
+            this._btnModeMerge.Font = new Font("微软雅黑", 9.25F, FontStyle.Bold);
+            this._btnModeMerge.Click += new EventHandler(this.BtnModeMerge_Click);
 
             this._btnModeSplit.Name = "_btnModeSplit";
             this._btnModeSplit.Text = "2. 拆分 PDF";
             this._btnModeSplit.IconSvg = "ScissorOutlined";
-            this._btnModeSplit.Size = new System.Drawing.Size(134, 34);
-            this._btnModeSplit.Margin = new System.Windows.Forms.Padding(0, 0, 0, 0);
+            this._btnModeSplit.Size = new Size(128, 30);
+            this._btnModeSplit.Margin = new Padding(0);
             this._btnModeSplit.Type = AntdUI.TTypeMini.Default;
-            this._btnModeSplit.Font = new System.Drawing.Font("微软雅黑", 9.5F, System.Drawing.FontStyle.Bold);
-            this._btnModeSplit.Click += new System.EventHandler(this.BtnModeSplit_Click);
+            this._btnModeSplit.BorderWidth = 0f;
+            this._btnModeSplit.Radius = 6;
+            this._btnModeSplit.Font = new Font("微软雅黑", 9.25F, FontStyle.Bold);
+            this._btnModeSplit.Click += new EventHandler(this.BtnModeSplit_Click);
 
             this._lblTopHint.Name = "_lblTopHint";
-            this._lblTopHint.Dock = System.Windows.Forms.DockStyle.Fill;
+            this._lblTopHint.Dock = DockStyle.Fill;
             this._lblTopHint.Text = "支持直接将 PDF 拖入窗口";
-            this._lblTopHint.ForeColor = System.Drawing.Color.FromArgb(107, 114, 128);
-            this._lblTopHint.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
-            this._lblTopHint.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this._lblTopHint.ForeColor = mutedText;
+            this._lblTopHint.TextAlign = ContentAlignment.MiddleRight;
+            this._lblTopHint.Font = new Font("微软雅黑", 9F);
 
             // =================================================================
-            // 2. 合并 PDF 视图
+            // 2. 合并 PDF 视图（浅灰画布 + 白色卡片分层）
             // =================================================================
-            this._mergePagePanel.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._mergePagePanel.Padding = new System.Windows.Forms.Padding(14, 10, 14, 10);
-            this._mergePagePanel.Controls.Add(this._mergeGridContainer);
-            this._mergePagePanel.Controls.Add(this._mergeOutputPanel);
-            this._mergePagePanel.Controls.Add(this._mergeToolbarPanel);
+            this._mergePagePanel.Dock = DockStyle.Fill;
+            this._mergePagePanel.BackColor = canvasBg;
+            this._mergePagePanel.Padding = new Padding(14, 12, 14, 12);
+            this._mergePagePanel.Controls.Add(this._mergeMainCard);
+            this._mergePagePanel.Controls.Add(CreateVerticalGap(10, DockStyle.Top));
             this._mergePagePanel.Controls.Add(this._mergeResultBanner);
-            this._mergePagePanel.Controls.Add(this._mergeBottomPanel);
+            this._mergePagePanel.Controls.Add(CreateVerticalGap(10, DockStyle.Bottom));
+            this._mergePagePanel.Controls.Add(this._mergeBottomCard);
 
-            // 合并完成结果横幅（默认隐藏）
-            this._mergeResultBanner.Dock = System.Windows.Forms.DockStyle.Top;
-            this._mergeResultBanner.Height = 46;
+            // 2.1 合并完成轻量提示卡片（默认隐藏）
+            this._mergeResultBanner.Dock = DockStyle.Top;
+            this._mergeResultBanner.Height = 48;
             this._mergeResultBanner.Visible = false;
-            this._mergeResultBanner.BackColor = System.Drawing.Color.FromArgb(236, 253, 245);
-            this._mergeResultBanner.Padding = new System.Windows.Forms.Padding(12, 6, 10, 6);
+            this._mergeResultBanner.BackColor = Color.FromArgb(236, 253, 245);
+            this._mergeResultBanner.BorderColor = Color.FromArgb(167, 243, 208);
+            this._mergeResultBanner.CornerRadius = 8;
+            this._mergeResultBanner.Padding = new Padding(14, 8, 12, 8);
             this._mergeResultBanner.Controls.Add(this._lblMergeResultInfo);
             this._mergeResultBanner.Controls.Add(this._mergeResultActionsFlow);
 
-            this._mergeResultActionsFlow.Dock = System.Windows.Forms.DockStyle.Right;
+            this._mergeResultActionsFlow.Dock = DockStyle.Right;
             this._mergeResultActionsFlow.AutoSize = true;
             this._mergeResultActionsFlow.WrapContents = false;
-            this._mergeResultActionsFlow.BackColor = System.Drawing.Color.Transparent;
+            this._mergeResultActionsFlow.BackColor = Color.Transparent;
             this._mergeResultActionsFlow.Controls.Add(this._btnOpenMergedFile);
             this._mergeResultActionsFlow.Controls.Add(this._btnOpenMergedFolder);
             this._mergeResultActionsFlow.Controls.Add(this._btnGoToSplitAfterMerge);
 
-            this._btnOpenMergedFile.Name = "_btnOpenMergedFile";
-            this._btnOpenMergedFile.Text = "打开文件";
-            this._btnOpenMergedFile.IconSvg = "ExportOutlined";
-            this._btnOpenMergedFile.Size = new System.Drawing.Size(92, 30);
-            this._btnOpenMergedFile.Margin = new System.Windows.Forms.Padding(0, 2, 6, 0);
-            this._btnOpenMergedFile.Click += new System.EventHandler(this.BtnOpenMergedFile_Click);
+            StyleSecondaryButton(this._btnOpenMergedFile, "打开文件", "ExportOutlined", 92, 30);
+            this._btnOpenMergedFile.Margin = new Padding(0, 1, 6, 0);
+            this._btnOpenMergedFile.Click += new EventHandler(this.BtnOpenMergedFile_Click);
 
-            this._btnOpenMergedFolder.Name = "_btnOpenMergedFolder";
-            this._btnOpenMergedFolder.Text = "所在文件夹";
-            this._btnOpenMergedFolder.IconSvg = "FolderOpenOutlined";
-            this._btnOpenMergedFolder.Size = new System.Drawing.Size(104, 30);
-            this._btnOpenMergedFolder.Margin = new System.Windows.Forms.Padding(0, 2, 6, 0);
-            this._btnOpenMergedFolder.Click += new System.EventHandler(this.BtnOpenMergedFolder_Click);
+            StyleSecondaryButton(this._btnOpenMergedFolder, "所在文件夹", "FolderOpenOutlined", 104, 30);
+            this._btnOpenMergedFolder.Margin = new Padding(0, 1, 6, 0);
+            this._btnOpenMergedFolder.Click += new EventHandler(this.BtnOpenMergedFolder_Click);
 
             this._btnGoToSplitAfterMerge.Name = "_btnGoToSplitAfterMerge";
             this._btnGoToSplitAfterMerge.Text = "去拆分 →";
-            this._btnGoToSplitAfterMerge.Type = AntdUI.TTypeMini.Primary;
-            this._btnGoToSplitAfterMerge.Size = new System.Drawing.Size(92, 30);
-            this._btnGoToSplitAfterMerge.Margin = new System.Windows.Forms.Padding(0, 2, 0, 0);
-            this._btnGoToSplitAfterMerge.Click += new System.EventHandler(this.BtnGoToSplitAfterMerge_Click);
+            this._btnGoToSplitAfterMerge.Type = AntdUI.TTypeMini.Success;
+            this._btnGoToSplitAfterMerge.Radius = 6;
+            this._btnGoToSplitAfterMerge.Size = new Size(88, 30);
+            this._btnGoToSplitAfterMerge.Margin = new Padding(0, 1, 0, 0);
+            this._btnGoToSplitAfterMerge.Click += new EventHandler(this.BtnGoToSplitAfterMerge_Click);
 
             this._lblMergeResultInfo.Name = "_lblMergeResultInfo";
-            this._lblMergeResultInfo.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblMergeResultInfo.ForeColor = System.Drawing.Color.FromArgb(4, 120, 87);
-            this._lblMergeResultInfo.Font = new System.Drawing.Font("微软雅黑", 9F, System.Drawing.FontStyle.Bold);
-            this._lblMergeResultInfo.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblMergeResultInfo.Dock = DockStyle.Fill;
+            this._lblMergeResultInfo.ForeColor = Color.FromArgb(4, 120, 87);
+            this._lblMergeResultInfo.Font = new Font("微软雅黑", 9F, FontStyle.Bold);
+            this._lblMergeResultInfo.TextAlign = ContentAlignment.MiddleLeft;
             this._lblMergeResultInfo.Text = "合并完成";
 
-            // 合并工具栏
-            this._mergeToolbarPanel.Dock = System.Windows.Forms.DockStyle.Top;
-            this._mergeToolbarPanel.Height = 44;
-            this._mergeToolbarPanel.Padding = new System.Windows.Forms.Padding(0, 6, 0, 6);
+            // 2.2 合并核心主卡片（工具栏 + 表格 + 合并输出条）
+            this._mergeMainCard.Dock = DockStyle.Fill;
+            this._mergeMainCard.BackColor = Color.White;
+            this._mergeMainCard.BorderColor = Color.FromArgb(226, 232, 240);
+            this._mergeMainCard.CornerRadius = 8;
+            this._mergeMainCard.Padding = new Padding(1);
+            this._mergeMainCard.Controls.Add(this._mergeGridContainer);
+            this._mergeMainCard.Controls.Add(this._mergeToolbarDivider);
+            this._mergeMainCard.Controls.Add(this._mergeToolbarPanel);
+            this._mergeMainCard.Controls.Add(this._mergeOutputDivider);
+            this._mergeMainCard.Controls.Add(this._mergeOutputPanel);
+
+            this._mergeToolbarPanel.Dock = DockStyle.Top;
+            this._mergeToolbarPanel.Height = 48;
+            this._mergeToolbarPanel.BackColor = Color.White;
+            this._mergeToolbarPanel.Padding = new Padding(12, 8, 12, 8);
             this._mergeToolbarPanel.Controls.Add(this._lblMergeStats);
             this._mergeToolbarPanel.Controls.Add(this._mergeToolbarFlow);
 
-            this._mergeToolbarFlow.Dock = System.Windows.Forms.DockStyle.Left;
+            this._mergeToolbarDivider.Dock = DockStyle.Top;
+            this._mergeToolbarDivider.Height = 1;
+            this._mergeToolbarDivider.BackColor = dividerColor;
+
+            this._mergeToolbarFlow.Dock = DockStyle.Left;
             this._mergeToolbarFlow.AutoSize = true;
             this._mergeToolbarFlow.WrapContents = false;
+            this._mergeToolbarFlow.BackColor = Color.Transparent;
             this._mergeToolbarFlow.Controls.Add(this._btnAddMergePdfs);
             this._mergeToolbarFlow.Controls.Add(this._btnDetectFinishedSize);
             this._mergeToolbarFlow.Controls.Add(this._btnSortByFinishedSize);
@@ -264,86 +369,73 @@ namespace WindowsFormsApp3.Forms.Panels
             this._mergeToolbarFlow.Controls.Add(this._btnRemoveMerge);
             this._mergeToolbarFlow.Controls.Add(this._btnClearMerge);
 
-            this._btnAddMergePdfs.Name = "_btnAddMergePdfs";
-            this._btnAddMergePdfs.Text = "添加 PDF";
-            this._btnAddMergePdfs.IconSvg = "PlusOutlined";
-            this._btnAddMergePdfs.Type = AntdUI.TTypeMini.Primary;
-            this._btnAddMergePdfs.Size = new System.Drawing.Size(104, 30);
-            this._btnAddMergePdfs.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnAddMergePdfs.Click += new System.EventHandler(this.BtnAddMergePdfs_Click);
+            StyleSoftPrimaryButton(this._btnAddMergePdfs, "添加 PDF", "PlusOutlined", 98, 30);
+            this._btnAddMergePdfs.Margin = new Padding(0, 0, 6, 0);
+            this._btnAddMergePdfs.Click += new EventHandler(this.BtnAddMergePdfs_Click);
 
-            this._btnDetectFinishedSize.Name = "_btnDetectFinishedSize";
-            this._btnDetectFinishedSize.Text = "识别成品尺寸";
-            this._btnDetectFinishedSize.IconSvg = "ScanOutlined";
-            this._btnDetectFinishedSize.Size = new System.Drawing.Size(124, 30);
-            this._btnDetectFinishedSize.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnDetectFinishedSize.Click += new System.EventHandler(this.BtnDetectFinishedSize_Click);
+            StyleSecondaryButton(this._btnDetectFinishedSize, "识别成品尺寸", "ScanOutlined", 118, 30);
+            this._btnDetectFinishedSize.Margin = new Padding(0, 0, 6, 0);
+            this._btnDetectFinishedSize.Click += new EventHandler(this.BtnDetectFinishedSize_Click);
 
             // 按成品尺寸排序按钮：初始隐藏，点击「识别成品尺寸」后显示
-            this._btnSortByFinishedSize.Name = "_btnSortByFinishedSize";
-            this._btnSortByFinishedSize.Text = "按成品尺寸排序";
-            this._btnSortByFinishedSize.IconSvg = "SortAscendingOutlined";
-            this._btnSortByFinishedSize.Size = new System.Drawing.Size(134, 30);
-            this._btnSortByFinishedSize.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
+            StyleSecondaryButton(this._btnSortByFinishedSize, "按成品尺寸排序", "SortAscendingOutlined", 136, 30);
+            this._btnSortByFinishedSize.Margin = new Padding(0, 0, 6, 0);
             this._btnSortByFinishedSize.Visible = false;
-            this._btnSortByFinishedSize.Click += new System.EventHandler(this.BtnSortByFinishedSize_Click);
+            this._btnSortByFinishedSize.Click += new EventHandler(this.BtnSortByFinishedSize_Click);
 
-            this._btnSortByName.Name = "_btnSortByName";
-            this._btnSortByName.Text = "按名称";
-            this._btnSortByName.IconSvg = "OrderedListOutlined";
-            this._btnSortByName.Size = new System.Drawing.Size(82, 30);
-            this._btnSortByName.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnSortByName.Click += new System.EventHandler(this.BtnSortByName_Click);
+            StyleSecondaryButton(this._btnSortByName, "按名称", null, 68, 30);
+            this._btnSortByName.Margin = new Padding(0, 0, 6, 0);
+            this._btnSortByName.Click += new EventHandler(this.BtnSortByName_Click);
 
-            this._btnMoveUpMerge.Name = "_btnMoveUpMerge";
-            this._btnMoveUpMerge.Text = "上移";
-            this._btnMoveUpMerge.Size = new System.Drawing.Size(56, 30);
-            this._btnMoveUpMerge.Margin = new System.Windows.Forms.Padding(0, 0, 4, 0);
-            this._btnMoveUpMerge.Click += new System.EventHandler(this.BtnMoveUpMerge_Click);
+            StyleSecondaryButton(this._btnMoveUpMerge, "↑", null, 34, 30);
+            this._btnMoveUpMerge.Margin = new Padding(0, 0, 4, 0);
+            this._btnMoveUpMerge.Click += new EventHandler(this.BtnMoveUpMerge_Click);
 
-            this._btnMoveDownMerge.Name = "_btnMoveDownMerge";
-            this._btnMoveDownMerge.Text = "下移";
-            this._btnMoveDownMerge.Size = new System.Drawing.Size(56, 30);
-            this._btnMoveDownMerge.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnMoveDownMerge.Click += new System.EventHandler(this.BtnMoveDownMerge_Click);
+            StyleSecondaryButton(this._btnMoveDownMerge, "↓", null, 34, 30);
+            this._btnMoveDownMerge.Margin = new Padding(0, 0, 6, 0);
+            this._btnMoveDownMerge.Click += new EventHandler(this.BtnMoveDownMerge_Click);
 
-            this._btnRemoveMerge.Name = "_btnRemoveMerge";
-            this._btnRemoveMerge.Text = "移除";
-            this._btnRemoveMerge.IconSvg = "DeleteOutlined";
-            this._btnRemoveMerge.Size = new System.Drawing.Size(74, 30);
-            this._btnRemoveMerge.Margin = new System.Windows.Forms.Padding(0, 0, 4, 0);
-            this._btnRemoveMerge.Click += new System.EventHandler(this.BtnRemoveMerge_Click);
+            StyleSecondaryButton(this._btnRemoveMerge, "移除", null, 58, 30);
+            this._btnRemoveMerge.Margin = new Padding(0, 0, 4, 0);
+            this._btnRemoveMerge.Click += new EventHandler(this.BtnRemoveMerge_Click);
 
-            this._btnClearMerge.Name = "_btnClearMerge";
-            this._btnClearMerge.Text = "清空";
-            this._btnClearMerge.Size = new System.Drawing.Size(60, 30);
-            this._btnClearMerge.Margin = new System.Windows.Forms.Padding(0, 0, 0, 0);
-            this._btnClearMerge.Click += new System.EventHandler(this.BtnClearMerge_Click);
+            StyleSecondaryButton(this._btnClearMerge, "清空", null, 58, 30);
+            this._btnClearMerge.Margin = new Padding(0);
+            this._btnClearMerge.Click += new EventHandler(this.BtnClearMerge_Click);
 
             this._lblMergeStats.Name = "_lblMergeStats";
-            this._lblMergeStats.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblMergeStats.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
-            this._lblMergeStats.ForeColor = System.Drawing.Color.FromArgb(100, 116, 139);
-            this._lblMergeStats.Font = new System.Drawing.Font("微软雅黑", 9F);
+            this._lblMergeStats.Dock = DockStyle.Fill;
+            this._lblMergeStats.TextAlign = ContentAlignment.MiddleRight;
+            this._lblMergeStats.ForeColor = mutedText;
+            this._lblMergeStats.Font = new Font("微软雅黑", 8.75F);
             this._lblMergeStats.Text = "0 个文件 · 共 0 页";
 
-            // 合并表格容器（包含空状态引导文字 + 表格）
-            this._mergeGridContainer.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._mergeGridContainer.Controls.Add(this._lblMergeEmptyHint);
+            // 合并表格容器
+            this._mergeGridContainer.Dock = DockStyle.Fill;
+            this._mergeGridContainer.BackColor = Color.White;
+            this._mergeGridContainer.Controls.Add(this._mergeEmptyCard);
             this._mergeGridContainer.Controls.Add(this._dgvMerge);
 
+            this._mergeEmptyCard.Dock = DockStyle.Fill;
+            this._mergeEmptyCard.BackColor = Color.FromArgb(248, 251, 255);
+            this._mergeEmptyCard.BorderColor = Color.FromArgb(147, 197, 253);
+            this._mergeEmptyCard.DashedBorder = true;
+            this._mergeEmptyCard.CornerRadius = 10;
+            this._mergeEmptyCard.Padding = new Padding(24);
+            this._mergeEmptyCard.Controls.Add(this._lblMergeEmptyHint);
+
             this._lblMergeEmptyHint.Name = "_lblMergeEmptyHint";
-            this._lblMergeEmptyHint.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblMergeEmptyHint.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
-            this._lblMergeEmptyHint.ForeColor = System.Drawing.Color.FromArgb(120, 130, 145);
-            this._lblMergeEmptyHint.Font = new System.Drawing.Font("微软雅黑", 10.5F);
-            this._lblMergeEmptyHint.Text = "将需要一起用 PitStop 处理的多个 PDF 拖到这里，或点击上方「添加 PDF」\r\n合并时会自动记住每个文件的原文件名和页数，处理完回来即可一键拆回";
+            this._lblMergeEmptyHint.Dock = DockStyle.Fill;
+            this._lblMergeEmptyHint.TextAlign = ContentAlignment.MiddleCenter;
+            this._lblMergeEmptyHint.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblMergeEmptyHint.Font = new Font("微软雅黑", 10F);
+            this._lblMergeEmptyHint.Text = "将需要一起用 PitStop 处理的多个 PDF 拖到这里，或点击上方「添加 PDF」\r\n\r\n合并时会自动记住原文件名和页数；如需按内容成品尺寸排序归类，可点击「识别成品尺寸」";
 
             ConfigureGridStyle(this._dgvMerge);
             this._dgvMerge.Name = "_dgvMerge";
             this._dgvMerge.ReadOnly = true;
-            this._dgvMerge.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._dgvMerge.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[]
+            this._dgvMerge.Dock = DockStyle.Fill;
+            this._dgvMerge.Columns.AddRange(new DataGridViewColumn[]
             {
                 this.ColumnMergeIndex,
                 this.ColumnMergeFileName,
@@ -356,95 +448,123 @@ namespace WindowsFormsApp3.Forms.Panels
             this.ColumnMergeIndex.Name = "ColumnMergeIndex";
             this.ColumnMergeIndex.HeaderText = "顺序";
             this.ColumnMergeIndex.ReadOnly = true;
-            this.ColumnMergeIndex.Width = 56;
-            this.ColumnMergeIndex.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeIndex.Width = 54;
+            this.ColumnMergeIndex.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergeIndex.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergeIndex.SortMode = DataGridViewColumnSortMode.NotSortable;
 
             this.ColumnMergeFileName.Name = "ColumnMergeFileName";
-            this.ColumnMergeFileName.HeaderText = "原文件名（支持直接拖入追加 PDF）";
+            this.ColumnMergeFileName.HeaderText = "原文件名（支持直接拖入追加）";
             this.ColumnMergeFileName.ReadOnly = true;
-            this.ColumnMergeFileName.AutoSizeMode = System.Windows.Forms.DataGridViewAutoSizeColumnMode.Fill;
-            this.ColumnMergeFileName.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeFileName.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            this.ColumnMergeFileName.SortMode = DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeFileName.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            this.ColumnMergeFileName.DefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
+            this.ColumnMergeFileName.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            this.ColumnMergeFileName.HeaderCell.Style.Padding = new Padding(12, 0, 0, 0);
 
             this.ColumnMergePageSize.Name = "ColumnMergePageSize";
             this.ColumnMergePageSize.HeaderText = "页面尺寸";
             this.ColumnMergePageSize.ReadOnly = true;
-            this.ColumnMergePageSize.Width = 122;
-            this.ColumnMergePageSize.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergePageSize.Width = 118;
+            this.ColumnMergePageSize.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergePageSize.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergePageSize.SortMode = DataGridViewColumnSortMode.NotSortable;
 
             // 成品尺寸列默认隐藏，只有点击「识别成品尺寸」后才显示
             this.ColumnMergeFinishedSize.Name = "ColumnMergeFinishedSize";
             this.ColumnMergeFinishedSize.HeaderText = "成品尺寸 (内容) ⇅";
             this.ColumnMergeFinishedSize.ReadOnly = true;
-            this.ColumnMergeFinishedSize.Width = 142;
+            this.ColumnMergeFinishedSize.Width = 138;
             this.ColumnMergeFinishedSize.Visible = false;
-            this.ColumnMergeFinishedSize.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.Programmatic;
+            this.ColumnMergeFinishedSize.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergeFinishedSize.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergeFinishedSize.SortMode = DataGridViewColumnSortMode.Programmatic;
 
             this.ColumnMergePageCount.Name = "ColumnMergePageCount";
             this.ColumnMergePageCount.HeaderText = "页数";
             this.ColumnMergePageCount.ReadOnly = true;
-            this.ColumnMergePageCount.Width = 70;
-            this.ColumnMergePageCount.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergePageCount.Width = 68;
+            this.ColumnMergePageCount.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergePageCount.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergePageCount.SortMode = DataGridViewColumnSortMode.NotSortable;
 
             this.ColumnMergeRange.Name = "ColumnMergeRange";
             this.ColumnMergeRange.HeaderText = "合并后页码";
             this.ColumnMergeRange.ReadOnly = true;
-            this.ColumnMergeRange.Width = 108;
-            this.ColumnMergeRange.SortMode = System.Windows.Forms.DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeRange.Width = 104;
+            this.ColumnMergeRange.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergeRange.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnMergeRange.SortMode = DataGridViewColumnSortMode.NotSortable;
 
-            // 合并输出设置条
-            this._mergeOutputPanel.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this._mergeOutputPanel.Height = 42;
-            this._mergeOutputPanel.Padding = new System.Windows.Forms.Padding(4, 6, 4, 4);
+            // 合并输出条（嵌入主卡片底部，微灰底区分）
+            this._mergeOutputDivider.Dock = DockStyle.Bottom;
+            this._mergeOutputDivider.Height = 1;
+            this._mergeOutputDivider.BackColor = dividerColor;
+
+            this._mergeOutputPanel.Dock = DockStyle.Bottom;
+            this._mergeOutputPanel.Height = 46;
+            this._mergeOutputPanel.BackColor = subtleBg;
+            this._mergeOutputPanel.Padding = new Padding(12, 7, 12, 7);
             this._mergeOutputPanel.ColumnCount = 5;
             this._mergeOutputPanel.RowCount = 1;
-            this._mergeOutputPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 80F));
-            this._mergeOutputPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 230F));
-            this._mergeOutputPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 64F));
-            this._mergeOutputPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this._mergeOutputPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 76F));
-            this._mergeOutputPanel.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 236F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 68F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74F));
+            this._mergeOutputPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             this._mergeOutputPanel.Controls.Add(this._lblMergeFileNameTitle, 0, 0);
             this._mergeOutputPanel.Controls.Add(this._txtMergeOutputName, 1, 0);
             this._mergeOutputPanel.Controls.Add(this._lblMergeDirTitle, 2, 0);
             this._mergeOutputPanel.Controls.Add(this._txtMergeOutputDir, 3, 0);
             this._mergeOutputPanel.Controls.Add(this._btnChangeMergeDir, 4, 0);
 
-            this._lblMergeFileNameTitle.Text = "合并文件名:";
-            this._lblMergeFileNameTitle.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblMergeFileNameTitle.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblMergeFileNameTitle.Text = "合并文件名";
+            this._lblMergeFileNameTitle.Dock = DockStyle.Fill;
+            this._lblMergeFileNameTitle.ForeColor = Color.FromArgb(51, 65, 85);
+            this._lblMergeFileNameTitle.TextAlign = ContentAlignment.MiddleLeft;
 
             this._txtMergeOutputName.Name = "_txtMergeOutputName";
-            this._txtMergeOutputName.Dock = System.Windows.Forms.DockStyle.Fill;
+            this._txtMergeOutputName.Dock = DockStyle.Fill;
             this._txtMergeOutputName.PlaceholderText = "例如：合批待处理.pdf";
-            this._txtMergeOutputName.Margin = new System.Windows.Forms.Padding(0, 1, 12, 1);
+            this._txtMergeOutputName.Radius = 6;
+            this._txtMergeOutputName.Margin = new Padding(0, 1, 14, 1);
 
-            this._lblMergeDirTitle.Text = "保存到:";
-            this._lblMergeDirTitle.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblMergeDirTitle.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            this._lblMergeDirTitle.Text = "保存到";
+            this._lblMergeDirTitle.Dock = DockStyle.Fill;
+            this._lblMergeDirTitle.ForeColor = Color.FromArgb(51, 65, 85);
+            this._lblMergeDirTitle.TextAlign = ContentAlignment.MiddleRight;
 
             this._txtMergeOutputDir.Name = "_txtMergeOutputDir";
-            this._txtMergeOutputDir.Dock = System.Windows.Forms.DockStyle.Fill;
+            this._txtMergeOutputDir.Dock = DockStyle.Fill;
             this._txtMergeOutputDir.ReadOnly = true;
+            this._txtMergeOutputDir.Radius = 6;
             this._txtMergeOutputDir.PlaceholderText = "默认保存到第一个源 PDF 所在目录";
-            this._txtMergeOutputDir.Margin = new System.Windows.Forms.Padding(6, 1, 6, 1);
+            this._txtMergeOutputDir.Margin = new Padding(8, 1, 8, 1);
 
-            this._btnChangeMergeDir.Name = "_btnChangeMergeDir";
-            this._btnChangeMergeDir.Text = "更改";
-            this._btnChangeMergeDir.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._btnChangeMergeDir.Margin = new System.Windows.Forms.Padding(0, 1, 0, 1);
-            this._btnChangeMergeDir.Click += new System.EventHandler(this.BtnChangeMergeDir_Click);
+            StyleSecondaryButton(this._btnChangeMergeDir, "更改", null, 68, 30);
+            this._btnChangeMergeDir.Dock = DockStyle.Fill;
+            this._btnChangeMergeDir.Margin = new Padding(0, 1, 0, 1);
+            this._btnChangeMergeDir.Click += new EventHandler(this.BtnChangeMergeDir_Click);
 
-            // 合并底部执行栏
-            this._mergeBottomPanel.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this._mergeBottomPanel.Height = 52;
-            this._mergeBottomPanel.Padding = new System.Windows.Forms.Padding(0, 8, 0, 4);
+            // 2.3 合并底部操作卡片
+            this._mergeBottomCard.Dock = DockStyle.Bottom;
+            this._mergeBottomCard.Height = 56;
+            this._mergeBottomCard.BackColor = Color.White;
+            this._mergeBottomCard.BorderColor = Color.FromArgb(226, 232, 240);
+            this._mergeBottomCard.CornerRadius = 8;
+            this._mergeBottomCard.Padding = new Padding(12, 9, 12, 9);
+            this._mergeBottomCard.Controls.Add(this._mergeBottomPanel);
+
+            this._mergeBottomPanel.Dock = DockStyle.Fill;
             this._mergeBottomPanel.ColumnCount = 4;
             this._mergeBottomPanel.RowCount = 1;
-            this._mergeBottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 162F));
-            this._mergeBottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 82F));
-            this._mergeBottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 220F));
-            this._mergeBottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this._mergeBottomPanel.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
+            this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 162F));
+            this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76F));
+            this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180F));
+            this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            this._mergeBottomPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             this._mergeBottomPanel.Controls.Add(this._btnExecuteMerge, 0, 0);
             this._mergeBottomPanel.Controls.Add(this._btnCancelMerge, 1, 0);
             this._mergeBottomPanel.Controls.Add(this._mergeProgressBar, 2, 0);
@@ -454,107 +574,118 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnExecuteMerge.Text = "合并为一个 PDF";
             this._btnExecuteMerge.IconSvg = "MergeCellsOutlined";
             this._btnExecuteMerge.Type = AntdUI.TTypeMini.Primary;
-            this._btnExecuteMerge.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._btnExecuteMerge.Margin = new System.Windows.Forms.Padding(0, 2, 8, 2);
-            this._btnExecuteMerge.Click += new System.EventHandler(this.BtnExecuteMerge_Click);
+            this._btnExecuteMerge.Radius = 6;
+            this._btnExecuteMerge.Font = new Font("微软雅黑", 9.25F, FontStyle.Bold);
+            this._btnExecuteMerge.Dock = DockStyle.Fill;
+            this._btnExecuteMerge.Margin = new Padding(0, 1, 8, 1);
+            this._btnExecuteMerge.Click += new EventHandler(this.BtnExecuteMerge_Click);
 
-            this._btnCancelMerge.Name = "_btnCancelMerge";
-            this._btnCancelMerge.Text = "取消";
+            StyleSecondaryButton(this._btnCancelMerge, "取消", null, 68, 30);
             this._btnCancelMerge.Enabled = false;
-            this._btnCancelMerge.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._btnCancelMerge.Margin = new System.Windows.Forms.Padding(0, 2, 10, 2);
-            this._btnCancelMerge.Click += new System.EventHandler(this.BtnCancelMerge_Click);
+            this._btnCancelMerge.Dock = DockStyle.Fill;
+            this._btnCancelMerge.Margin = new Padding(0, 1, 12, 1);
+            this._btnCancelMerge.Click += new EventHandler(this.BtnCancelMerge_Click);
 
             this._mergeProgressBar.Name = "_mergeProgressBar";
-            this._mergeProgressBar.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._mergeProgressBar.Margin = new System.Windows.Forms.Padding(0, 8, 12, 8);
+            this._mergeProgressBar.Dock = DockStyle.Fill;
+            this._mergeProgressBar.Margin = new Padding(0, 8, 12, 8);
 
             this._lblMergeStatus.Name = "_lblMergeStatus";
-            this._lblMergeStatus.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblMergeStatus.ForeColor = System.Drawing.Color.Gray;
-            this._lblMergeStatus.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            this._lblMergeStatus.Text = "就绪 - 拖入多个 PDF 后一键合并，如需按成品尺寸归类请先点「识别成品尺寸」";
+            this._lblMergeStatus.Dock = DockStyle.Fill;
+            this._lblMergeStatus.ForeColor = mutedText;
+            this._lblMergeStatus.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblMergeStatus.Text = "就绪 - 拖入多个 PDF 后一键合并，如需按成品尺寸归类可先点「识别成品尺寸」";
 
             // =================================================================
-            // 3. 拆分 PDF 视图
+            // 3. 拆分 PDF 视图（浅灰画布 + 三层清晰卡片）
             // =================================================================
-            this._splitPagePanel.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._splitPagePanel.Padding = new System.Windows.Forms.Padding(14, 10, 14, 10);
+            this._splitPagePanel.Dock = DockStyle.Fill;
+            this._splitPagePanel.BackColor = canvasBg;
+            this._splitPagePanel.Padding = new Padding(14, 12, 14, 12);
             this._splitPagePanel.Visible = false;
-            this._splitPagePanel.Controls.Add(this._dgvPreview);
+            this._splitPagePanel.Controls.Add(this._splitGridCard);
+            this._splitPagePanel.Controls.Add(CreateVerticalGap(10, DockStyle.Top));
             this._splitPagePanel.Controls.Add(this._splitTopContainer);
-            this._splitPagePanel.Controls.Add(this._bottomPanel);
+            this._splitPagePanel.Controls.Add(CreateVerticalGap(10, DockStyle.Bottom));
+            this._splitPagePanel.Controls.Add(this._splitBottomCard);
 
-            this._splitTopContainer.Dock = System.Windows.Forms.DockStyle.Top;
-            this._splitTopContainer.Height = 132;
-            this._splitTopContainer.Controls.Add(this._toolbarRow);
-            this._splitTopContainer.Controls.Add(this._splitRenamePanel);
-            this._splitTopContainer.Controls.Add(this._splitSourcePanel);
+            this._splitTopContainer.Dock = DockStyle.Top;
+            this._splitTopContainer.Height = 108;
+            this._splitTopContainer.BackColor = Color.Transparent;
+            this._splitTopContainer.Controls.Add(this._splitRenameCard);
+            this._splitTopContainer.Controls.Add(CreateVerticalGap(8, DockStyle.Top));
+            this._splitTopContainer.Controls.Add(this._splitSourceCard);
 
-            // 3.1 源 PDF 选择条
-            this._splitSourcePanel.Dock = System.Windows.Forms.DockStyle.Top;
-            this._splitSourcePanel.Height = 40;
-            this._splitSourcePanel.Padding = new System.Windows.Forms.Padding(0, 2, 0, 4);
-            this._splitSourcePanel.ColumnCount = 6;
+            // 3.1 源 PDF 卡片（去掉冗余 PDF 文字图标，视觉简洁利落）
+            this._splitSourceCard.Dock = DockStyle.Top;
+            this._splitSourceCard.Height = 50;
+            this._splitSourceCard.BackColor = Color.White;
+            this._splitSourceCard.BorderColor = Color.FromArgb(226, 232, 240);
+            this._splitSourceCard.CornerRadius = 8;
+            this._splitSourceCard.Padding = new Padding(12, 8, 12, 8);
+            this._splitSourceCard.Controls.Add(this._splitSourcePanel);
+
+            this._splitSourcePanel.Dock = DockStyle.Fill;
+            this._splitSourcePanel.ColumnCount = 5;
             this._splitSourcePanel.RowCount = 1;
-            this._splitSourcePanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 26F));
-            this._splitSourcePanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 64F));
-            this._splitSourcePanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this._splitSourcePanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 102F));
-            this._splitSourcePanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 130F));
-            this._splitSourcePanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.AutoSize));
-            this._splitSourcePanel.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this._splitSourcePanel.Controls.Add(this._lblPdfIcon, 0, 0);
-            this._splitSourcePanel.Controls.Add(this._lblPdf, 1, 0);
-            this._splitSourcePanel.Controls.Add(this._txtPdfPath, 2, 0);
-            this._splitSourcePanel.Controls.Add(this._btnBrowsePdf, 3, 0);
-            this._splitSourcePanel.Controls.Add(this._lblSourcePageCount, 4, 0);
-            this._splitSourcePanel.Controls.Add(this._lblAutoMatched, 5, 0);
-
-            this._lblPdfIcon.Name = "_lblPdfIcon";
-            this._lblPdfIcon.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblPdfIcon.Text = "PDF";
-            this._lblPdfIcon.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
+            this._splitSourcePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 62F));
+            this._splitSourcePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            this._splitSourcePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104F));
+            this._splitSourcePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 114F));
+            this._splitSourcePanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            this._splitSourcePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            this._splitSourcePanel.Controls.Add(this._lblPdf, 0, 0);
+            this._splitSourcePanel.Controls.Add(this._txtPdfPath, 1, 0);
+            this._splitSourcePanel.Controls.Add(this._btnBrowsePdf, 2, 0);
+            this._splitSourcePanel.Controls.Add(this._lblSourcePageCount, 3, 0);
+            this._splitSourcePanel.Controls.Add(this._lblAutoMatched, 4, 0);
 
             this._lblPdf.Name = "_lblPdf";
-            this._lblPdf.Text = "源 PDF：";
-            this._lblPdf.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblPdf.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblPdf.Text = "源 PDF";
+            this._lblPdf.Font = new Font("微软雅黑", 9F, FontStyle.Bold);
+            this._lblPdf.ForeColor = Color.FromArgb(30, 41, 59);
+            this._lblPdf.Dock = DockStyle.Fill;
+            this._lblPdf.TextAlign = ContentAlignment.MiddleLeft;
 
             this._txtPdfPath.Name = "_txtPdfPath";
-            this._txtPdfPath.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._txtPdfPath.PlaceholderText = "将 PitStop 处理完的大 PDF 拖到此处（之前合并的文件会自动带出原文件名清单）...";
+            this._txtPdfPath.Dock = DockStyle.Fill;
+            this._txtPdfPath.Radius = 6;
+            this._txtPdfPath.PlaceholderText = "将 PitStop 处理完的大 PDF 拖到这里（之前合并的文件会自动载入原文件名清单）...";
             this._txtPdfPath.ReadOnly = true;
-            this._txtPdfPath.Margin = new System.Windows.Forms.Padding(0, 1, 6, 1);
+            this._txtPdfPath.Margin = new Padding(0, 1, 8, 1);
 
-            this._btnBrowsePdf.Name = "_btnBrowsePdf";
-            this._btnBrowsePdf.Text = "选择 PDF";
-            this._btnBrowsePdf.IconSvg = "FolderOpenOutlined";
-            this._btnBrowsePdf.Type = AntdUI.TTypeMini.Primary;
-            this._btnBrowsePdf.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._btnBrowsePdf.Margin = new System.Windows.Forms.Padding(0, 1, 8, 1);
-            this._btnBrowsePdf.Click += new System.EventHandler(this.BtnBrowsePdf_Click);
+            StyleSoftPrimaryButton(this._btnBrowsePdf, "选择 PDF", "FolderOpenOutlined", 96, 30);
+            this._btnBrowsePdf.Dock = DockStyle.Fill;
+            this._btnBrowsePdf.Margin = new Padding(0, 1, 10, 1);
+            this._btnBrowsePdf.Click += new EventHandler(this.BtnBrowsePdf_Click);
 
             this._lblSourcePageCount.Name = "_lblSourcePageCount";
-            this._lblSourcePageCount.Text = "源PDF共 0 页";
-            this._lblSourcePageCount.ForeColor = System.Drawing.Color.Gray;
-            this._lblSourcePageCount.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblSourcePageCount.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblSourcePageCount.Text = "共 0 页";
+            this._lblSourcePageCount.ForeColor = mutedText;
+            this._lblSourcePageCount.Dock = DockStyle.Fill;
+            this._lblSourcePageCount.TextAlign = ContentAlignment.MiddleLeft;
 
             this._lblAutoMatched.Name = "_lblAutoMatched";
             this._lblAutoMatched.Text = "✓ 已自动载入合并清单";
-            this._lblAutoMatched.ForeColor = System.Drawing.Color.FromArgb(4, 120, 87);
-            this._lblAutoMatched.Font = new System.Drawing.Font("微软雅黑", 9F, System.Drawing.FontStyle.Bold);
+            this._lblAutoMatched.ForeColor = Color.FromArgb(4, 120, 87);
+            this._lblAutoMatched.Font = new Font("微软雅黑", 9F, FontStyle.Bold);
             this._lblAutoMatched.AutoSize = true;
-            this._lblAutoMatched.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblAutoMatched.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblAutoMatched.Dock = DockStyle.Fill;
+            this._lblAutoMatched.TextAlign = ContentAlignment.MiddleLeft;
             this._lblAutoMatched.Visible = false;
 
-            // 3.2 批量重命名规则栏（留空 = 保留原文件名）
-            this._splitRenamePanel.Dock = System.Windows.Forms.DockStyle.Top;
-            this._splitRenamePanel.Height = 46;
+            // 3.2 批量改名规则卡片（标签给足宽度杜绝叠字截断）
+            this._splitRenameCard.Dock = DockStyle.Top;
+            this._splitRenameCard.Height = 50;
+            this._splitRenameCard.BackColor = Color.FromArgb(250, 252, 255);
+            this._splitRenameCard.BorderColor = Color.FromArgb(219, 234, 254);
+            this._splitRenameCard.CornerRadius = 8;
+            this._splitRenameCard.Padding = new Padding(12, 9, 12, 9);
+            this._splitRenameCard.Controls.Add(this._splitRenamePanel);
+
+            this._splitRenamePanel.Dock = DockStyle.Fill;
             this._splitRenamePanel.WrapContents = false;
-            this._splitRenamePanel.Padding = new System.Windows.Forms.Padding(0, 6, 0, 4);
+            this._splitRenamePanel.BackColor = Color.Transparent;
             this._splitRenamePanel.Controls.Add(this._lblRenameTitle);
             this._splitRenamePanel.Controls.Add(this._lblPrefix);
             this._splitRenamePanel.Controls.Add(this._txtPrefix);
@@ -569,80 +700,96 @@ namespace WindowsFormsApp3.Forms.Panels
             this._splitRenamePanel.Controls.Add(this._btnPresetSuffix);
             this._splitRenamePanel.Controls.Add(this._btnPresetImpose);
 
-            this._lblRenameTitle.Text = "改名规则：";
-            this._lblRenameTitle.Size = new System.Drawing.Size(68, 30);
-            this._lblRenameTitle.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            this._lblRenameTitle.Font = new System.Drawing.Font("微软雅黑", 9F, System.Drawing.FontStyle.Bold);
+            this._lblRenameTitle.Text = "改名规则";
+            this._lblRenameTitle.Size = new Size(64, 30);
+            this._lblRenameTitle.ForeColor = Color.FromArgb(30, 58, 138);
+            this._lblRenameTitle.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblRenameTitle.Font = new Font("微软雅黑", 9F, FontStyle.Bold);
+            this._lblRenameTitle.Margin = new Padding(0, 0, 4, 0);
 
             this._lblPrefix.Text = "前缀";
-            this._lblPrefix.Size = new System.Drawing.Size(34, 30);
-            this._lblPrefix.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            this._lblPrefix.Size = new Size(46, 30);
+            this._lblPrefix.TextMultiLine = false;
+            this._lblPrefix.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblPrefix.TextAlign = ContentAlignment.MiddleRight;
+            this._lblPrefix.Margin = new Padding(0);
 
             this._txtPrefix.Name = "_txtPrefix";
-            this._txtPrefix.Size = new System.Drawing.Size(88, 30);
+            this._txtPrefix.Size = new Size(82, 30);
+            this._txtPrefix.Radius = 6;
             this._txtPrefix.PlaceholderText = "留空=原名";
-            this._txtPrefix.Margin = new System.Windows.Forms.Padding(4, 0, 8, 0);
-            this._txtPrefix.TextChanged += new System.EventHandler(this.RenameRuleInput_TextChanged);
+            this._txtPrefix.Margin = new Padding(4, 0, 6, 0);
+            this._txtPrefix.TextChanged += new EventHandler(this.RenameRuleInput_TextChanged);
 
             this._lblSuffix.Text = "后缀";
-            this._lblSuffix.Size = new System.Drawing.Size(34, 30);
-            this._lblSuffix.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            this._lblSuffix.Size = new Size(46, 30);
+            this._lblSuffix.TextMultiLine = false;
+            this._lblSuffix.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblSuffix.TextAlign = ContentAlignment.MiddleRight;
+            this._lblSuffix.Margin = new Padding(0);
 
             this._txtSuffix.Name = "_txtSuffix";
-            this._txtSuffix.Size = new System.Drawing.Size(88, 30);
-            this._txtSuffix.PlaceholderText = "例如 _OK";
-            this._txtSuffix.Margin = new System.Windows.Forms.Padding(4, 0, 10, 0);
-            this._txtSuffix.TextChanged += new System.EventHandler(this.RenameRuleInput_TextChanged);
+            this._txtSuffix.Size = new Size(82, 30);
+            this._txtSuffix.Radius = 6;
+            this._txtSuffix.PlaceholderText = "如 _OK";
+            this._txtSuffix.Margin = new Padding(4, 0, 8, 0);
+            this._txtSuffix.TextChanged += new EventHandler(this.RenameRuleInput_TextChanged);
 
             this._lblFind.Text = "替换";
-            this._lblFind.Size = new System.Drawing.Size(34, 30);
-            this._lblFind.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            this._lblFind.Size = new Size(46, 30);
+            this._lblFind.TextMultiLine = false;
+            this._lblFind.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblFind.TextAlign = ContentAlignment.MiddleRight;
+            this._lblFind.Margin = new Padding(0);
 
             this._txtFindText.Name = "_txtFindText";
-            this._txtFindText.Size = new System.Drawing.Size(84, 30);
+            this._txtFindText.Size = new Size(80, 30);
+            this._txtFindText.Radius = 6;
             this._txtFindText.PlaceholderText = "原文字";
-            this._txtFindText.Margin = new System.Windows.Forms.Padding(4, 0, 2, 0);
-            this._txtFindText.TextChanged += new System.EventHandler(this.RenameRuleInput_TextChanged);
+            this._txtFindText.Margin = new Padding(4, 0, 2, 0);
+            this._txtFindText.TextChanged += new EventHandler(this.RenameRuleInput_TextChanged);
 
             this._lblReplaceArrow.Text = "→";
-            this._lblReplaceArrow.Size = new System.Drawing.Size(20, 30);
-            this._lblReplaceArrow.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
+            this._lblReplaceArrow.Size = new Size(22, 30);
+            this._lblReplaceArrow.ForeColor = mutedText;
+            this._lblReplaceArrow.TextAlign = ContentAlignment.MiddleCenter;
+            this._lblReplaceArrow.Margin = new Padding(0);
 
             this._txtReplaceText.Name = "_txtReplaceText";
-            this._txtReplaceText.Size = new System.Drawing.Size(84, 30);
-            this._txtReplaceText.PlaceholderText = "留空即删除";
-            this._txtReplaceText.Margin = new System.Windows.Forms.Padding(2, 0, 12, 0);
-            this._txtReplaceText.TextChanged += new System.EventHandler(this.RenameRuleInput_TextChanged);
+            this._txtReplaceText.Size = new Size(84, 30);
+            this._txtReplaceText.Radius = 6;
+            this._txtReplaceText.PlaceholderText = "留空即删";
+            this._txtReplaceText.Margin = new Padding(2, 0, 12, 0);
+            this._txtReplaceText.TextChanged += new EventHandler(this.RenameRuleInput_TextChanged);
 
-            this._btnPresetOrig.Name = "_btnPresetOrig";
-            this._btnPresetOrig.Text = "保留原名";
-            this._btnPresetOrig.Size = new System.Drawing.Size(74, 28);
-            this._btnPresetOrig.Margin = new System.Windows.Forms.Padding(0, 1, 4, 0);
-            this._btnPresetOrig.Click += new System.EventHandler(this.BtnPresetOrig_Click);
+            StyleChipButton(this._btnPresetOrig, "保留原名", 74);
+            this._btnPresetOrig.Click += new EventHandler(this.BtnPresetOrig_Click);
 
-            this._btnPresetPrefix.Name = "_btnPresetPrefix";
-            this._btnPresetPrefix.Text = "已处理_";
-            this._btnPresetPrefix.Size = new System.Drawing.Size(68, 28);
-            this._btnPresetPrefix.Margin = new System.Windows.Forms.Padding(0, 1, 4, 0);
-            this._btnPresetPrefix.Click += new System.EventHandler(this.BtnPresetPrefix_Click);
+            StyleChipButton(this._btnPresetPrefix, "已处理_", 66);
+            this._btnPresetPrefix.Click += new EventHandler(this.BtnPresetPrefix_Click);
 
-            this._btnPresetSuffix.Name = "_btnPresetSuffix";
-            this._btnPresetSuffix.Text = "_OK";
-            this._btnPresetSuffix.Size = new System.Drawing.Size(52, 28);
-            this._btnPresetSuffix.Margin = new System.Windows.Forms.Padding(0, 1, 4, 0);
-            this._btnPresetSuffix.Click += new System.EventHandler(this.BtnPresetSuffix_Click);
+            StyleChipButton(this._btnPresetSuffix, "_OK", 50);
+            this._btnPresetSuffix.Click += new EventHandler(this.BtnPresetSuffix_Click);
 
-            this._btnPresetImpose.Name = "_btnPresetImpose";
-            this._btnPresetImpose.Text = "_待拼版";
-            this._btnPresetImpose.Size = new System.Drawing.Size(68, 28);
-            this._btnPresetImpose.Margin = new System.Windows.Forms.Padding(0, 1, 0, 0);
-            this._btnPresetImpose.Click += new System.EventHandler(this.BtnPresetImpose_Click);
+            StyleChipButton(this._btnPresetImpose, "_待拼版", 66);
+            this._btnPresetImpose.Margin = new Padding(0, 1, 0, 0);
+            this._btnPresetImpose.Click += new EventHandler(this.BtnPresetImpose_Click);
 
-            // 3.3 拆分表格工具栏
-            this._toolbarRow.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this._toolbarRow.Height = 42;
+            // 3.3 拆分清单表格卡片
+            this._splitGridCard.Dock = DockStyle.Fill;
+            this._splitGridCard.BackColor = Color.White;
+            this._splitGridCard.BorderColor = Color.FromArgb(226, 232, 240);
+            this._splitGridCard.CornerRadius = 8;
+            this._splitGridCard.Padding = new Padding(1);
+            this._splitGridCard.Controls.Add(this._dgvPreview);
+            this._splitGridCard.Controls.Add(this._splitToolbarDivider);
+            this._splitGridCard.Controls.Add(this._toolbarRow);
+
+            this._toolbarRow.Dock = DockStyle.Top;
+            this._toolbarRow.Height = 46;
             this._toolbarRow.WrapContents = false;
-            this._toolbarRow.Padding = new System.Windows.Forms.Padding(0, 5, 0, 4);
+            this._toolbarRow.BackColor = Color.White;
+            this._toolbarRow.Padding = new Padding(12, 7, 12, 7);
             this._toolbarRow.Controls.Add(this._btnPaste);
             this._toolbarRow.Controls.Add(this._btnBrowseExcel);
             this._toolbarRow.Controls.Add(this._btnAddRow);
@@ -650,54 +797,43 @@ namespace WindowsFormsApp3.Forms.Panels
             this._toolbarRow.Controls.Add(this._btnClearTable);
             this._toolbarRow.Controls.Add(this._lblTableHint);
 
-            this._btnPaste.Name = "_btnPaste";
-            this._btnPaste.Text = "粘贴清单 (Ctrl+V)";
-            this._btnPaste.IconSvg = "SnippetsOutlined";
-            this._btnPaste.Size = new System.Drawing.Size(134, 30);
-            this._btnPaste.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnPaste.Click += new System.EventHandler(this.BtnPaste_Click);
+            this._splitToolbarDivider.Dock = DockStyle.Top;
+            this._splitToolbarDivider.Height = 1;
+            this._splitToolbarDivider.BackColor = dividerColor;
 
-            this._btnBrowseExcel.Name = "_btnBrowseExcel";
-            this._btnBrowseExcel.Text = "导入 Excel";
-            this._btnBrowseExcel.IconSvg = "FileExcelOutlined";
-            this._btnBrowseExcel.Size = new System.Drawing.Size(100, 30);
-            this._btnBrowseExcel.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnBrowseExcel.Click += new System.EventHandler(this.BtnBrowseExcel_Click);
+            StyleSecondaryButton(this._btnPaste, "粘贴清单 (Ctrl+V)", "SnippetsOutlined", 136, 30);
+            this._btnPaste.Margin = new Padding(0, 0, 6, 0);
+            this._btnPaste.Click += new EventHandler(this.BtnPaste_Click);
 
-            this._btnAddRow.Name = "_btnAddRow";
-            this._btnAddRow.Text = "添加行";
-            this._btnAddRow.IconSvg = "PlusOutlined";
-            this._btnAddRow.Size = new System.Drawing.Size(80, 30);
-            this._btnAddRow.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnAddRow.Click += new System.EventHandler(this.BtnAddRow_Click);
+            StyleSecondaryButton(this._btnBrowseExcel, "导入 Excel", "FileExcelOutlined", 100, 30);
+            this._btnBrowseExcel.Margin = new Padding(0, 0, 6, 0);
+            this._btnBrowseExcel.Click += new EventHandler(this.BtnBrowseExcel_Click);
 
-            this._btnDeleteRow.Name = "_btnDeleteRow";
-            this._btnDeleteRow.Text = "删除选中行";
-            this._btnDeleteRow.IconSvg = "DeleteOutlined";
-            this._btnDeleteRow.Size = new System.Drawing.Size(102, 30);
-            this._btnDeleteRow.Margin = new System.Windows.Forms.Padding(0, 0, 6, 0);
-            this._btnDeleteRow.Click += new System.EventHandler(this.BtnDeleteRow_Click);
+            StyleSecondaryButton(this._btnAddRow, "添加行", "PlusOutlined", 80, 30);
+            this._btnAddRow.Margin = new Padding(0, 0, 6, 0);
+            this._btnAddRow.Click += new EventHandler(this.BtnAddRow_Click);
 
-            this._btnClearTable.Name = "_btnClearTable";
-            this._btnClearTable.Text = "清空";
-            this._btnClearTable.IconSvg = "ClearOutlined";
-            this._btnClearTable.Size = new System.Drawing.Size(72, 30);
-            this._btnClearTable.Margin = new System.Windows.Forms.Padding(0, 0, 10, 0);
-            this._btnClearTable.Click += new System.EventHandler(this.BtnClearTable_Click);
+            StyleSecondaryButton(this._btnDeleteRow, "删除选中行", "DeleteOutlined", 102, 30);
+            this._btnDeleteRow.Margin = new Padding(0, 0, 6, 0);
+            this._btnDeleteRow.Click += new EventHandler(this.BtnDeleteRow_Click);
+
+            StyleSecondaryButton(this._btnClearTable, "清空", null, 58, 30);
+            this._btnClearTable.Margin = new Padding(0, 0, 12, 0);
+            this._btnClearTable.Click += new EventHandler(this.BtnClearTable_Click);
 
             this._lblTableHint.Name = "_lblTableHint";
-            this._lblTableHint.ForeColor = System.Drawing.Color.Gray;
-            this._lblTableHint.Size = new System.Drawing.Size(360, 30);
-            this._lblTableHint.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            this._lblTableHint.Text = "双击「拆出文件名」或「页数」可单独微调，支持 Ctrl+V 粘贴 Excel";
+            this._lblTableHint.ForeColor = mutedText;
+            this._lblTableHint.Font = new Font("微软雅黑", 8.75F);
+            this._lblTableHint.Size = new Size(260, 30);
+            this._lblTableHint.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblTableHint.Text = "双击「拆出文件名」或「页数」可单改";
 
-            // 3.4 拆分预览表格
             ConfigureGridStyle(this._dgvPreview);
             this._dgvPreview.Name = "_dgvPreview";
             this._dgvPreview.ReadOnly = false;
-            this._dgvPreview.EditMode = System.Windows.Forms.DataGridViewEditMode.EditOnKeystrokeOrF2;
-            this._dgvPreview.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._dgvPreview.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[]
+            this._dgvPreview.EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2;
+            this._dgvPreview.Dock = DockStyle.Fill;
+            this._dgvPreview.Columns.AddRange(new DataGridViewColumn[]
             {
                 this.ColumnIndex,
                 this.ColumnOriginalName,
@@ -711,45 +847,68 @@ namespace WindowsFormsApp3.Forms.Panels
             this.ColumnIndex.HeaderText = "序号";
             this.ColumnIndex.ReadOnly = true;
             this.ColumnIndex.Width = 54;
+            this.ColumnIndex.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnIndex.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
             this.ColumnOriginalName.Name = "ColumnOriginalName";
             this.ColumnOriginalName.HeaderText = "原文件名";
             this.ColumnOriginalName.ReadOnly = true;
-            this.ColumnOriginalName.Width = 240;
+            this.ColumnOriginalName.Width = 250;
+            this.ColumnOriginalName.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            this.ColumnOriginalName.DefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
+            this.ColumnOriginalName.DefaultCellStyle.ForeColor = Color.FromArgb(100, 116, 139);
+            this.ColumnOriginalName.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            this.ColumnOriginalName.HeaderCell.Style.Padding = new Padding(12, 0, 0, 0);
 
             this.ColumnFileName.Name = "ColumnFileName";
-            this.ColumnFileName.HeaderText = "拆出文件名 (实时预览 · 双击单改)";
+            this.ColumnFileName.HeaderText = "拆出文件名（实时预览 · 双击单改）";
             this.ColumnFileName.ReadOnly = false;
-            this.ColumnFileName.AutoSizeMode = System.Windows.Forms.DataGridViewAutoSizeColumnMode.Fill;
+            this.ColumnFileName.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            this.ColumnFileName.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            this.ColumnFileName.DefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
+            this.ColumnFileName.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            this.ColumnFileName.HeaderCell.Style.Padding = new Padding(12, 0, 0, 0);
 
             this.ColumnPageCount.Name = "ColumnPageCount";
-            this.ColumnPageCount.HeaderText = "页数 (双击改)";
+            this.ColumnPageCount.HeaderText = "页数";
             this.ColumnPageCount.ReadOnly = false;
-            this.ColumnPageCount.Width = 104;
+            this.ColumnPageCount.Width = 76;
+            this.ColumnPageCount.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnPageCount.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
             this.ColumnStartPage.Name = "ColumnStartPage";
             this.ColumnStartPage.HeaderText = "起始页";
             this.ColumnStartPage.ReadOnly = true;
-            this.ColumnStartPage.Width = 82;
+            this.ColumnStartPage.Width = 76;
+            this.ColumnStartPage.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnStartPage.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
             this.ColumnEndPage.Name = "ColumnEndPage";
             this.ColumnEndPage.HeaderText = "结束页";
             this.ColumnEndPage.ReadOnly = true;
-            this.ColumnEndPage.Width = 82;
+            this.ColumnEndPage.Width = 76;
+            this.ColumnEndPage.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            this.ColumnEndPage.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
 
-            // 3.5 拆分底部执行栏
-            this._bottomPanel.Dock = System.Windows.Forms.DockStyle.Bottom;
-            this._bottomPanel.Height = 52;
-            this._bottomPanel.Padding = new System.Windows.Forms.Padding(0, 8, 0, 4);
+            // 3.4 拆分底部操作卡片
+            this._splitBottomCard.Dock = DockStyle.Bottom;
+            this._splitBottomCard.Height = 56;
+            this._splitBottomCard.BackColor = Color.White;
+            this._splitBottomCard.BorderColor = Color.FromArgb(226, 232, 240);
+            this._splitBottomCard.CornerRadius = 8;
+            this._splitBottomCard.Padding = new Padding(12, 9, 12, 9);
+            this._splitBottomCard.Controls.Add(this._bottomPanel);
+
+            this._bottomPanel.Dock = DockStyle.Fill;
             this._bottomPanel.ColumnCount = 6;
             this._bottomPanel.RowCount = 1;
-            this._bottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 54F));
-            this._bottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 214F));
-            this._bottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 118F));
-            this._bottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 76F));
-            this._bottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Absolute, 180F));
-            this._bottomPanel.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this._bottomPanel.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
+            this._bottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52F));
+            this._bottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 212F));
+            this._bottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126F));
+            this._bottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74F));
+            this._bottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150F));
+            this._bottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            this._bottomPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             this._bottomPanel.Controls.Add(this._lblSplitOutMode, 0, 0);
             this._bottomPanel.Controls.Add(this._cmbSplitOutputMode, 1, 0);
             this._bottomPanel.Controls.Add(this._btnExecuteSplit, 2, 0);
@@ -757,69 +916,135 @@ namespace WindowsFormsApp3.Forms.Panels
             this._bottomPanel.Controls.Add(this._progressBar, 4, 0);
             this._bottomPanel.Controls.Add(this._lblStatus, 5, 0);
 
-            this._lblSplitOutMode.Text = "输出：";
-            this._lblSplitOutMode.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblSplitOutMode.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblSplitOutMode.Text = "输出";
+            this._lblSplitOutMode.ForeColor = Color.FromArgb(51, 65, 85);
+            this._lblSplitOutMode.Dock = DockStyle.Fill;
+            this._lblSplitOutMode.TextAlign = ContentAlignment.MiddleLeft;
 
             this._cmbSplitOutputMode.Name = "_cmbSplitOutputMode";
-            this._cmbSplitOutputMode.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._cmbSplitOutputMode.Margin = new System.Windows.Forms.Padding(0, 2, 10, 2);
+            this._cmbSplitOutputMode.Dock = DockStyle.Fill;
+            this._cmbSplitOutputMode.Radius = 6;
+            this._cmbSplitOutputMode.Margin = new Padding(0, 1, 10, 1);
 
             this._btnExecuteSplit.Name = "_btnExecuteSplit";
             this._btnExecuteSplit.Text = "开始拆分";
             this._btnExecuteSplit.IconSvg = "CheckOutlined";
             this._btnExecuteSplit.Type = AntdUI.TTypeMini.Success;
-            this._btnExecuteSplit.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._btnExecuteSplit.Margin = new System.Windows.Forms.Padding(0, 2, 6, 2);
-            this._btnExecuteSplit.Click += new System.EventHandler(this.BtnExecuteSplit_Click);
+            this._btnExecuteSplit.Radius = 6;
+            this._btnExecuteSplit.Font = new Font("微软雅黑", 9.25F, FontStyle.Bold);
+            this._btnExecuteSplit.Dock = DockStyle.Fill;
+            this._btnExecuteSplit.Margin = new Padding(0, 1, 6, 1);
+            this._btnExecuteSplit.Click += new EventHandler(this.BtnExecuteSplit_Click);
 
-            this._btnCancel.Name = "_btnCancel";
-            this._btnCancel.Text = "取消";
+            StyleSecondaryButton(this._btnCancel, "取消", null, 68, 30);
             this._btnCancel.Enabled = false;
-            this._btnCancel.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._btnCancel.Margin = new System.Windows.Forms.Padding(0, 2, 10, 2);
-            this._btnCancel.Click += new System.EventHandler(this.BtnCancel_Click);
+            this._btnCancel.Dock = DockStyle.Fill;
+            this._btnCancel.Margin = new Padding(0, 1, 10, 1);
+            this._btnCancel.Click += new EventHandler(this.BtnCancel_Click);
 
             this._progressBar.Name = "_progressBar";
-            this._progressBar.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._progressBar.Margin = new System.Windows.Forms.Padding(0, 8, 10, 8);
+            this._progressBar.Dock = DockStyle.Fill;
+            this._progressBar.Margin = new Padding(0, 8, 10, 8);
 
             this._lblStatus.Name = "_lblStatus";
-            this._lblStatus.ForeColor = System.Drawing.Color.Gray;
-            this._lblStatus.Dock = System.Windows.Forms.DockStyle.Fill;
-            this._lblStatus.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this._lblStatus.ForeColor = mutedText;
+            this._lblStatus.Dock = DockStyle.Fill;
+            this._lblStatus.TextAlign = ContentAlignment.MiddleLeft;
             this._lblStatus.Text = "就绪 - 拖入大 PDF 或按 Ctrl+V 粘贴拆分清单";
 
             // =================================================================
             // 4. 面板根装配
             // =================================================================
+            this.BackColor = canvasBg;
+            this.Font = new Font("微软雅黑", 9F);
             this.Controls.Add(this._mergePagePanel);
             this.Controls.Add(this._splitPagePanel);
+            this.Controls.Add(this._headerDivider);
             this.Controls.Add(this._modeHeaderPanel);
             this.Name = "PdfSplitPanel";
-            this.Size = new System.Drawing.Size(1040, 620);
+            this.Size = new Size(1040, 620);
 
             this._modeHeaderPanel.ResumeLayout(false);
-            this._modeHeaderPanel.PerformLayout();
+            this._modeSegmentWrap.ResumeLayout(false);
             this._modeButtonFlow.ResumeLayout(false);
             this._mergePagePanel.ResumeLayout(false);
             this._mergeResultBanner.ResumeLayout(false);
             this._mergeResultActionsFlow.ResumeLayout(false);
+            this._mergeMainCard.ResumeLayout(false);
             this._mergeToolbarPanel.ResumeLayout(false);
             this._mergeToolbarFlow.ResumeLayout(false);
             this._mergeGridContainer.ResumeLayout(false);
+            this._mergeEmptyCard.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this._dgvMerge)).EndInit();
             this._mergeOutputPanel.ResumeLayout(false);
+            this._mergeBottomCard.ResumeLayout(false);
             this._mergeBottomPanel.ResumeLayout(false);
             this._splitPagePanel.ResumeLayout(false);
             this._splitTopContainer.ResumeLayout(false);
+            this._splitSourceCard.ResumeLayout(false);
             this._splitSourcePanel.ResumeLayout(false);
             this._splitSourcePanel.PerformLayout();
+            this._splitRenameCard.ResumeLayout(false);
             this._splitRenamePanel.ResumeLayout(false);
+            this._splitGridCard.ResumeLayout(false);
             this._toolbarRow.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this._dgvPreview)).EndInit();
+            this._splitBottomCard.ResumeLayout(false);
             this._bottomPanel.ResumeLayout(false);
             this.ResumeLayout(false);
+        }
+
+        private static Panel CreateVerticalGap(int height, DockStyle dock)
+        {
+            return new Panel
+            {
+                Dock = dock,
+                Height = height,
+                BackColor = Color.Transparent
+            };
+        }
+
+        private static void StyleSecondaryButton(AntdUI.Button btn, string text, string iconSvg, int width, int height)
+        {
+            btn.Text = text;
+            if (!string.IsNullOrEmpty(iconSvg))
+                btn.IconSvg = iconSvg;
+            btn.Type = AntdUI.TTypeMini.Default;
+            btn.BorderWidth = 1f;
+            btn.DefaultBorderColor = Color.FromArgb(209, 217, 228);
+            btn.Radius = 6;
+            btn.Size = new Size(width, height);
+            btn.Font = new Font("微软雅黑", 8.75F);
+        }
+
+        private static void StyleSoftPrimaryButton(AntdUI.Button btn, string text, string iconSvg, int width, int height)
+        {
+            btn.Text = text;
+            if (!string.IsNullOrEmpty(iconSvg))
+                btn.IconSvg = iconSvg;
+            btn.Tag = "custom_style";
+            btn.Type = AntdUI.TTypeMini.Default;
+            btn.BorderWidth = 1f;
+            btn.DefaultBack = Color.FromArgb(238, 245, 255);
+            btn.DefaultBorderColor = Color.FromArgb(147, 197, 253);
+            btn.ForeColor = Color.FromArgb(22, 119, 255);
+            btn.Radius = 6;
+            btn.Size = new Size(width, height);
+            btn.Font = new Font("微软雅黑", 8.75F, FontStyle.Bold);
+        }
+
+        private static void StyleChipButton(AntdUI.Button btn, string text, int width)
+        {
+            btn.Text = text;
+            btn.Tag = "custom_style";
+            btn.Type = AntdUI.TTypeMini.Default;
+            btn.BorderWidth = 1f;
+            btn.DefaultBack = Color.White;
+            btn.DefaultBorderColor = Color.FromArgb(203, 213, 225);
+            btn.Radius = 14;
+            btn.Size = new Size(width, 28);
+            btn.Margin = new Padding(0, 1, 5, 0);
+            btn.Font = new Font("微软雅黑", 8.5F);
         }
 
         private void ConfigureGridStyle(Krypton.Toolkit.KryptonDataGridView grid)
@@ -827,55 +1052,59 @@ namespace WindowsFormsApp3.Forms.Panels
             grid.AllowUserToAddRows = false;
             grid.AllowUserToOrderColumns = false;
             grid.AllowUserToResizeRows = false;
-            grid.BorderStyle = System.Windows.Forms.BorderStyle.None;
+            grid.BorderStyle = BorderStyle.None;
             grid.ColumnHeadersHeight = 36;
-            grid.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            grid.Font = new System.Drawing.Font("微软雅黑", 9F);
+            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+            grid.Font = new Font("微软雅黑", 9F);
             grid.RowHeadersVisible = false;
             grid.RowTemplate.Height = 36;
-            grid.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
-            grid.StateCommon.Background.Color1 = System.Drawing.Color.White;
+            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            grid.StateCommon.Background.Color1 = Color.White;
             grid.StateCommon.BackStyle = Krypton.Toolkit.PaletteBackStyle.GridBackgroundList;
-            grid.StateCommon.DataCell.Border.Color1 = System.Drawing.Color.FromArgb(240, 240, 240);
-            grid.StateCommon.DataCell.Border.DrawBorders = Krypton.Toolkit.PaletteDrawBorders.Bottom | Krypton.Toolkit.PaletteDrawBorders.Right;
-            grid.StateCommon.DataCell.Content.TextH = Krypton.Toolkit.PaletteRelativeAlign.Center;
+            grid.StateCommon.DataCell.Border.Color1 = Color.FromArgb(241, 245, 249);
+            grid.StateCommon.DataCell.Border.DrawBorders = Krypton.Toolkit.PaletteDrawBorders.Bottom;
+            grid.StateCommon.DataCell.Content.TextH = Krypton.Toolkit.PaletteRelativeAlign.Inherit;
             grid.StateCommon.DataCell.Content.TextV = Krypton.Toolkit.PaletteRelativeAlign.Center;
-            grid.StateCommon.HeaderColumn.Back.Color1 = System.Drawing.Color.FromArgb(248, 250, 252);
-            grid.StateCommon.HeaderColumn.Back.Color2 = System.Drawing.Color.FromArgb(245, 247, 250);
-            grid.StateCommon.HeaderColumn.Border.Color1 = System.Drawing.Color.FromArgb(230, 233, 239);
+            grid.StateCommon.HeaderColumn.Back.Color1 = Color.FromArgb(248, 250, 252);
+            grid.StateCommon.HeaderColumn.Back.Color2 = Color.FromArgb(248, 250, 252);
+            grid.StateCommon.HeaderColumn.Border.Color1 = Color.FromArgb(229, 233, 240);
             grid.StateCommon.HeaderColumn.Border.DrawBorders = Krypton.Toolkit.PaletteDrawBorders.Bottom;
-            grid.StateCommon.HeaderColumn.Content.Color1 = System.Drawing.Color.FromArgb(71, 85, 105);
+            grid.StateCommon.HeaderColumn.Content.Color1 = Color.FromArgb(71, 85, 105);
             grid.StateCommon.HeaderColumn.Content.MultiLine = Krypton.Toolkit.InheritBool.False;
-            grid.StateCommon.HeaderColumn.Content.TextH = Krypton.Toolkit.PaletteRelativeAlign.Center;
-            grid.StateCommon.HeaderRow.Back.Color1 = System.Drawing.Color.FromArgb(248, 250, 252);
-            grid.StateCommon.HeaderRow.Back.Color2 = System.Drawing.Color.FromArgb(245, 247, 250);
-            grid.StateCommon.HeaderRow.Border.Color1 = System.Drawing.Color.FromArgb(230, 233, 239);
-            grid.StateCommon.HeaderRow.Border.DrawBorders = Krypton.Toolkit.PaletteDrawBorders.Right;
-            grid.StateSelected.DataCell.Back.Color1 = System.Drawing.Color.FromArgb(230, 244, 255);
-            grid.StateSelected.DataCell.Back.Color2 = System.Drawing.Color.FromArgb(230, 244, 255);
-            grid.StateSelected.DataCell.Content.Color1 = System.Drawing.Color.Black;
+            grid.StateCommon.HeaderColumn.Content.TextH = Krypton.Toolkit.PaletteRelativeAlign.Inherit;
+            grid.StateCommon.HeaderRow.Back.Color1 = Color.FromArgb(248, 250, 252);
+            grid.StateCommon.HeaderRow.Back.Color2 = Color.FromArgb(248, 250, 252);
+            grid.StateCommon.HeaderRow.Border.Color1 = Color.FromArgb(229, 233, 240);
+            grid.StateCommon.HeaderRow.Border.DrawBorders = Krypton.Toolkit.PaletteDrawBorders.Bottom;
+            grid.StateSelected.DataCell.Back.Color1 = Color.FromArgb(238, 246, 255);
+            grid.StateSelected.DataCell.Back.Color2 = Color.FromArgb(238, 246, 255);
+            grid.StateSelected.DataCell.Content.Color1 = Color.FromArgb(15, 23, 42);
         }
 
         #endregion
 
         // 顶部切换
-        private System.Windows.Forms.Panel _modeHeaderPanel;
-        private System.Windows.Forms.FlowLayoutPanel _modeButtonFlow;
+        private Panel _modeHeaderPanel;
+        private Panel _headerDivider;
+        private CleanCardPanel _modeSegmentWrap;
+        private FlowLayoutPanel _modeButtonFlow;
         private AntdUI.Button _btnModeMerge;
         private AntdUI.Button _btnModeSplit;
         private AntdUI.Label _lblTopHint;
 
         // 合并视图
-        private System.Windows.Forms.Panel _mergePagePanel;
-        private System.Windows.Forms.Panel _mergeResultBanner;
+        private Panel _mergePagePanel;
+        private CleanCardPanel _mergeResultBanner;
         private AntdUI.Label _lblMergeResultInfo;
-        private System.Windows.Forms.FlowLayoutPanel _mergeResultActionsFlow;
+        private FlowLayoutPanel _mergeResultActionsFlow;
         private AntdUI.Button _btnOpenMergedFile;
         private AntdUI.Button _btnOpenMergedFolder;
         private AntdUI.Button _btnGoToSplitAfterMerge;
 
-        private System.Windows.Forms.Panel _mergeToolbarPanel;
-        private System.Windows.Forms.FlowLayoutPanel _mergeToolbarFlow;
+        private CleanCardPanel _mergeMainCard;
+        private Panel _mergeToolbarPanel;
+        private Panel _mergeToolbarDivider;
+        private FlowLayoutPanel _mergeToolbarFlow;
         private AntdUI.Button _btnAddMergePdfs;
         private AntdUI.Button _btnDetectFinishedSize;
         private AntdUI.Button _btnSortByFinishedSize;
@@ -886,8 +1115,9 @@ namespace WindowsFormsApp3.Forms.Panels
         private AntdUI.Button _btnClearMerge;
         private AntdUI.Label _lblMergeStats;
 
-        private System.Windows.Forms.Panel _mergeGridContainer;
+        private Panel _mergeGridContainer;
         private Krypton.Toolkit.KryptonDataGridView _dgvMerge;
+        private CleanCardPanel _mergeEmptyCard;
         private AntdUI.Label _lblMergeEmptyHint;
         private DataGridViewTextBoxColumn ColumnMergeIndex;
         private DataGridViewTextBoxColumn ColumnMergeFileName;
@@ -896,31 +1126,34 @@ namespace WindowsFormsApp3.Forms.Panels
         private DataGridViewTextBoxColumn ColumnMergePageCount;
         private DataGridViewTextBoxColumn ColumnMergeRange;
 
-        private System.Windows.Forms.TableLayoutPanel _mergeOutputPanel;
+        private Panel _mergeOutputDivider;
+        private TableLayoutPanel _mergeOutputPanel;
         private AntdUI.Label _lblMergeFileNameTitle;
         private AntdUI.Input _txtMergeOutputName;
         private AntdUI.Label _lblMergeDirTitle;
         private AntdUI.Input _txtMergeOutputDir;
         private AntdUI.Button _btnChangeMergeDir;
 
-        private System.Windows.Forms.TableLayoutPanel _mergeBottomPanel;
+        private CleanCardPanel _mergeBottomCard;
+        private TableLayoutPanel _mergeBottomPanel;
         private AntdUI.Button _btnExecuteMerge;
         private AntdUI.Button _btnCancelMerge;
         private AntdUI.Progress _mergeProgressBar;
         private AntdUI.Label _lblMergeStatus;
 
         // 拆分视图
-        private System.Windows.Forms.Panel _splitPagePanel;
-        private System.Windows.Forms.Panel _splitTopContainer;
-        private System.Windows.Forms.TableLayoutPanel _splitSourcePanel;
-        private AntdUI.Label _lblPdfIcon;
+        private Panel _splitPagePanel;
+        private Panel _splitTopContainer;
+        private CleanCardPanel _splitSourceCard;
+        private TableLayoutPanel _splitSourcePanel;
         private AntdUI.Label _lblPdf;
         private AntdUI.Input _txtPdfPath;
         private AntdUI.Button _btnBrowsePdf;
         private AntdUI.Label _lblSourcePageCount;
         private AntdUI.Label _lblAutoMatched;
 
-        private System.Windows.Forms.FlowLayoutPanel _splitRenamePanel;
+        private CleanCardPanel _splitRenameCard;
+        private FlowLayoutPanel _splitRenamePanel;
         private AntdUI.Label _lblRenameTitle;
         private AntdUI.Label _lblPrefix;
         private AntdUI.Input _txtPrefix;
@@ -935,7 +1168,9 @@ namespace WindowsFormsApp3.Forms.Panels
         private AntdUI.Button _btnPresetSuffix;
         private AntdUI.Button _btnPresetImpose;
 
-        private System.Windows.Forms.FlowLayoutPanel _toolbarRow;
+        private CleanCardPanel _splitGridCard;
+        private FlowLayoutPanel _toolbarRow;
+        private Panel _splitToolbarDivider;
         private AntdUI.Button _btnPaste;
         private AntdUI.Button _btnBrowseExcel;
         private AntdUI.Button _btnAddRow;
@@ -951,7 +1186,8 @@ namespace WindowsFormsApp3.Forms.Panels
         private DataGridViewTextBoxColumn ColumnStartPage;
         private DataGridViewTextBoxColumn ColumnEndPage;
 
-        private System.Windows.Forms.TableLayoutPanel _bottomPanel;
+        private CleanCardPanel _splitBottomCard;
+        private TableLayoutPanel _bottomPanel;
         private AntdUI.Label _lblSplitOutMode;
         private AntdUI.Select _cmbSplitOutputMode;
         private AntdUI.Button _btnExecuteSplit;

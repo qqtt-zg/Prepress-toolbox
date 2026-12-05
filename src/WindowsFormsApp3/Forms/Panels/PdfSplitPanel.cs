@@ -68,7 +68,6 @@ namespace WindowsFormsApp3.Forms.Panels
             InitializeDragDrop();
             InitializeMergeGridEventsAndMenu();
             InitializeSplitGridEventsAndMenu();
-            LoadIcons();
             SwitchMode(PanelMode.Merge);
         }
 
@@ -79,28 +78,6 @@ namespace WindowsFormsApp3.Forms.Panels
             _cmbSplitOutputMode.Items.Add("每次手动选择保存目录");
             _cmbSplitOutputMode.Items.Add("源文件同一目录");
             _cmbSplitOutputMode.SelectedIndex = 0;
-        }
-
-        private void LoadIcons()
-        {
-            string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "Icons", "PdfSplit.ico");
-            if (File.Exists(iconPath))
-            {
-                try
-                {
-                    using (var stream = File.OpenRead(iconPath))
-                    {
-                        var icon = new Icon(stream);
-                        _lblPdfIcon.BackgroundImage = icon.ToBitmap();
-                        _lblPdfIcon.BackgroundImageLayout = ImageLayout.Zoom;
-                    }
-                    _lblPdfIcon.Text = null;
-                }
-                catch (Exception ex)
-                {
-                    LogHelper.Debug($"加载 PDF 拆分图标失败: {ex.Message}");
-                }
-            }
         }
 
         protected override void InitializePanel()
@@ -146,8 +123,29 @@ namespace WindowsFormsApp3.Forms.Panels
             _mergePagePanel.Visible = isMerge;
             _splitPagePanel.Visible = !isMerge;
 
-            _btnModeMerge.Type = isMerge ? AntdUI.TTypeMini.Primary : AntdUI.TTypeMini.Default;
-            _btnModeSplit.Type = isMerge ? AntdUI.TTypeMini.Default : AntdUI.TTypeMini.Primary;
+            ApplySegmentTabStyle(_btnModeMerge, isMerge);
+            ApplySegmentTabStyle(_btnModeSplit, !isMerge);
+        }
+
+        private static void ApplySegmentTabStyle(AntdUI.Button btn, bool active)
+        {
+            btn.Tag = "custom_style";
+            if (active)
+            {
+                btn.Type = AntdUI.TTypeMini.Default;
+                btn.DefaultBack = Color.White;
+                btn.DefaultBorderColor = Color.FromArgb(203, 213, 225);
+                btn.BorderWidth = 1f;
+                btn.ForeColor = Color.FromArgb(22, 119, 255);
+            }
+            else
+            {
+                btn.Type = AntdUI.TTypeMini.Default;
+                btn.DefaultBack = Color.Transparent;
+                btn.DefaultBorderColor = Color.Transparent;
+                btn.BorderWidth = 0f;
+                btn.ForeColor = Color.FromArgb(71, 85, 105);
+            }
         }
 
         private void RefreshTopHistoryHint()
@@ -173,11 +171,14 @@ namespace WindowsFormsApp3.Forms.Panels
         {
             // 合并区拖拽
             _dgvMerge.AllowDrop = true;
+            _mergeEmptyCard.AllowDrop = true;
             _lblMergeEmptyHint.AllowDrop = true;
             _mergeGridContainer.AllowDrop = true;
 
             _dgvMerge.DragEnter += Merge_DragEnter;
             _dgvMerge.DragDrop += Merge_DragDrop;
+            _mergeEmptyCard.DragEnter += Merge_DragEnter;
+            _mergeEmptyCard.DragDrop += Merge_DragDrop;
             _lblMergeEmptyHint.DragEnter += Merge_DragEnter;
             _lblMergeEmptyHint.DragDrop += Merge_DragDrop;
             _mergeGridContainer.DragEnter += Merge_DragEnter;
@@ -454,10 +455,22 @@ namespace WindowsFormsApp3.Forms.Panels
                 : $"成品尺寸 (内容){arrow}";
             _btnSortByFinishedSize.Text = string.IsNullOrEmpty(arrow)
                 ? "按成品尺寸排序"
-                : $"按成品尺寸排序{arrow}";
-            _btnSortByFinishedSize.Type = _finishedSizeSortAscending.HasValue
-                ? AntdUI.TTypeMini.Primary
-                : AntdUI.TTypeMini.Default;
+                : $"成品尺寸排序{arrow}";
+
+            // 激活态使用柔和浅紫高亮，不与底部「合并为一个 PDF」主按钮争抢视觉焦点
+            _btnSortByFinishedSize.Tag = "custom_style";
+            if (_finishedSizeSortAscending.HasValue)
+            {
+                _btnSortByFinishedSize.DefaultBack = Color.FromArgb(245, 243, 255);
+                _btnSortByFinishedSize.DefaultBorderColor = Color.FromArgb(196, 181, 253);
+                _btnSortByFinishedSize.ForeColor = Color.FromArgb(109, 40, 217);
+            }
+            else
+            {
+                _btnSortByFinishedSize.DefaultBack = Color.White;
+                _btnSortByFinishedSize.DefaultBorderColor = Color.FromArgb(209, 217, 228);
+                _btnSortByFinishedSize.ForeColor = Color.FromArgb(30, 41, 59);
+            }
         }
 
         private void BtnSortByName_Click(object sender, EventArgs e)
@@ -598,7 +611,8 @@ namespace WindowsFormsApp3.Forms.Panels
         private void RefreshMergeGrid(bool isScanning = false)
         {
             bool hasItems = _mergeItems.Count > 0;
-            _lblMergeEmptyHint.Visible = !hasItems;
+            _mergeGridContainer.Padding = hasItems ? Padding.Empty : new Padding(14);
+            _mergeEmptyCard.Visible = !hasItems;
             _dgvMerge.Visible = hasItems;
 
             _dgvMerge.Rows.Clear();
@@ -911,8 +925,8 @@ namespace WindowsFormsApp3.Forms.Panels
 
             var pageCount = _pdfSplitService.GetSourcePageCount(_currentPdfPath);
             _lblSourcePageCount.Text = pageCount.HasValue
-                ? $"源PDF共 {pageCount.Value} 页"
-                : "无法读取PDF页数";
+                ? $"共 {pageCount.Value} 页"
+                : "无法读取页数";
 
             // 自动尝试从 PDF 内嵌属性或本地历史账本找回原文件名清单
             var manifest = PdfMergeManifestHelper.TryFindManifestForPdf(_currentPdfPath);
