@@ -46,13 +46,15 @@ namespace WindowsFormsApp3.Forms.Utils
 
     internal sealed class PitStopSerialFloatingForm : Form
     {
-        private const int BaseWidth = 316;
+        private const int BaseWidth = 292;
         private const int DropShadowStyle = 0x00020000;
 
         private readonly Panel _headerPanel;
         private readonly Label _gripLabel;
         private readonly Label _pageTag;
         private readonly Label _source;
+        private readonly Label _headerCountTag;
+        private readonly CrispFlatButton _quickReleaseButton;
         private readonly Button _detailsButton;
         private readonly Button _hideButton;
 
@@ -101,6 +103,8 @@ namespace WindowsFormsApp3.Forms.Utils
         private bool _hidePoBadge;
         private bool _hasDocument;
         private bool _hasPdfPage;
+        private bool _canQuickRelease;
+        private bool _isManuallyReleased;
         private bool _isDragHovering;
         private readonly Timer _topMostWatchdog;
 
@@ -163,17 +167,51 @@ namespace WindowsFormsApp3.Forms.Utils
                 Font = _uiBoldFont,
                 Cursor = Cursors.SizeAll
             };
+            _headerCountTag = new Label
+            {
+                Name = "PitStopHeaderCount",
+                Text = "",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = _uiSmallBoldFont,
+                Visible = false,
+                Cursor = Cursors.SizeAll
+            };
+            _quickReleaseButton = new CrispFlatButton
+            {
+                Name = "PitStopQuickRelease",
+                Text = "确认放行",
+                Font = _uiSmallBoldFont,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                BackColor = Color.FromArgb(255, 251, 235),
+                ForeColor = Color.FromArgb(180, 83, 9),
+                Cursor = Cursors.Hand,
+                TabStop = false,
+                Visible = false
+            };
+            _quickReleaseButton.FlatAppearance.BorderSize = 1;
+            _quickReleaseButton.FlatAppearance.BorderColor = Color.FromArgb(245, 158, 11);
+            _quickReleaseButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 243, 199);
+            _quickReleaseButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(253, 230, 138);
+            _quickReleaseButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.QuickRelease);
+            _tips.SetToolTip(_quickReleaseButton, "按首码确认放行：保留首码并输入放行数量，解锁「填变量」和「复制字段」");
+
             _detailsButton = CreateGhostButton("PitStopDetails", "详情");
             _detailsButton.Click += (_, _) => ToggleDetails();
             _hideButton = CreateGhostButton("PitStopHide", "×");
             _hideButton.AccessibleName = "隐藏悬浮条";
             _hideButton.Click += (_, _) => Hide();
 
-            _headerPanel.Controls.AddRange(new Control[] { _gripLabel, _pageTag, _source, _detailsButton, _hideButton });
+            _headerPanel.Controls.AddRange(new Control[]
+            {
+                _gripLabel, _pageTag, _source, _headerCountTag, _quickReleaseButton, _detailsButton, _hideButton
+            });
             BindDrag(_headerPanel);
             BindDrag(_gripLabel);
             BindDrag(_pageTag);
             BindDrag(_source);
+            BindDrag(_headerCountTag);
 
             // 2. PO 状态胶囊 + 状态提示行
             _statusPanel = new Panel { BackColor = Color.White };
@@ -196,10 +234,9 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             _statusPanel.Controls.AddRange(new Control[] { _poBadge, _status });
 
-            // 3. 完整流水号范围 + 按需原稿前缀开关条 + 成品字样卡片（绝不截断）
+            // 3. 紧凑流水号范围 + 合并底栏（字样与前缀开关同一行，省高度不遮稿）
             _rangeCard = new SerialRangeCard(_uiSmallFont, _uiSmallBoldFont, _monoFont, _monoBoldFont, _tips,
-                () => Command?.Invoke(PitStopHelperCommand.ToggleSerialPrefix),
-                () => Command?.Invoke(PitStopHelperCommand.QuickRelease))
+                () => Command?.Invoke(PitStopHelperCommand.ToggleSerialPrefix))
             {
                 Name = "PitStopSerialRange"
             };
@@ -215,9 +252,9 @@ namespace WindowsFormsApp3.Forms.Utils
             _tips.SetToolTip(_ocrButton, "屏幕框选 OCR 识别（也可直接将 PDF 拖入悬浮窗读取并打开）");
             _primaryRow.Controls.AddRange(new Control[] { _readButton, _pasteFirst, _copyTemplate, _ocrButton });
 
-            // 4.5 方案 A：底部独立收尾行（保存关闭并移动/复制到监控路径 + 右侧移动/复制切换胶囊）
+            // 4.5 底部独立收尾行（保存并移至/复制至监控路径 + 右侧移动/复制切换胶囊；待读取时自动收起）
             _monitorRow = new Panel { BackColor = Color.White };
-            _sendToMonitorButton = CreateActionButton("保存关闭 → 移动至监控", PitStopHelperCommand.SendToMonitor);
+            _sendToMonitorButton = CreateActionButton("✓ 保存并移至监控", PitStopHelperCommand.SendToMonitor);
             _sendToMonitorButton.Name = "PitStopSendToMonitor";
             _sendToMonitorButton.Font = _uiSmallBoldFont;
             _sendToMonitorButton.Enabled = false;
@@ -387,8 +424,11 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             base.OnPaint(e);
             var g = e.Graphics;
-            int barWidth = ScalePx(4);
-            using (var barBrush = new SolidBrush(GetAccentColor(_poStatus, _hasDocument, _hidePoBadge)))
+            int barWidth = ScalePx(3);
+            Color accent = _canQuickRelease
+                ? Color.FromArgb(217, 119, 6)
+                : GetAccentColor(_poStatus, _hasDocument, _hidePoBadge);
+            using (var barBrush = new SolidBrush(accent))
                 g.FillRectangle(barBrush, 0, 0, barWidth, ClientSize.Height);
 
             using (var borderPen = new Pen(_isDragHovering ? Color.FromArgb(22, 119, 255) : Color.FromArgb(192, 203, 216),
@@ -431,6 +471,8 @@ namespace WindowsFormsApp3.Forms.Utils
             _poStatus = model.PoStatus;
             _hidePoBadge = model.HasDocument && model.HidePoBadge;
             _hasDocument = model.HasDocument;
+            _canQuickRelease = model.HasDocument && model.CanQuickRelease && model.Counter == null;
+            _isManuallyReleased = model.HasDocument && model.IsManuallyReleased && model.Counter != null;
 
             string displayTitle = !string.IsNullOrWhiteSpace(model.FileName)
                 ? model.FileName
@@ -463,13 +505,51 @@ namespace WindowsFormsApp3.Forms.Utils
                 _tips.SetToolTip(_pageTag, "尚未读取页面");
             }
 
+            // 顶栏右侧：待放行时显示琥珀色「确认放行」；正常/已放行时显示精简号数胶囊
+            if (_canQuickRelease)
+            {
+                _quickReleaseButton.Visible = true;
+                _headerCountTag.Visible = false;
+                _headerCountTag.Text = "";
+            }
+            else if (model.HasDocument && model.Counter != null)
+            {
+                _quickReleaseButton.Visible = false;
+                string countText = _isManuallyReleased
+                    ? $"{model.Counter.Count}号·已放行"
+                    : (model.CopiesPerNumber > 1
+                        ? $"{model.Counter.Count}号×{model.CopiesPerNumber}"
+                        : $"{model.Counter.Count}号");
+                _headerCountTag.Text = countText;
+                _headerCountTag.BackColor = _isManuallyReleased
+                    ? Color.FromArgb(236, 253, 243)
+                    : Color.FromArgb(239, 246, 255);
+                _headerCountTag.ForeColor = _isManuallyReleased
+                    ? Color.FromArgb(21, 128, 61)
+                    : Color.FromArgb(29, 78, 216);
+                _headerCountTag.Visible = true;
+                long offset = model.Counter.GetOffset(Math.Max(1, model.StartPage));
+                string offsetStr = offset >= 0 ? "+" + offset.ToString(CultureInfo.InvariantCulture)
+                    : offset.ToString(CultureInfo.InvariantCulture);
+                _tips.SetToolTip(_headerCountTag,
+                    $"{model.Counter.Count} 号 × {Math.Max(1, model.CopiesPerNumber)} 份 · {model.Counter.Width} 位 · Offset {offsetStr}");
+            }
+            else
+            {
+                _quickReleaseButton.Visible = false;
+                _headerCountTag.Visible = false;
+                _headerCountTag.Text = "";
+            }
+
             ApplyStatusBadge(model.PoStatus, model.HasDocument, _hidePoBadge);
+            _status.ForeColor = _canQuickRelease
+                ? Color.FromArgb(180, 83, 9)
+                : (_isManuallyReleased ? Color.FromArgb(21, 128, 61) : Color.FromArgb(71, 84, 103));
             ShowStatus(model.StatusMessage ?? "", relayout: false);
 
             _rangeCard.UpdateContent(model.FirstCode, model.LastCode, model.Counter,
                 model.CopiesPerNumber, model.StartPage, model.ProductStyle, model.HasDocument,
-                model.DetectedPrefix, model.ActiveOutputPrefix, model.ShowPrefixToggle, model.IsCustomPrefix,
-                model.CanQuickRelease, model.IsManuallyReleased);
+                model.DetectedPrefix, model.ActiveOutputPrefix, model.ShowPrefixToggle, model.IsCustomPrefix);
             _tips.SetToolTip(_rangeCard, _rangeCard.TooltipText);
 
             _preview.Text = model.DetailPreview ?? "";
@@ -485,8 +565,8 @@ namespace WindowsFormsApp3.Forms.Utils
                 ShowFinishedSize("核对", "读取 PDF 后静默核对页数和成品尺寸", null);
             _copyPo.Enabled = model.CanCopyPo;
 
-            StyleCopyButton(_copyTemplate, model.CanCopyTemplate);
-            StyleCopyButton(_pasteFirst, model.CanCopyTemplate);
+            // 动态步骤聚焦：未读稿时「读当前页」为主蓝；读到可填稿件后「填变量」升为主蓝、「读当前页」退为浅蓝、「复制字段」清爽白底
+            StylePrimaryWorkflowButtons(model.HasDocument, model.CanCopyTemplate);
             ApplySendToMonitorVisuals();
 
             Relayout();
@@ -506,8 +586,8 @@ namespace WindowsFormsApp3.Forms.Utils
             bool canSend = _hasPdfPage && !_sendToMonitorBusy;
             string verb = _sendToMonitorCopy ? "复制" : "移动";
             _sendToMonitorButton.Text = _sendToMonitorBusy
-                ? $"正在保存关闭并{verb}…"
-                : $"保存关闭 → {verb}至监控";
+                ? $"正在保存并{verb}…"
+                : (_sendToMonitorCopy ? "✓ 保存并复制至监控" : "✓ 保存并移至监控");
             _sendToMonitorButton.Enabled = canSend;
             _modeMoveButton.Enabled = !_sendToMonitorBusy;
             _modeCopyButton.Enabled = !_sendToMonitorBusy;
@@ -591,42 +671,63 @@ namespace WindowsFormsApp3.Forms.Utils
         private void Relayout()
         {
             int width = ScalePx(BaseWidth);
-            int padLeft = ScalePx(10);
-            int padRight = ScalePx(8);
+            int padLeft = ScalePx(9);
+            int padRight = ScalePx(7);
             int padTop = ScalePx(6);
             int padBottom = ScalePx(7);
-            int gap = ScalePx(5);
+            int gap = ScalePx(4);
             int contentWidth = width - padLeft - padRight;
 
             int y = padTop;
 
-            // 1. 顶部栏（按实测文本宽度为「待读取」「详情」留足空间，杜绝切字）
-            int headerH = ScalePx(22);
+            // 1. 顶部栏（黄金版 1：左页码+文件名，右紧凑号数/确认放行+详情+×）
+            int headerH = ScalePx(20);
             _headerPanel.SetBounds(padLeft, y, contentWidth, headerH);
-            int gripW = ScalePx(14);
-            int pageTagW = Math.Max(ScalePx(40), TextRenderer.MeasureText(_pageTag.Text ?? "", _uiSmallBoldFont,
+            int gripW = ScalePx(12);
+            int pageTagW = Math.Max(ScalePx(36), TextRenderer.MeasureText(_pageTag.Text ?? "", _uiSmallBoldFont,
                 Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
-            int hideW = ScalePx(22);
-            int detailsW = Math.Max(ScalePx(36), TextRenderer.MeasureText(_detailsButton.Text ?? "详情", _uiSmallFont,
+            int hideW = ScalePx(20);
+            int detailsW = Math.Max(ScalePx(34), TextRenderer.MeasureText(_detailsButton.Text ?? "详情", _uiSmallFont,
                 Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
+
+            int rightEdge = contentWidth;
+            _hideButton.SetBounds(rightEdge - hideW, 0, hideW, headerH);
+            rightEdge -= hideW + ScalePx(1);
+            _detailsButton.SetBounds(rightEdge - detailsW, 0, detailsW, headerH);
+            rightEdge -= detailsW + ScalePx(3);
+
+            if (_quickReleaseButton.Visible)
+            {
+                int relW = Math.Max(ScalePx(56), TextRenderer.MeasureText(_quickReleaseButton.Text ?? "确认放行", _uiSmallBoldFont,
+                    Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(12));
+                int relH = ScalePx(18);
+                _quickReleaseButton.SetBounds(rightEdge - relW, (headerH - relH) / 2, relW, relH);
+                rightEdge -= relW + ScalePx(4);
+            }
+            else if (_headerCountTag.Visible && !string.IsNullOrEmpty(_headerCountTag.Text))
+            {
+                int cntW = Math.Max(ScalePx(34), TextRenderer.MeasureText(_headerCountTag.Text, _uiSmallBoldFont,
+                    Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
+                int cntH = ScalePx(17);
+                _headerCountTag.SetBounds(rightEdge - cntW, (headerH - cntH) / 2, cntW, cntH);
+                rightEdge -= cntW + ScalePx(4);
+            }
+
             int hx = 0;
             _gripLabel.SetBounds(hx, 0, gripW, headerH);
             hx += gripW + ScalePx(2);
-            _pageTag.SetBounds(hx, ScalePx(2), pageTagW, headerH - ScalePx(4));
-            hx += pageTagW + ScalePx(5);
-            int detailsX = contentWidth - hideW - detailsW - ScalePx(2);
-            int srcW = Math.Max(ScalePx(50), detailsX - hx - ScalePx(4));
+            _pageTag.SetBounds(hx, ScalePx(1), pageTagW, headerH - ScalePx(2));
+            hx += pageTagW + ScalePx(4);
+            int srcW = Math.Max(ScalePx(36), rightEdge - hx);
             _source.SetBounds(hx, 0, srcW, headerH);
-            _detailsButton.SetBounds(detailsX, 0, detailsW, headerH);
-            _hideButton.SetBounds(contentWidth - hideW, 0, hideW, headerH);
             y += headerH + gap;
 
-            // 2. PO 胶囊 + 状态说明行（未检出 PO 时隐藏胶囊；若无其他状态文案则整行收起）
+            // 2. PO 胶囊 + 状态说明行（未检出 PO 且无状态文案时整行收起）
             bool showStatusRow = !_hidePoBadge || !string.IsNullOrWhiteSpace(_status.Text);
             _statusPanel.Visible = showStatusRow;
             if (showStatusRow)
             {
-                int statusH = ScalePx(20);
+                int statusH = ScalePx(18);
                 _statusPanel.SetBounds(padLeft, y, contentWidth, statusH);
                 if (_hidePoBadge)
                 {
@@ -637,74 +738,87 @@ namespace WindowsFormsApp3.Forms.Utils
                 {
                     _poBadge.Visible = true;
                     int measuredBadge = TextRenderer.MeasureText(_poBadge.Text ?? "", _uiSmallBoldFont,
-                        Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(12);
-                    int badgeW = Math.Max(ScalePx(54), Math.Min(ScalePx(88), measuredBadge));
+                        Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(10);
+                    int badgeW = Math.Max(ScalePx(50), Math.Min(ScalePx(84), measuredBadge));
                     _poBadge.SetBounds(0, ScalePx(1), badgeW, statusH - ScalePx(2));
-                    _status.SetBounds(badgeW + ScalePx(6), 0, Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(6)), statusH);
+                    _status.SetBounds(badgeW + ScalePx(5), 0, Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(5)), statusH);
                 }
                 y += statusH + gap;
             }
 
-            // 3. 完整流水号范围 + 成品字样卡片（按内容自适应高度，绝不截断）
+            // 3. 紧致流水号范围 + 合并底栏卡片（无多余标题行，字样与前缀合一行）
             if (_rangeCard.HasVisibleContent)
             {
                 _rangeCard.Visible = true;
                 int cardH = _rangeCard.MeasurePreferredHeight(contentWidth, ScalePx);
                 _rangeCard.SetBounds(padLeft, y, contentWidth, cardH);
                 _rangeCard.LayoutChildren();
-                y += cardH + gap;
+                y += cardH + ScalePx(5);
             }
             else
             {
                 _rangeCard.Visible = false;
             }
 
-            // 4. 小巧精致主操作按钮行（24px 高、4px 间距，4 个核心按钮比例均衡）
-            int btnH = ScalePx(24);
+            // 4. 主操作按钮行（23px 高、4px 间距，按实测文字宽度保底，杜绝截字）
+            int btnH = ScalePx(23);
             int btnGap = ScalePx(4);
             _primaryRow.SetBounds(padLeft, y, contentWidth, btnH);
-            int ocrW = Math.Max(ScalePx(46), MeasureButtonMinWidth(_ocrButton));
-            int growW = (contentWidth - ocrW - btnGap * 3) / 3;
+            int ocrW = Math.Max(ScalePx(40), MeasureButtonMinWidth(_ocrButton));
+            int readMin = MeasureButtonMinWidth(_readButton);
+            int pasteMin = MeasureButtonMinWidth(_pasteFirst);
+            int copyMin = MeasureButtonMinWidth(_copyTemplate);
+            int availThree = contentWidth - ocrW - btnGap * 3;
+            int extra = Math.Max(0, availThree - (readMin + pasteMin + copyMin));
+            int readW = readMin + extra / 3;
+            int pasteW = pasteMin + extra / 3;
+            int copyW = availThree - readW - pasteW;
             int bx = 0;
-            _readButton.SetBounds(bx, 0, growW, btnH);
-            bx += growW + btnGap;
-            _pasteFirst.SetBounds(bx, 0, growW, btnH);
-            bx += growW + btnGap;
-            _copyTemplate.SetBounds(bx, 0, contentWidth - bx - ocrW - btnGap, btnH);
-            bx = _copyTemplate.Right + btnGap;
+            _readButton.SetBounds(bx, 0, readW, btnH);
+            bx += readW + btnGap;
+            _pasteFirst.SetBounds(bx, 0, pasteW, btnH);
+            bx += pasteW + btnGap;
+            _copyTemplate.SetBounds(bx, 0, copyW, btnH);
+            bx += copyW + btnGap;
             _ocrButton.SetBounds(bx, 0, ocrW, btnH);
-            y += btnH + ScalePx(5);
+            y += btnH;
 
-            // 4.5 方案 A 底部独立收尾行：保存关闭并送入监控 + 右侧「移动 | 复制」胶囊
-            int sendH = ScalePx(26);
-            int segPad = ScalePx(2);
-            int modeOptW = Math.Max(ScalePx(34), Math.Max(MeasureButtonMinWidth(_modeMoveButton), MeasureButtonMinWidth(_modeCopyButton)) - ScalePx(2));
-            int segW = modeOptW * 2 + segPad * 2 + ScalePx(2);
-            _monitorRow.SetBounds(padLeft, y, contentWidth, sendH);
-            _sendToMonitorButton.SetBounds(0, 0, Math.Max(ScalePx(120), contentWidth - segW - btnGap), sendH);
-            _transferModePanel.SetBounds(contentWidth - segW, 0, segW, sendH);
-            int innerH = Math.Max(ScalePx(18), sendH - segPad * 2);
-            _modeMoveButton.SetBounds(segPad, segPad, modeOptW, innerH);
-            _modeCopyButton.SetBounds(segPad + modeOptW + ScalePx(2), segPad, modeOptW, innerH);
-            y += sendH;
+            // 4.5 底部监控收尾行：仅已读取 PDF 时显示，待读取态自动收起省高度
+            bool showMonitorRow = _hasPdfPage;
+            _monitorRow.Visible = showMonitorRow;
+            if (showMonitorRow)
+            {
+                y += ScalePx(4);
+                int sendH = ScalePx(24);
+                int segPad = ScalePx(2);
+                int modeOptW = Math.Max(ScalePx(34), Math.Max(MeasureButtonMinWidth(_modeMoveButton), MeasureButtonMinWidth(_modeCopyButton)) - ScalePx(2));
+                int segW = modeOptW * 2 + segPad * 2 + ScalePx(2);
+                _monitorRow.SetBounds(padLeft, y, contentWidth, sendH);
+                _sendToMonitorButton.SetBounds(0, 0, Math.Max(ScalePx(110), contentWidth - segW - btnGap), sendH);
+                _transferModePanel.SetBounds(contentWidth - segW, 0, segW, sendH);
+                int innerH = Math.Max(ScalePx(16), sendH - segPad * 2);
+                _modeMoveButton.SetBounds(segPad, segPad, modeOptW, innerH);
+                _modeCopyButton.SetBounds(segPad + modeOptW + ScalePx(2), segPad, modeOptW, innerH);
+                y += sendH;
+            }
 
-            // 5. 详情展开区（23px 小巧子按钮 + 精准无边距绘制，绝不切字）
+            // 5. 详情展开区（22px 小巧子按钮 + 精准无边距绘制，绝不切字）
             if (_detailsExpanded)
             {
-                y += ScalePx(6);
+                y += ScalePx(5);
                 int dy = 0;
                 int previewH = MeasurePreviewHeight(contentWidth);
                 _preview.SetBounds(0, dy, contentWidth, previewH);
-                dy += previewH + ScalePx(5);
+                dy += previewH + ScalePx(4);
 
-                int subBtnH = ScalePx(23);
+                int subBtnH = ScalePx(22);
                 _reviewRow.SetBounds(0, dy, contentWidth, subBtnH);
-                int pageBtnW = Math.Max(ScalePx(40), Math.Max(MeasureButtonMinWidth(_previous), MeasureButtonMinWidth(_next)));
+                int pageBtnW = Math.Max(ScalePx(38), Math.Max(MeasureButtonMinWidth(_previous), MeasureButtonMinWidth(_next)));
                 var regionsBtn = (Button)_reviewRow.Controls[2];
                 var confirmBtn = (Button)_reviewRow.Controls[3];
                 int remainReview = contentWidth - pageBtnW * 2 - btnGap * 3;
                 int confirmMinW = MeasureButtonMinWidth(confirmBtn);
-                int regionsW = Math.Max(MeasureButtonMinWidth(regionsBtn), Math.Min(remainReview - confirmMinW, (int)(remainReview * 0.45)));
+                int regionsW = Math.Max(MeasureButtonMinWidth(regionsBtn), Math.Min(remainReview - confirmMinW, (int)(remainReview * 0.44)));
                 int rx = 0;
                 _previous.SetBounds(rx, 0, pageBtnW, subBtnH);
                 rx += pageBtnW + btnGap;
@@ -717,7 +831,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
                 _extraRow.SetBounds(0, dy, contentWidth, subBtnH);
                 var settingsBtn = (Button)_extraRow.Controls[2];
-                int setW = Math.Max(ScalePx(48), MeasureButtonMinWidth(settingsBtn));
+                int setW = Math.Max(ScalePx(44), MeasureButtonMinWidth(settingsBtn));
                 int remainExtra = contentWidth - setW - btnGap * 2;
                 int copyPoMinW = MeasureButtonMinWidth(_copyPo);
                 int copyFirstW = Math.Max(MeasureButtonMinWidth(_copyFirst), Math.Min(remainExtra - copyPoMinW, (int)(remainExtra * 0.44)));
@@ -858,22 +972,55 @@ namespace WindowsFormsApp3.Forms.Utils
             return button;
         }
 
-        private static void StyleCopyButton(Button button, bool readyGreen)
+        private void StylePrimaryWorkflowButtons(bool hasDocument, bool canCopyTemplate)
         {
-            if (readyGreen)
+            // 1. 读当前页：待读取时实心蓝主按钮；已读稿后退为浅蓝，把视觉焦点让给「填变量」
+            if (!hasDocument)
             {
-                button.BackColor = Color.FromArgb(236, 253, 243);
-                button.ForeColor = Color.FromArgb(21, 128, 61);
-                button.FlatAppearance.BorderColor = Color.FromArgb(134, 239, 172);
-                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 252, 231);
+                _readButton.Font = _uiSmallBoldFont;
+                _readButton.BackColor = Color.FromArgb(22, 119, 255);
+                _readButton.ForeColor = Color.White;
+                _readButton.FlatAppearance.BorderColor = Color.FromArgb(22, 119, 255);
+                _readButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(9, 88, 217);
+                _readButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(0, 62, 179);
             }
             else
             {
-                button.BackColor = Color.White;
-                button.ForeColor = Color.FromArgb(24, 34, 48);
-                button.FlatAppearance.BorderColor = Color.FromArgb(213, 220, 230);
-                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+                _readButton.Font = _uiSmallBoldFont;
+                _readButton.BackColor = Color.FromArgb(239, 246, 255);
+                _readButton.ForeColor = Color.FromArgb(29, 78, 216);
+                _readButton.FlatAppearance.BorderColor = Color.FromArgb(191, 219, 254);
+                _readButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(219, 234, 254);
+                _readButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(191, 219, 254);
             }
+
+            // 2. 填变量：就绪时升为主蓝焦点，未就绪时简洁灰白
+            if (canCopyTemplate)
+            {
+                _pasteFirst.Font = _uiSmallBoldFont;
+                _pasteFirst.BackColor = Color.FromArgb(22, 119, 255);
+                _pasteFirst.ForeColor = Color.White;
+                _pasteFirst.FlatAppearance.BorderColor = Color.FromArgb(22, 119, 255);
+                _pasteFirst.FlatAppearance.MouseOverBackColor = Color.FromArgb(9, 88, 217);
+                _pasteFirst.FlatAppearance.MouseDownBackColor = Color.FromArgb(0, 62, 179);
+            }
+            else
+            {
+                _pasteFirst.Font = _uiSmallFont;
+                _pasteFirst.BackColor = Color.White;
+                _pasteFirst.ForeColor = Color.FromArgb(24, 34, 48);
+                _pasteFirst.FlatAppearance.BorderColor = Color.FromArgb(213, 220, 230);
+                _pasteFirst.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+                _pasteFirst.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 232, 240);
+            }
+
+            // 3. 复制字段：保持清爽白底灰边，避免与底部的收尾绿按钮撞色
+            _copyTemplate.Font = _uiSmallFont;
+            _copyTemplate.BackColor = Color.White;
+            _copyTemplate.ForeColor = Color.FromArgb(24, 34, 48);
+            _copyTemplate.FlatAppearance.BorderColor = Color.FromArgb(213, 220, 230);
+            _copyTemplate.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+            _copyTemplate.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 232, 240);
         }
 
         private Button CreateModeToggleButton(string name, string text, PitStopHelperCommand command)
@@ -1049,7 +1196,7 @@ namespace WindowsFormsApp3.Forms.Utils
         }
 
         /// <summary>
-        /// 完整展示流水号起止范围（短号单行、长号起/止上下对齐并高亮前缀与变动位，绝不截断）、按需前缀开关条及成品字样信息。
+        /// 黄金版 1 紧致范围卡片：去掉冗余标题行，直接展示起/止号段，底部单行合并「成品字样」与「紧凑前缀开关胶囊」。
         /// </summary>
         private sealed class SerialRangeCard : Control
         {
@@ -1061,7 +1208,6 @@ namespace WindowsFormsApp3.Forms.Utils
             private readonly Font _monoBoldFont;
             private readonly ToolTip _tips;
             private readonly PrefixToggleBar _prefixBar;
-            private readonly CrispFlatButton _quickReleaseButton;
 
             private string _firstCode;
             private string _lastCode;
@@ -1071,11 +1217,9 @@ namespace WindowsFormsApp3.Forms.Utils
             private bool _hasDocument;
             private string _activeOutputPrefix = "";
             private bool _showPrefixToggle;
-            private bool _canQuickRelease;
-            private bool _isManuallyReleased;
 
             public SerialRangeCard(Font smallFont, Font smallBoldFont, Font monoFont, Font monoBoldFont,
-                ToolTip tips, Action onTogglePrefix, Action onQuickRelease)
+                ToolTip tips, Action onTogglePrefix)
             {
                 _smallFont = smallFont;
                 _smallBoldFont = smallBoldFont;
@@ -1091,27 +1235,6 @@ namespace WindowsFormsApp3.Forms.Utils
                     Visible = false
                 };
                 Controls.Add(_prefixBar);
-
-                _quickReleaseButton = new CrispFlatButton
-                {
-                    Name = "PitStopQuickRelease",
-                    Text = "确认放行",
-                    Font = smallBoldFont,
-                    FlatStyle = FlatStyle.Flat,
-                    UseVisualStyleBackColor = false,
-                    BackColor = Color.FromArgb(255, 251, 235),
-                    ForeColor = Color.FromArgb(180, 83, 9),
-                    Cursor = Cursors.Hand,
-                    TabStop = false,
-                    Visible = false
-                };
-                _quickReleaseButton.FlatAppearance.BorderSize = 1;
-                _quickReleaseButton.FlatAppearance.BorderColor = Color.FromArgb(245, 158, 11);
-                _quickReleaseButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 243, 199);
-                _quickReleaseButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(253, 230, 138);
-                _quickReleaseButton.Click += (_, _) => onQuickRelease?.Invoke();
-                _tips?.SetToolTip(_quickReleaseButton, "按首码确认放行：保留首码并输入放行数量，解锁「填变量」和「复制字段」");
-                Controls.Add(_quickReleaseButton);
             }
 
             public bool HasVisibleContent =>
@@ -1121,11 +1244,11 @@ namespace WindowsFormsApp3.Forms.Utils
 
             private string EffectiveFirst => _counter?.FirstCode ?? _firstCode ?? "";
             private string EffectiveLast => _counter?.LastCode ?? _lastCode ?? "";
+            private bool HasMetaRow => HasStyleRow || _showPrefixToggle;
 
             public void UpdateContent(string firstCode, string lastCode, PitStopSerialCounter counter,
                 int copiesPerNumber, int startPage, PitStopSerialStyleInfo styleInfo, bool hasDocument,
-                string detectedPrefix, string activeOutputPrefix, bool showPrefixToggle, bool isCustomPrefix,
-                bool canQuickRelease = false, bool isManuallyReleased = false)
+                string detectedPrefix, string activeOutputPrefix, bool showPrefixToggle, bool isCustomPrefix)
             {
                 _firstCode = firstCode;
                 _lastCode = lastCode;
@@ -1134,8 +1257,6 @@ namespace WindowsFormsApp3.Forms.Utils
                 _hasDocument = hasDocument;
                 _activeOutputPrefix = activeOutputPrefix ?? "";
                 _showPrefixToggle = hasDocument && showPrefixToggle && !string.IsNullOrEmpty(detectedPrefix);
-                _canQuickRelease = hasDocument && canQuickRelease && counter == null;
-                _isManuallyReleased = hasDocument && isManuallyReleased && counter != null;
 
                 if (_showPrefixToggle)
                 {
@@ -1158,18 +1279,9 @@ namespace WindowsFormsApp3.Forms.Utils
                     long offset = counter.GetOffset(Math.Max(1, startPage));
                     string offsetStr = offset >= 0 ? "+" + offset.ToString(CultureInfo.InvariantCulture)
                         : offset.ToString(CultureInfo.InvariantCulture);
-                    if (_isManuallyReleased)
-                    {
-                        _countTag = copiesPerNumber > 1
-                            ? $"{counter.Count}号×{copiesPerNumber}份 · 已放行"
-                            : $"{counter.Count}号 · 已放行";
-                    }
-                    else
-                    {
-                        _countTag = copiesPerNumber > 1
-                            ? $"{counter.Count}号×{copiesPerNumber}份={counter.Count * copiesPerNumber} · {counter.Width}位"
-                            : $"{counter.Count}号 · {counter.Width}位 · {offsetStr}";
-                    }
+                    _countTag = copiesPerNumber > 1
+                        ? $"{counter.Count}号×{copiesPerNumber}份={counter.Count * copiesPerNumber} · {counter.Width}位"
+                        : $"{counter.Count}号 · {counter.Width}位 · {offsetStr}";
                 }
                 else
                 {
@@ -1205,72 +1317,52 @@ namespace WindowsFormsApp3.Forms.Utils
 
             public int MeasurePreferredHeight(int width, Func<int, int> scale)
             {
-                int h = scale(6); // top padding
+                int h = scale(5); // top padding
                 bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
                 if (hasRange)
                 {
-                    h += _canQuickRelease ? scale(19) : scale(16); // header row ("流水号范围" + countTag / 确认放行)
-                    h += scale(3);
-                    var lines = LayoutCodeLines(width - scale(7) * 2, scale(22));
+                    var lines = LayoutCodeLines(width - scale(7) * 2, scale(20));
                     h += CodeLineHeight(scale) * (lines.First.Count + (lines.Stacked ? lines.Last.Count : 0));
                     if (lines.Stacked)
                         h += scale(2);
                 }
-                if (_showPrefixToggle)
+                if (HasMetaRow)
                 {
                     if (hasRange)
-                        h += scale(5);
-                    h += scale(24);
-                }
-                if (HasStyleRow)
-                {
-                    if (hasRange || _showPrefixToggle)
-                        h += scale(5);
+                        h += scale(8); // 上间距 + 1px 细分隔线 + 下间距
                     h += scale(19);
                 }
-                h += scale(6); // bottom padding
-                return Math.Max(scale(32), h);
+                h += scale(5); // bottom padding
+                return Math.Max(scale(26), h);
             }
 
             public void LayoutChildren()
             {
-                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
-                int padX = s(7);
-                int innerW = Math.Max(s(80), Width - padX * 2);
-                int y = s(5);
-                bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
-
-                if (_canQuickRelease && hasRange)
-                {
-                    int textW = TextRenderer.MeasureText(_quickReleaseButton.Text ?? "确认放行", _smallBoldFont,
-                        Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-                    int btnW = Math.Max(s(58), textW + s(14));
-                    int btnH = s(18);
-                    _quickReleaseButton.SetBounds(Math.Max(padX, Width - padX - btnW), s(3), btnW, btnH);
-                    _quickReleaseButton.Visible = true;
-                }
-                else
-                {
-                    _quickReleaseButton.Visible = false;
-                }
-
                 if (!_showPrefixToggle)
                 {
                     _prefixBar.Visible = false;
                     return;
                 }
 
+                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
+                int padX = s(7);
+                int innerW = Math.Max(s(80), Width - padX * 2);
+                int y = s(5);
+                bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
                 if (hasRange)
                 {
-                    y += (_canQuickRelease ? s(19) : s(16)) + s(3);
                     int codeLineH = CodeLineHeight(s);
-                    var lines = LayoutCodeLines(innerW, s(22));
+                    var lines = LayoutCodeLines(innerW, s(20));
                     y += codeLineH * (lines.First.Count + (lines.Stacked ? lines.Last.Count : 0));
                     if (lines.Stacked)
                         y += s(2);
-                    y += s(5);
+                    y += s(8);
                 }
-                _prefixBar.SetBounds(padX, y, innerW, s(24));
+
+                int maxPillW = HasStyleRow ? Math.Max(s(58), (int)(innerW * 0.48)) : innerW;
+                int pillW = Math.Min(maxPillW, _prefixBar.MeasurePreferredWidth(s));
+                int pillH = s(18);
+                _prefixBar.SetBounds(Width - padX - pillW, y, pillW, pillH);
                 _prefixBar.Visible = true;
             }
 
@@ -1301,40 +1393,14 @@ namespace WindowsFormsApp3.Forms.Utils
 
                 if (hasRange)
                 {
-                    // 顶部标签 + 计数胶囊
-                    TextRenderer.DrawText(g, "流水号范围", _smallBoldFont, new Point(padX, y),
-                        Color.FromArgb(100, 116, 139), TextFormatFlags.NoPadding);
-
-                    if (!string.IsNullOrEmpty(_countTag))
-                    {
-                        var tagSize = TextRenderer.MeasureText(_countTag, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding);
-                        int tagW = tagSize.Width + s(8);
-                        int tagH = s(15);
-                        var tagRect = new Rectangle(Width - padX - tagW, y - s(1), tagW, tagH);
-                        Color bgColor = _isManuallyReleased ? Color.FromArgb(236, 253, 243) : Color.FromArgb(239, 246, 255);
-                        Color bdColor = _isManuallyReleased ? Color.FromArgb(134, 239, 172) : Color.FromArgb(219, 234, 254);
-                        Color fgColor = _isManuallyReleased ? Color.FromArgb(21, 128, 61) : Color.FromArgb(29, 78, 216);
-                        using (var tb = new SolidBrush(bgColor))
-                        using (var tp = new Pen(bdColor))
-                        {
-                            g.FillRectangle(tb, tagRect);
-                            g.DrawRectangle(tp, tagRect);
-                        }
-                        TextRenderer.DrawText(g, _countTag, _smallBoldFont, tagRect,
-                            fgColor,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                    }
-
-                    y += (_canQuickRelease ? s(19) : s(16)) + s(3);
-
                     int codeLineH = CodeLineHeight(s);
-                    var lines = LayoutCodeLines(innerW, s(22));
+                    var lines = LayoutCodeLines(innerW, s(20));
                     if (lines.Stacked)
                     {
                         DrawCodeTag(g, "起", padX, y, codeLineH, s);
-                        y = DrawCodeLines(g, lines.First, padX + s(22), y, codeLineH) + s(2);
+                        y = DrawCodeLines(g, lines.First, padX + s(20), y, codeLineH) + s(2);
                         DrawCodeTag(g, "止", padX, y, codeLineH, s);
-                        y = DrawCodeLines(g, lines.Last, padX + s(22), y, codeLineH);
+                        y = DrawCodeLines(g, lines.Last, padX + s(20), y, codeLineH);
                     }
                     else if (lines.Last.Count == 0)
                     {
@@ -1350,23 +1416,23 @@ namespace WindowsFormsApp3.Forms.Utils
                     }
                 }
 
-                if (_showPrefixToggle)
+                if (HasMetaRow)
                 {
                     if (hasRange)
-                        y += s(5);
-                    y += s(24);
-                }
-
-                if (HasStyleRow)
-                {
-                    if (hasRange || _showPrefixToggle)
                     {
-                        y += s(3);
-                        using (var dash = new Pen(Color.FromArgb(226, 232, 240)) { DashStyle = DashStyle.Dash })
-                            g.DrawLine(dash, padX, y, Width - padX, y);
+                        y += s(4);
+                        using (var linePen = new Pen(Color.FromArgb(226, 232, 240)))
+                            g.DrawLine(linePen, padX, y, Width - padX, y);
                         y += s(4);
                     }
-                    DrawStyleRow(g, padX, y, innerW, s);
+
+                    if (HasStyleRow)
+                    {
+                        int styleMaxW = _showPrefixToggle
+                            ? Math.Max(s(60), _prefixBar.Left - padX - s(6))
+                            : innerW;
+                        DrawStyleRow(g, padX, y, styleMaxW, s);
+                    }
                 }
             }
 
@@ -1496,65 +1562,54 @@ namespace WindowsFormsApp3.Forms.Utils
 
             private void DrawStyleRow(Graphics g, int x, int y, int maxWidth, Func<int, int> s)
             {
-                string title = StyleTitle(_styleInfo);
-                var titleSize = TextRenderer.MeasureText(title, _smallFont, Size.Empty, TextFormatFlags.NoPadding);
-                int rowH = s(17);
-                TextRenderer.DrawText(g, title, _smallFont, new Rectangle(x, y, titleSize.Width + s(2), rowH),
-                    Color.FromArgb(100, 116, 139), TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                int cx = x + titleSize.Width + s(6);
+                int rowH = s(18);
+                int cx = x;
+                int rightEdge = x + maxWidth;
 
                 if (_styleInfo.HasStyle)
                 {
-                    int rightEdge = x + maxWidth;
                     string sizeText = _styleInfo.FormatSizePt();
                     int sizeChipW = 0;
                     if (!string.IsNullOrEmpty(sizeText))
                     {
-                        sizeChipW = TextRenderer.MeasureText(sizeText, _monoBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10);
+                        sizeChipW = TextRenderer.MeasureText(sizeText, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10);
                         sizeChipW = Math.Min(sizeChipW, Math.Max(0, rightEdge - cx));
                     }
 
                     string fontText = string.IsNullOrWhiteSpace(_styleInfo.FontName) ? "未知字体" : _styleInfo.FontName;
-                    // 优先预留右侧 pt 字号标签的宽度，剩余宽度再给字体名框并允许省略号截断，防止字号被挤出边界。
-                    int availableForFont = rightEdge - cx - (sizeChipW > 0 ? sizeChipW + s(5) : 0);
+                    // 优先预留 pt 字号胶囊宽度，剩余宽度绘制字体名（精简去掉冗余“成品字样”标签，腾出空间给右侧前缀胶囊）
+                    int availableForFont = rightEdge - cx - (sizeChipW > 0 ? sizeChipW + s(4) : 0);
                     if (availableForFont >= s(24))
                     {
-                        int fontMeasureW = TextRenderer.MeasureText(fontText, _monoFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10);
-                        int fontChipW = Math.Min(availableForFont, fontMeasureW);
-                        var fontRect = new Rectangle(cx, y, fontChipW, rowH);
-                        using (var fb = new SolidBrush(Color.White))
-                        using (var fp = new Pen(Color.FromArgb(213, 220, 230)))
-                        {
-                            g.FillRectangle(fb, fontRect);
-                            g.DrawRectangle(fp, fontRect);
-                        }
-                        TextRenderer.DrawText(g, fontText, _monoFont,
-                            new Rectangle(fontRect.X + s(4), fontRect.Y, Math.Max(8, fontRect.Width - s(8)), fontRect.Height),
-                            Color.FromArgb(30, 41, 59),
+                        int fontMeasureW = TextRenderer.MeasureText(fontText, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(2);
+                        int fontDrawW = Math.Min(availableForFont, fontMeasureW);
+                        TextRenderer.DrawText(g, fontText, _smallBoldFont,
+                            new Rectangle(cx, y, fontDrawW, rowH),
+                            Color.FromArgb(51, 65, 85),
                             TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-                        cx += fontChipW + s(5);
+                        cx += fontDrawW + s(4);
                     }
 
                     if (sizeChipW > 0 && cx + sizeChipW <= rightEdge)
                     {
-                        var sizeRect = new Rectangle(cx, y, sizeChipW, rowH);
-                        using (var sb = new SolidBrush(Color.FromArgb(245, 243, 255)))
-                        using (var sp = new Pen(Color.FromArgb(221, 214, 254)))
+                        var sizeRect = new Rectangle(cx, y + s(1), sizeChipW, rowH - s(2));
+                        using (var sb = new SolidBrush(Color.FromArgb(241, 245, 249)))
+                        using (var sp = new Pen(Color.FromArgb(226, 232, 240)))
                         {
                             g.FillRectangle(sb, sizeRect);
                             g.DrawRectangle(sp, sizeRect);
                         }
-                        TextRenderer.DrawText(g, sizeText, _monoBoldFont, sizeRect,
-                            Color.FromArgb(109, 40, 217),
+                        TextRenderer.DrawText(g, sizeText, _smallBoldFont, sizeRect,
+                            Color.FromArgb(51, 65, 85),
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                     }
                 }
                 else if (_styleInfo.IsOutlinedOrMissing)
                 {
-                    const string warn = "成品号已转曲或未检出";
-                    int warnW = Math.Min(x + maxWidth - cx,
+                    const string warn = "已转曲/未检出";
+                    int warnW = Math.Min(maxWidth,
                         TextRenderer.MeasureText(warn, _smallFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10));
-                    var warnRect = new Rectangle(cx, y, warnW, rowH);
+                    var warnRect = new Rectangle(cx, y + s(1), warnW, rowH - s(2));
                     using (var wb = new SolidBrush(Color.FromArgb(255, 251, 235)))
                     using (var wp = new Pen(Color.FromArgb(253, 230, 138)))
                     {
@@ -1583,7 +1638,7 @@ namespace WindowsFormsApp3.Forms.Utils
         }
 
         /// <summary>
-        /// 方案 A：仅当识别到原稿前缀（或存在自定义前缀）时在范围卡片内呈现的前缀开关条。
+        /// 黄金版 1 紧凑前缀切换胶囊：与成品字样并排显示在卡片底部同一行，点击一键切换是否附带前缀。
         /// </summary>
         private sealed class PrefixToggleBar : Control
         {
@@ -1618,6 +1673,27 @@ namespace WindowsFormsApp3.Forms.Utils
                 Invalidate();
             }
 
+            private string PillDisplayText
+            {
+                get
+                {
+                    string shortPfx = _prefix.Trim();
+                    if (shortPfx.Length > 10)
+                        shortPfx = shortPfx.Substring(0, 10) + "…";
+                    if (!_enabled)
+                        return "无前缀";
+                    return _isCustom ? $"自定 {shortPfx}" : $"前缀 {shortPfx}";
+                }
+            }
+
+            public int MeasurePreferredWidth(Func<int, int> s)
+            {
+                Font font = _enabled ? _smallBoldFont : _smallFont;
+                int textW = TextRenderer.MeasureText(PillDisplayText, font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+                return Math.Max(s(54), s(6) + s(5) + s(4) + textW + s(7));
+            }
+
             protected override void OnClick(EventArgs e)
             {
                 base.OnClick(e);
@@ -1647,13 +1723,13 @@ namespace WindowsFormsApp3.Forms.Utils
 
                 var outer = new Rectangle(0, 0, Width - 1, Height - 1);
                 Color bgColor = _enabled
-                    ? Color.FromArgb(240, 253, 244)
-                    : (_hovered ? Color.FromArgb(252, 253, 255) : Color.White);
+                    ? (_hovered ? Color.FromArgb(220, 252, 231) : Color.FromArgb(236, 253, 243))
+                    : (_hovered ? Color.FromArgb(241, 245, 249) : Color.White);
                 Color borderColor = _enabled
                     ? (_hovered ? Color.FromArgb(74, 222, 128) : Color.FromArgb(134, 239, 172))
-                    : (_hovered ? Color.FromArgb(148, 163, 184) : Color.FromArgb(226, 232, 240));
+                    : (_hovered ? Color.FromArgb(148, 163, 184) : Color.FromArgb(203, 213, 225));
 
-                using (var path = CreateRoundedRect(outer, s(4)))
+                using (var path = CreateRoundedRect(outer, s(3)))
                 using (var bg = new SolidBrush(bgColor))
                 using (var pen = new Pen(borderColor, 1f))
                 {
@@ -1661,74 +1737,19 @@ namespace WindowsFormsApp3.Forms.Utils
                     g.DrawPath(pen, path);
                 }
 
-                int padX = s(6);
+                // 左侧状态圆点
+                int dotSize = Math.Max(4, s(5));
+                int dotX = s(6);
+                int dotY = (Height - dotSize) / 2;
+                using (var dotBrush = new SolidBrush(_enabled ? Color.FromArgb(22, 163, 74) : Color.FromArgb(203, 213, 225)))
+                    g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
 
-                // 右侧：拨动开关 + 状态文字
-                int trackW = s(28);
-                int trackH = s(15);
-                int trackX = Width - padX - trackW;
-                int trackY = (Height - trackH) / 2;
-                var trackRect = new Rectangle(trackX, trackY, trackW, trackH);
-                using (var trackPath = CreateRoundedRect(trackRect, trackH / 2))
-                using (var trackBrush = new SolidBrush(_enabled ? Color.FromArgb(22, 163, 74) : Color.FromArgb(203, 213, 225)))
-                {
-                    g.FillPath(trackBrush, trackPath);
-                }
-
-                int thumbMargin = s(2);
-                int thumbSize = Math.Max(s(8), trackH - thumbMargin * 2);
-                int thumbX = _enabled ? trackX + trackW - thumbMargin - thumbSize : trackX + thumbMargin;
-                int thumbY = trackY + (trackH - thumbSize) / 2;
-                var thumbRect = new Rectangle(thumbX, thumbY, thumbSize, thumbSize);
-                using (var thumbBrush = new SolidBrush(Color.White))
-                using (var thumbPen = new Pen(Color.FromArgb(36, 15, 23, 42), 1f))
-                {
-                    g.FillEllipse(thumbBrush, thumbRect);
-                    g.DrawEllipse(thumbPen, thumbRect);
-                }
-
-                string stateText = _enabled ? "已附带" : "不附带";
-                var stateSize = TextRenderer.MeasureText(stateText, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding);
-                int stateX = trackX - s(5) - stateSize.Width;
-                TextRenderer.DrawText(g, stateText, _smallBoldFont,
-                    new Rectangle(stateX, 0, stateSize.Width + s(2), Height),
-                    _enabled ? Color.FromArgb(21, 128, 61) : Color.FromArgb(100, 116, 139),
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-
-                // 左侧：标签 + 前缀代码徽章
-                string caption = _isCustom ? "自定义前缀" : "原稿前缀";
-                Font captionFont = _enabled ? _smallBoldFont : _smallFont;
-                var capSize = TextRenderer.MeasureText(caption, captionFont, Size.Empty, TextFormatFlags.NoPadding);
-                int cx = padX;
-                TextRenderer.DrawText(g, caption, captionFont,
-                    new Rectangle(cx, 0, capSize.Width + s(2), Height),
-                    _enabled ? Color.FromArgb(21, 128, 61) : Color.FromArgb(100, 116, 139),
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                cx += capSize.Width + s(6);
-
-                string badgeText = _prefix.TrimEnd();
-                if (badgeText.Length == 0)
-                    badgeText = _prefix;
-                int maxBadgeW = Math.Max(0, stateX - s(6) - cx);
-                if (maxBadgeW >= s(22))
-                {
-                    int measuredW = TextRenderer.MeasureText(badgeText, _monoBoldFont, Size.Empty,
-                        TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + s(10);
-                    int badgeW = Math.Min(maxBadgeW, measuredW);
-                    int badgeH = s(16);
-                    var badgeRect = new Rectangle(cx, (Height - badgeH) / 2, badgeW, badgeH);
-                    using (var badgePath = CreateRoundedRect(badgeRect, s(3)))
-                    using (var bb = new SolidBrush(_enabled ? Color.FromArgb(220, 252, 231) : Color.FromArgb(241, 245, 249)))
-                    using (var bp = new Pen(_enabled ? Color.FromArgb(74, 222, 128) : Color.FromArgb(203, 213, 225)))
-                    {
-                        g.FillPath(bb, badgePath);
-                        g.DrawPath(bp, badgePath);
-                    }
-                    TextRenderer.DrawText(g, badgeText, _monoBoldFont,
-                        new Rectangle(badgeRect.X + s(3), badgeRect.Y, Math.Max(8, badgeRect.Width - s(6)), badgeRect.Height),
-                        _enabled ? Color.FromArgb(22, 101, 52) : Color.FromArgb(51, 65, 85),
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                }
+                int textX = dotX + dotSize + s(4);
+                var textRect = new Rectangle(textX, 0, Math.Max(8, Width - textX - s(4)), Height);
+                Font font = _enabled ? _smallBoldFont : _smallFont;
+                Color textColor = _enabled ? Color.FromArgb(21, 128, 61) : Color.FromArgb(100, 116, 139);
+                TextRenderer.DrawText(g, PillDisplayText, font, textRect, textColor,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
 
             private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
