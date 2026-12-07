@@ -428,5 +428,49 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.True(needsReview.HasDetectedPo);
             Assert.Equal(PitStopPoStatus.NeedsReview, needsReview.Status);
         }
+
+        [Fact]
+        public void BuildReleaseBasesAndWithCountSupportQuantityMismatchInvertedAndSingleCode()
+        {
+            // 1. 截图同款：原稿 4863→5082 (220号) 与文件名 300张 不一致，按首码放行 300 个
+            var mismatch = PitStopSerialParserService.ParseSerial(
+                "S/N: GCMS10012BXII4863V1-GCMS10012BXII5082V1", 4, smartDiff: true, orderQuantity: 300);
+            Assert.Null(mismatch.Selected);
+            var bases = PitStopSerialParserService.BuildReleaseBases(mismatch, 4);
+            Assert.NotEmpty(bases);
+            var released = bases[0].WithCount(300);
+            Assert.Equal("GCMS10012BXII4863V1", released.FirstCode);
+            Assert.Equal("GCMS10012BXII5162V1", released.LastCode);
+            Assert.Equal(300, released.Count);
+            Assert.Equal("GCMS10012BXII%Page Number;padding=4;offset=4862%V1",
+                released.BuildTemplate("%Page Number%", 1));
+
+            // 2. 倒序尾码：仍可基于首码 5082 与 V1 后缀提取放行基线
+            var inverted = PitStopSerialParserService.ParseSerial(
+                "S/N: GCMS10012BXII5082V1-GCMS10012BXII4863V1", 4, smartDiff: true);
+            Assert.Null(inverted.Selected);
+            var invertedBases = PitStopSerialParserService.BuildReleaseBases(inverted, 4);
+            Assert.NotEmpty(invertedBases);
+            Assert.Equal("GCMS10012BXII5082V1", invertedBases[0].FirstCode);
+            Assert.Equal("V1", invertedBases[0].Suffix);
+            Assert.Equal("GCMS10012BXII5181V1", invertedBases[0].WithCount(100).LastCode);
+
+            // 3. 孤立首码带 V1 后缀：优先命中 4863（不误抓 V1 中的 1）
+            var single = PitStopSerialParserService.ParseSerial(
+                "S/N: GCMS10012BXII4863V1", 4, smartDiff: true, singleCodeReviewed: true);
+            Assert.Null(single.Selected);
+            var singleBases = PitStopSerialParserService.BuildReleaseBases(single, 4);
+            Assert.NotEmpty(singleBases);
+            Assert.Equal(4863, singleBases[0].Start);
+            Assert.Equal("V1", singleBases[0].Suffix);
+            Assert.Equal("GCMS10012BXII5162V1", singleBases[0].WithCount(300).LastCode);
+
+            // 4. 歧义号段 BB0010-BB0020：返回两个可选变化位
+            var ambiguous = PitStopSerialParserService.ParseSerial("SN: BB0010-BB0020", 4, smartDiff: true);
+            Assert.Null(ambiguous.Selected);
+            var ambBases = PitStopSerialParserService.BuildReleaseBases(ambiguous, 4);
+            Assert.Contains(ambBases, b => b.Suffix == "" && b.Start == 10);
+            Assert.Contains(ambBases, b => b.Suffix == "0" && b.Start == 1);
+        }
     }
 }

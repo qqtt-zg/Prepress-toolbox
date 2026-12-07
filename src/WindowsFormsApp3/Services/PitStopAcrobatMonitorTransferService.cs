@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -29,34 +30,73 @@ namespace WindowsFormsApp3.Services
     internal static class PitStopAcrobatMonitorTransferService
     {
         private const short PdSaveFull = 1;
+        private const int PdDocNeedsSaveFlag = 1;
 
         /// <summary>
         /// 通过 Acrobat COM 查找并保存指定路径的文档。
-        /// 若该文档当前未在 Acrobat 中打开（用户已自行保存关闭），也返回成功，不阻塞后续移交。
+        /// 仅在 Acrobat 未运行或文件已关闭未占用时跳过保存；若文件仍在 Acrobat 中打开但自动保存失败，
+        /// 会明确返回失败而不是静默跳过，避免后续核对误读到磁盘上的未保存原稿。
         /// </summary>
         public static AcrobatDocActionResult SaveIfOpenInAcrobat(string filePath)
         {
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
+            return RunOnStaThread(() => SaveIfOpenInAcrobatOnSta(filePath));
+        }
+
+        private static AcrobatDocActionResult SaveIfOpenInAcrobatOnSta(string filePath)
+        {
+            if (!IsAcrobatProcessRunning())
+            {
+                return new AcrobatDocActionResult
+                {
+                    Success = true,
+                    DocumentWasOpen = false,
+                    Message = "Acrobat 未运行，将直接处理磁盘文件。"
+                };
+            }
+
             object appObj = null;
             object avDocObj = null;
             object pdDocObj = null;
             try
             {
-                appObj = TryGetRunningAcrobatApp();
+                appObj = TryAttachRunningAcrobatApp();
                 if (appObj == null)
                 {
+                    LogHelper.Warn("检测到 Acrobat 正在运行，但无法连接 AcroExch.App COM 接口。");
+                    if (IsFileWriteLocked(filePath))
+                    {
+                        return new AcrobatDocActionResult
+                        {
+                            Success = false,
+                            DocumentWasOpen = true,
+                            Message = "无法连接 Acrobat 自动保存（可能是管理员权限不一致），请先在 Acrobat 里按 Ctrl+S 保存后重试。"
+                        };
+                    }
+
                     return new AcrobatDocActionResult
                     {
                         Success = true,
                         DocumentWasOpen = false,
-                        Message = "Acrobat 未运行，将直接处理磁盘文件。"
+                        Message = "文件未被 Acrobat 占用，将直接核对磁盘版本。"
                     };
                 }
 
                 if (!TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj))
                 {
+                    if (IsFileWriteLocked(filePath))
+                    {
+                        LogHelper.Warn($"文件仍被占用，但未在 Acrobat 打开列表中匹配到标签页：{filePath}");
+                        return new AcrobatDocActionResult
+                        {
+                            Success = false,
+                            DocumentWasOpen = true,
+                            Message = "未能定位 Acrobat 中对应的标签页，请先在 Acrobat 里按 Ctrl+S 保存后重试。"
+                        };
+                    }
+
                     return new AcrobatDocActionResult
                     {
                         Success = true,
@@ -66,36 +106,63 @@ namespace WindowsFormsApp3.Services
                 }
 
                 dynamic pdDoc = pdDocObj;
-                bool saved = false;
-                try
+                if (!TryReadNeedsSave(pdDocObj, out bool needsSave) || needsSave)
                 {
-                    saved = (bool)pdDoc.Save(PdSaveFull, filePath);
-                }
-                catch (Exception ex)
-                {
-                    LogHelper.Warn($"Acrobat COM PDDoc.Save 异常，尝试菜单保存回退：{ex.Message}");
-                }
-
-                if (!saved)
-                {
+                    var beforeStamp = TryReadFileStamp(filePath);
+                    bool saved = false;
                     try
                     {
-                        dynamic avDoc = avDocObj;
-                        dynamic app = appObj;
-                        avDoc.BringToFront();
-                        saved = (bool)app.MenuItemExecute("Save");
+                        saved = (bool)pdDoc.Save(PdSaveFull, filePath);
                     }
                     catch (Exception ex)
                     {
-                        LogHelper.Warn($"Acrobat 菜单保存回退异常：{ex.Message}");
+                        LogHelper.Warn($"Acrobat COM PDDoc.Save 异常，尝试菜单保存回退：{ex.Message}");
                     }
+
+                    if (saved && TryReadNeedsSave(pdDocObj, out bool stillDirty) && stillDirty)
+                    {
+                        LogHelper.Warn("Acrobat COM PDDoc.Save 返回 true 但文档仍标记未保存，尝试菜单保存回退。");
+                        saved = false;
+                    }
+
+                    if (!saved)
+                    {
+                        try
+                        {
+                            dynamic avDoc = avDocObj;
+                            dynamic app = appObj;
+                            avDoc.BringToFront();
+                            bool menuOk = (bool)app.MenuItemExecute("Save");
+                            if (menuOk)
+                            {
+                                saved = WaitForAcrobatSaveFlush(pdDocObj, filePath, beforeStamp, TimeSpan.FromSeconds(6));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            LogHelper.Warn($"Acrobat 菜单保存回退异常：{ex.Message}");
+                        }
+                    }
+                    else
+                    {
+                        WaitForFileReadable(filePath, TimeSpan.FromSeconds(2));
+                    }
+
+                    return new AcrobatDocActionResult
+                    {
+                        Success = saved,
+                        DocumentWasOpen = true,
+                        Message = saved
+                            ? "已在 Acrobat 中保存文档。"
+                            : "Acrobat 自动保存未完成，请先手动按 Ctrl+S 保存后重试。"
+                    };
                 }
 
                 return new AcrobatDocActionResult
                 {
-                    Success = saved,
+                    Success = true,
                     DocumentWasOpen = true,
-                    Message = saved ? "已在 Acrobat 中保存文档。" : "Acrobat 保存失败，请先手动按 Ctrl+S 保存后重试。"
+                    Message = "Acrobat 文档已处于最新保存状态。"
                 };
             }
             catch (Exception ex)
@@ -126,13 +193,46 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
+            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath)), cancellationToken)
+                .ConfigureAwait(false);
+            if (!closeStep.Success)
+                return closeStep;
+
+            // 等待 Acrobat 彻底释放文件锁（最多等待 3 秒）
+            bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(3), cancellationToken)
+                .ConfigureAwait(false);
+            if (!unlocked)
+            {
+                return new AcrobatDocActionResult
+                {
+                    Success = false,
+                    DocumentWasOpen = closeStep.DocumentWasOpen,
+                    Message = "文件仍被 Acrobat 或其他程序占用，请确认标签页已关闭后重试。"
+                };
+            }
+
+            return new AcrobatDocActionResult
+            {
+                Success = true,
+                DocumentWasOpen = closeStep.DocumentWasOpen,
+                Message = closeStep.DocumentWasOpen ? "已关闭 Acrobat 标签页。" : "文件未被占用。"
+            };
+        }
+
+        private static AcrobatDocActionResult CloseInAcrobatOnSta(string filePath)
+        {
+            if (!IsAcrobatProcessRunning())
+            {
+                return new AcrobatDocActionResult { Success = true, DocumentWasOpen = false };
+            }
+
             object appObj = null;
             object avDocObj = null;
             object pdDocObj = null;
             bool wasOpen = false;
             try
             {
-                appObj = TryGetRunningAcrobatApp();
+                appObj = TryAttachRunningAcrobatApp();
                 if (appObj != null && TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj))
                 {
                     wasOpen = true;
@@ -157,6 +257,7 @@ namespace WindowsFormsApp3.Services
                         };
                     }
                 }
+                return new AcrobatDocActionResult { Success = true, DocumentWasOpen = wasOpen };
             }
             catch (Exception ex)
             {
@@ -174,26 +275,6 @@ namespace WindowsFormsApp3.Services
                 ReleaseComQuietly(avDocObj);
                 ReleaseComQuietly(appObj);
             }
-
-            // 等待 Acrobat 彻底释放文件锁（最多等待 3 秒）
-            bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(3), cancellationToken)
-                .ConfigureAwait(false);
-            if (!unlocked)
-            {
-                return new AcrobatDocActionResult
-                {
-                    Success = false,
-                    DocumentWasOpen = wasOpen,
-                    Message = "文件仍被 Acrobat 或其他程序占用，请确认标签页已关闭后重试。"
-                };
-            }
-
-            return new AcrobatDocActionResult
-            {
-                Success = true,
-                DocumentWasOpen = wasOpen,
-                Message = wasOpen ? "已关闭 Acrobat 标签页。" : "文件未被占用。"
-            };
         }
 
         /// <summary>
@@ -343,16 +424,221 @@ namespace WindowsFormsApp3.Services
             return candidate;
         }
 
-        private static object TryGetRunningAcrobatApp()
+        private static bool IsAcrobatProcessRunning()
         {
+            Process[] processes = null;
+            try
+            {
+                processes = Process.GetProcessesByName("Acrobat");
+                return processes.Length > 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (processes != null)
+                {
+                    foreach (var proc in processes)
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 附着到当前正在运行的 Adobe Acrobat COM 实例。
+        /// 64 位 Adobe Acrobat DC 默认不向 Windows ROT 注册 AcroExch.App，Marshal.GetActiveObject 会稳定失败；
+        /// 需先确认 Acrobat 进程已运行，再通过 Activator.CreateInstance(ProgID) 附着到既有单例实例（不会误启动新进程）。
+        /// </summary>
+        private static object TryAttachRunningAcrobatApp()
+        {
+            if (!IsAcrobatProcessRunning())
+                return null;
+
             try
             {
                 return Marshal.GetActiveObject("AcroExch.App");
             }
             catch (COMException)
             {
+                // Acrobat DC 常见：未在 ROT 注册，继续走 ProgID 附着既有单例
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"Marshal.GetActiveObject(AcroExch.App) 异常：{ex.Message}");
+            }
+
+            try
+            {
+                Type comType = Type.GetTypeFromProgID("AcroExch.App");
+                if (comType == null)
+                    return null;
+                return Activator.CreateInstance(comType);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"Activator.CreateInstance(AcroExch.App) 附着 Acrobat 失败：{ex.Message}");
                 return null;
             }
+        }
+
+        /// <summary>确保 Acrobat OLE COM 调用在 STA 线程上执行，避免 MTA 线程池调用异常或卡死。</summary>
+        private static T RunOnStaThread<T>(Func<T> action)
+        {
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+                return action();
+
+            T result = default;
+            Exception captured = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    result = action();
+                }
+                catch (Exception ex)
+                {
+                    captured = ex;
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "PitStopAcrobatComSta"
+            };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            thread.Join();
+
+            if (captured != null)
+                throw new InvalidOperationException(captured.Message, captured);
+            return result;
+        }
+
+        private static bool TryReadNeedsSave(object pdDocObj, out bool needsSave)
+        {
+            needsSave = true;
+            if (pdDocObj == null)
+                return false;
+            try
+            {
+                dynamic pdDoc = pdDocObj;
+                int flags = (int)pdDoc.GetFlags();
+                needsSave = (flags & PdDocNeedsSaveFlag) != 0;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static (DateTime LastWriteUtc, long Length)? TryReadFileStamp(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                    return null;
+                return (info.LastWriteTimeUtc, info.Length);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsFileWriteLocked(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                return false;
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    return false;
+                }
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
+        private static void WaitForFileReadable(string path, TimeSpan timeout)
+        {
+            DateTime deadline = DateTime.UtcNow + timeout;
+            while (DateTime.UtcNow <= deadline)
+            {
+                try
+                {
+                    using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        return;
+                    }
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(80);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    Thread.Sleep(80);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 等待 MenuItemExecute("Save") 异步落盘完成：
+        /// 当 Acrobat 清除未保存标记且文件可读，或磁盘文件时间戳/大小变化并连续两次稳定时视为落盘完毕。
+        /// </summary>
+        private static bool WaitForAcrobatSaveFlush(
+            object pdDocObj,
+            string filePath,
+            (DateTime LastWriteUtc, long Length)? beforeStamp,
+            TimeSpan timeout)
+        {
+            DateTime deadline = DateTime.UtcNow + timeout;
+            (DateTime LastWriteUtc, long Length)? lastChangedStamp = null;
+            int stableHits = 0;
+
+            while (DateTime.UtcNow <= deadline)
+            {
+                Thread.Sleep(120);
+
+                if (TryReadNeedsSave(pdDocObj, out bool stillDirty) && !stillDirty)
+                {
+                    WaitForFileReadable(filePath, TimeSpan.FromSeconds(1));
+                    return true;
+                }
+
+                var currentStamp = TryReadFileStamp(filePath);
+                if (currentStamp.HasValue && beforeStamp.HasValue && currentStamp.Value != beforeStamp.Value)
+                {
+                    if (lastChangedStamp.HasValue && lastChangedStamp.Value == currentStamp.Value)
+                    {
+                        stableHits++;
+                        if (stableHits >= 2)
+                        {
+                            WaitForFileReadable(filePath, TimeSpan.FromSeconds(1));
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        lastChangedStamp = currentStamp;
+                        stableHits = 0;
+                    }
+                }
+            }
+
+            return TryReadNeedsSave(pdDocObj, out bool finalDirty) && !finalDirty;
         }
 
         private static bool TryFindOpenAvDoc(object appObj, string targetPath, out object matchedAvDoc, out object matchedPdDoc)

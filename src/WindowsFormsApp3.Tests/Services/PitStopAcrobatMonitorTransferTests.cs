@@ -164,6 +164,49 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.False(File.Exists(Path.Combine(_monitorDir, "尺寸错误稿.pdf")));
         }
 
+        [UIFact]
+        public async Task SendToMonitorAsync_StopsBeforeVerificationWhenAcrobatSaveFails()
+        {
+            AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = false);
+            string pdfPath = Path.Combine(_sourceDir, "未保存原稿.pdf");
+            WritePdf(pdfPath, 198.97f, 149.93f);
+
+            bool closeCalled = false;
+            var alerts = new List<string>();
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(
+                view,
+                _ => { },
+                showFinishedSizeAlert: (title, _, _, expected, manualPages) =>
+                {
+                    alerts.Add(title);
+                    return (false, expected, manualPages);
+                },
+                saveInAcrobat: _ => new AcrobatDocActionResult
+                {
+                    Success = false,
+                    DocumentWasOpen = true,
+                    Message = "无法连接 Acrobat 自动保存，请先按 Ctrl+S 保存后重试。"
+                },
+                closeInAcrobat: (_, _) =>
+                {
+                    closeCalled = true;
+                    return Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true });
+                },
+                getMonitorDirectory: () => _monitorDir);
+
+            await presenter.OpenPathAsync(pdfPath, 1);
+            typeof(PitStopSerialPresenter).GetField("_targetSize", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(presenter, new SizeF(28f, 5f));
+
+            bool ok = await presenter.SendToMonitorAsync();
+            Assert.False(ok);
+            Assert.False(closeCalled);
+            Assert.Empty(alerts);
+            Assert.True(File.Exists(pdfPath));
+            Assert.False(File.Exists(Path.Combine(_monitorDir, "未保存原稿.pdf")));
+        }
+
         private static void WritePdf(string path, float widthMm, float heightMm)
         {
             using var pdf = new PdfDocument(new PdfWriter(path));

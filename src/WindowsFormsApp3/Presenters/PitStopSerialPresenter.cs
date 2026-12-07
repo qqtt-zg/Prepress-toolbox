@@ -530,7 +530,10 @@ namespace WindowsFormsApp3.Presenters
                 }
 
                 // 2. 保存落盘后立即强制做一次三项联核（尺寸/页数/首尾码），异常则拦住不送入监控路径
+                // 先等待后台轮询中的旧复核任务收尾，避免 RecheckSavedSizeAsync(force: true) 复用保存前的旧任务结果。
                 _view.ShowStatus("正在核对已保存 PDF（尺寸/页数/首尾码）…");
+                await _sizeRefreshTask;
+                token.ThrowIfCancellationRequested();
                 _pageCountCheckedAfterRead = true;
                 await RecheckSavedSizeAsync(force: true);
                 token.ThrowIfCancellationRequested();

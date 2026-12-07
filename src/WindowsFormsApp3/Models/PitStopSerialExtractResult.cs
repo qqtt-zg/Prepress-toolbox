@@ -49,6 +49,15 @@ namespace WindowsFormsApp3.Models
         public string SecondCode => Start < End ? Format(Start + 1) : null;
         public string LastCode => Format(End);
 
+        /// <summary>保持当前首码与变化位定义不变，仅按人工确认的数量重新计算止码。</summary>
+        public PitStopSerialCounter WithCount(long count)
+        {
+            if (count < 1 || count > 100000)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
+            return new PitStopSerialCounter(Prefix, Suffix, Width, Start, Start + count - 1);
+        }
+
         public long GetOffset(int firstPageValue)
         {
             if (firstPageValue < 1)

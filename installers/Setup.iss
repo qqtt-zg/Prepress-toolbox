@@ -10,7 +10,7 @@ AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.17 更新内容：PitStop 流水号助手新增方案 A 底部收尾行「保存关闭 → 移动/复制至监控」，支持通过 Acrobat 官方 COM 接口一键保存当前已读文件、三项联核防呆拦截、自动关闭标签页并以原子防覆盖方式送入监控路径。
+AppComments=V2.8.17 更新内容：PitStop 流水号助手新增卡片右上角「确认放行」（按首码输入数量放行并同步推算止码与验收页数）、底部收尾行「保存关闭 → 移动/复制至监控」，并修复 64 位 Acrobat DC COM 自动保存/关闭附着与落盘复核竞态问题。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具

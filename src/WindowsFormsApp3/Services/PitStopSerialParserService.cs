@@ -234,6 +234,145 @@ namespace WindowsFormsApp3.Services
             return result;
         }
 
+        /// <summary>
+        /// 为「按首码确认放行」提取可用的首码计数基线（推荐项排在首位）。
+        /// 支持：数量不符、变化位歧义、倒序尾码、同首尾码或孤立首码。
+        /// </summary>
+        public static IReadOnlyList<PitStopSerialCounter> BuildReleaseBases(PitStopSerialExtractResult serial, int tailWidth = 4)
+        {
+            if (serial == null)
+                return Array.Empty<PitStopSerialCounter>();
+
+            int safeWidth = tailWidth >= 3 && tailWidth <= 6 ? tailWidth : 4;
+            var ordered = new List<PitStopSerialCounter>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            void AddUnique(PitStopSerialCounter item)
+            {
+                if (item == null)
+                    return;
+                string key = $"{item.Prefix}\u0001{item.Suffix}\u0001{item.Width}\u0001{item.Start}";
+                if (seen.Add(key))
+                    ordered.Add(item);
+            }
+
+            if (serial.Candidates != null && serial.Candidates.Count > 0)
+            {
+                var candidates = serial.Candidates;
+                PitStopSerialCounter preferred =
+                    serial.Selected
+                    ?? candidates.FirstOrDefault(c => c.Width == safeWidth && IsFixedNonDigitSuffix(c.Suffix))
+                    ?? candidates.FirstOrDefault(c => c.Width == safeWidth)
+                    ?? candidates.LastOrDefault(c => IsFixedNonDigitSuffix(c.Suffix))
+                    ?? candidates[candidates.Count - 1];
+                AddUnique(preferred);
+                foreach (var item in candidates.OrderByDescending(c => IsFixedNonDigitSuffix(c.Suffix))
+                    .ThenBy(c => Math.Abs(c.Width - safeWidth))
+                    .ThenByDescending(c => c.Width))
+                {
+                    AddUnique(item);
+                }
+                return ordered;
+            }
+
+            string first = serial.FirstCode;
+            if (string.IsNullOrWhiteSpace(first))
+                return Array.Empty<PitStopSerialCounter>();
+
+            // 若存在同长度但倒序/超限的起止码，仍可按差异数字段定位首码变化位（保留 V1 等固定后缀）。
+            string last = serial.LastCode;
+            if (!string.IsNullOrWhiteSpace(last) && first.Length == last.Length &&
+                !string.Equals(first, last, StringComparison.Ordinal))
+            {
+                var diffBases = FindDiffBasesFromFirst(first, last);
+                if (diffBases.Count > 0)
+                {
+                    var preferred = diffBases.FirstOrDefault(c => c.Width == safeWidth && IsFixedNonDigitSuffix(c.Suffix))
+                        ?? diffBases.FirstOrDefault(c => c.Width == safeWidth)
+                        ?? diffBases[diffBases.Count - 1];
+                    AddUnique(preferred);
+                    foreach (var item in diffBases.OrderByDescending(c => IsFixedNonDigitSuffix(c.Suffix))
+                        .ThenBy(c => Math.Abs(c.Width - safeWidth))
+                        .ThenByDescending(c => c.Width))
+                    {
+                        AddUnique(item);
+                    }
+                    return ordered;
+                }
+            }
+
+            // 单码或首尾相同：优先取最靠右且长度 >= safeWidth 的数字段，避免误把 V1 中的 1 当作流水号。
+            var runs = new List<(int Start, int Length)>();
+            for (int i = 0; i < first.Length; )
+            {
+                if (!IsDigit(first[i]))
+                {
+                    i++;
+                    continue;
+                }
+                int runStart = i;
+                while (i < first.Length && IsDigit(first[i]))
+                    i++;
+                runs.Add((runStart, i - runStart));
+            }
+            if (runs.Count == 0)
+                return Array.Empty<PitStopSerialCounter>();
+
+            var targetRun = runs.LastOrDefault(r => r.Length >= safeWidth);
+            if (targetRun.Length == 0)
+                targetRun = runs[runs.Count - 1];
+
+            int runEnd = targetRun.Start + targetRun.Length;
+            int primaryWidth = Math.Min(targetRun.Length, safeWidth);
+            int primaryStart = runEnd - primaryWidth;
+            if (primaryWidth <= 18 && long.TryParse(first.Substring(primaryStart, primaryWidth), NumberStyles.None,
+                CultureInfo.InvariantCulture, out long primaryVal))
+            {
+                AddUnique(new PitStopSerialCounter(
+                    first.Substring(0, primaryStart), first.Substring(runEnd), primaryWidth, primaryVal, primaryVal));
+            }
+            if (targetRun.Length > primaryWidth && targetRun.Length <= 18 &&
+                long.TryParse(first.Substring(targetRun.Start, targetRun.Length), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out long fullVal))
+            {
+                AddUnique(new PitStopSerialCounter(
+                    first.Substring(0, targetRun.Start), first.Substring(runEnd), targetRun.Length, fullVal, fullVal));
+            }
+            return ordered;
+        }
+
+        private static List<PitStopSerialCounter> FindDiffBasesFromFirst(string first, string last)
+        {
+            var results = new List<PitStopSerialCounter>();
+            int left = 0;
+            while (left < first.Length && first[left] == last[left])
+                left++;
+            int right = first.Length - 1;
+            while (right > left && first[right] == last[right])
+                right--;
+            for (int i = left; i <= right; i++)
+            {
+                if (!IsDigit(first[i]) || !IsDigit(last[i]))
+                    return results;
+            }
+            for (int start = left; start >= 0 && IsDigit(first[start]); start--)
+            {
+                for (int end = right; end < first.Length && IsDigit(first[end]); end++)
+                {
+                    int width = end - start + 1;
+                    if (width > 18)
+                        break;
+                    if (long.TryParse(first.Substring(start, width), NumberStyles.None,
+                        CultureInfo.InvariantCulture, out long from))
+                    {
+                        results.Add(new PitStopSerialCounter(
+                            first.Substring(0, start), first.Substring(end + 1), width, from, from));
+                    }
+                }
+            }
+            return results;
+        }
+
         public static PitStopPoResult ComparePo(string body, string instructions, bool regionsVerified)
         {
             var left = ReadPo(body);

@@ -611,5 +611,137 @@ namespace WindowsFormsApp3.Tests.Forms
                 if (File.Exists(badPdf)) File.Delete(badPdf);
             }
         }
+
+        [UIFact]
+        public async Task QuickReleaseButtonInCardReleasesByFirstCodeAndUserCount()
+        {
+            string mismatchPdf = Path.Combine(Path.GetTempPath(), "631 HYS001747 300张 " + Guid.NewGuid().ToString("N") + ".pdf");
+            string matchingPdf = Path.Combine(Path.GetTempPath(), "631 HYS001747 220张 " + Guid.NewGuid().ToString("N") + ".pdf");
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions { IncludeDetectedPrefix = true };
+
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+            var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            try
+            {
+                view.Show();
+                void WriteRangePdf(string path)
+                {
+                    using var doc = new PdfDocument(new PdfWriter(path));
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    new PdfCanvas(doc.AddNewPage()).BeginText().SetFontAndSize(font, 12)
+                        .MoveText(60, 600).ShowText("S/N: GCMS10012BXII4863V1-GCMS10012BXII5082V1").EndText();
+                }
+
+                WriteRangePdf(mismatchPdf);
+                WriteRangePdf(matchingPdf);
+
+                // 1. 数量不符（220号 ≠ 300张）：填变量与复制字段禁用，卡片右上角（方案B）出现「确认放行」按钮且文字不切边
+                await presenter.OpenPathAsync(mismatchPdf, 1);
+                var pasteBtn = Assert.IsAssignableFrom<Button>(Assert.Single(view.Controls.Find("PitStopPasteFirst", true)));
+                var copyBtn = Assert.IsAssignableFrom<Button>(Assert.Single(view.Controls.Find("PitStopCopyTemplate", true)));
+                var releaseBtn = Assert.IsAssignableFrom<Button>(Assert.Single(view.Controls.Find("PitStopQuickRelease", true)));
+                var rangeCard = Assert.Single(view.Controls.Find("PitStopSerialRange", true));
+                var preview = Assert.Single(view.Controls.Find("PitStopPreview", true));
+                var status = Assert.Single(view.Controls.Find("PitStopStatus", true));
+
+                Assert.False(pasteBtn.Enabled);
+                Assert.False(copyBtn.Enabled);
+                Assert.True(releaseBtn.Visible);
+                Assert.Equal("确认放行", releaseBtn.Text);
+                int neededW = TextRenderer.MeasureText(releaseBtn.Text, releaseBtn.Font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                Assert.True(releaseBtn.Width >= neededW + 6, $"确认放行按钮宽度不足：{releaseBtn.Width} < {neededW + 6}");
+
+                // 2. 点击「确认放行」按首码放行 300 个：止码更新为 5162V1，按钮立刻解锁，放行按钮自动隐藏
+                PitStopQuickReleaseRequest capturedRequest = null;
+                presenter.QuickReleasePrompt = req =>
+                {
+                    capturedRequest = req;
+                    return req.Bases[0].WithCount(300);
+                };
+                onClick.Invoke(releaseBtn, new object[] { EventArgs.Empty });
+
+                Assert.NotNull(capturedRequest);
+                Assert.Equal(300, capturedRequest.OrderQuantity);
+                Assert.Equal("S/N: ", capturedRequest.ActiveOutputPrefix);
+                Assert.True(pasteBtn.Enabled);
+                Assert.True(copyBtn.Enabled);
+                Assert.False(releaseBtn.Visible);
+                Assert.Contains("S/N: GCMS10012BXII4863V1", rangeCard.Text);
+                Assert.Contains("S/N: GCMS10012BXII5162V1", rangeCard.Text);
+                Assert.Contains("S/N: GCMS10012BXII%Page Number;padding=4;offset=4862%V1", preview.Text);
+                Assert.Contains("300 号", status.Text);
+
+                // 3. 核对智能预检参数与后台静默验收基线同步更新为 300 页 + 止码 5162V1
+                var buildSmart = typeof(PitStopSerialPresenter).GetMethod("BuildSmartPreflightValues",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var smartValues = (PitStopSmartPreflightValues)buildSmart.Invoke(presenter, null);
+                Assert.NotNull(smartValues);
+                Assert.Equal("S/N: GCMS10012BXII4863V1", smartValues.FirstCode);
+                Assert.Equal("S/N: GCMS10012BXII5162V1", smartValues.LastCode);
+                Assert.Equal(300, smartValues.PageCount);
+
+                // 4. 正常匹配稿件（220张）：确认放行按钮保持隐藏
+                await presenter.OpenPathAsync(matchingPdf, 1);
+                Assert.True(pasteBtn.Enabled);
+                Assert.True(copyBtn.Enabled);
+                Assert.False(releaseBtn.Visible);
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+                if (File.Exists(mismatchPdf)) File.Delete(mismatchPdf);
+                if (File.Exists(matchingPdf)) File.Delete(matchingPdf);
+            }
+        }
+
+        [UIFact]
+        public void QuickReleaseFormPreFillsOrderQuantityAndValidatesUserInput()
+        {
+            var mismatch = PitStopSerialParserService.ParseSerial(
+                "S/N: GCMS10012BXII4863V1-GCMS10012BXII5082V1", 4, smartDiff: true, orderQuantity: 300);
+            var bases = PitStopSerialParserService.BuildReleaseBases(mismatch, 4);
+            var request = new PitStopQuickReleaseRequest
+            {
+                Bases = bases,
+                ActiveOutputPrefix = "S/N: ",
+                CopiesPerNumber = 1,
+                OrderQuantity = 300,
+                Variable = "%Page Number%",
+                StartPage = 1,
+                Reason = mismatch.Warning
+            };
+
+            using var form = new PitStopQuickReleaseForm(request);
+            form.Show();
+            var countInput = Assert.IsType<AntdUI.Input>(Assert.Single(form.Controls.Find("PitStopReleaseCountInput", true)));
+            var lastCodeLabel = Assert.IsType<Label>(Assert.Single(form.Controls.Find("PitStopReleaseLastCode", true)));
+            var pagesLabel = Assert.IsType<Label>(Assert.Single(form.Controls.Find("PitStopReleasePagesPreview", true)));
+            var carryHint = Assert.IsType<Label>(Assert.Single(form.Controls.Find("PitStopReleaseCarryHint", true)));
+            var confirmBtn = Assert.IsType<AntdUI.Button>(Assert.Single(form.Controls.Find("PitStopReleaseConfirm", true)));
+
+            // 默认自动填入文件名张数 300
+            Assert.Equal("300", countInput.Text);
+            Assert.Contains("S/N: GCMS10012BXII5162V1", lastCodeLabel.Text);
+            Assert.Contains("300 页", pagesLabel.Text);
+            Assert.False(carryHint.Visible);
+            Assert.True(confirmBtn.Enabled);
+
+            // 非法输入禁用确认
+            countInput.Text = "0";
+            Assert.False(confirmBtn.Enabled);
+
+            // 输入超位数量触发进位提醒，确认后返回按首码推算的新计数段
+            countInput.Text = "5200";
+            Assert.True(confirmBtn.Enabled);
+            Assert.True(carryHint.Visible);
+            Assert.Contains("5 位", carryHint.Text);
+            confirmBtn.PerformClick();
+            Assert.NotNull(form.ReleasedCounter);
+            Assert.Equal(5200, form.ReleasedCounter.Count);
+            Assert.Equal("GCMS10012BXII10062V1", form.ReleasedCounter.LastCode);
+        }
     }
 }
