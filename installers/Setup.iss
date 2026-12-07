@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.16
-AppVerName=大诚重命名工具 v2.8.16
+AppVersion=2.8.17
+AppVerName=大诚重命名工具 v2.8.17
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.16 更新内容：修复 PitStop 助手首次读当前页或拖入打开原稿时提前触发「尺寸不符」弹窗的检测时机问题（改为修改并保存后再自动复核），并修复核对异常提醒窗高度计算被压扁显示不全的布局缺陷。
+AppComments=V2.8.17 更新内容：PitStop 流水号助手新增方案 A 底部收尾行「保存关闭 → 移动/复制至监控」，支持通过 Acrobat 官方 COM 接口一键保存当前已读文件、三项联核防呆拦截、自动关闭标签页并以原子防覆盖方式送入监控路径。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.16_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.17_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

@@ -16,6 +16,10 @@ namespace WindowsFormsApp3.Models
         public bool AutoCopy { get; set; }
         public bool AutoFillPreflight { get; set; }
         public bool IncludeDetectedPrefix { get; set; }
+        /// <summary>
+        /// false=保存关闭后移动到监控路径（默认）；true=保存关闭后复制到监控路径。
+        /// </summary>
+        public bool SendToMonitorCopy { get; set; }
 
         internal PitStopSerialOptions Clone() => new PitStopSerialOptions
         {
@@ -32,7 +36,8 @@ namespace WindowsFormsApp3.Models
             ActionVerified = ActionVerified,
             AutoCopy = AutoCopy,
             AutoFillPreflight = AutoFillPreflight,
-            IncludeDetectedPrefix = IncludeDetectedPrefix
+            IncludeDetectedPrefix = IncludeDetectedPrefix,
+            SendToMonitorCopy = SendToMonitorCopy
         };
 
         internal bool HasSameActionPreset(PitStopSerialOptions other) =>

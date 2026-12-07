@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Ookii.Dialogs.WinForms;
 using WindowsFormsApp3.Forms.Utils;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Services;
@@ -26,6 +27,9 @@ namespace WindowsFormsApp3.Presenters
         private readonly AcrobatActiveFileResolver _resolver = new AcrobatActiveFileResolver();
         private readonly PitStopBackupService _backupService;
         private readonly Action<string> _openDroppedFile;
+        private readonly Func<string, AcrobatDocActionResult> _saveInAcrobat;
+        private readonly Func<string, CancellationToken, Task<AcrobatDocActionResult>> _closeInAcrobat;
+        private readonly Func<string> _getMonitorDirectory;
         private readonly Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> _checkLinkedDocumentState;
         private readonly bool _hasCustomLinkCloseCheck;
         private readonly Func<string, string, string, SizeF?, int?, (bool Applied, SizeF? Target, int? TargetPages)> _showFinishedSizeAlert;
@@ -59,12 +63,17 @@ namespace WindowsFormsApp3.Presenters
         private PitStopSerialExtractResult _serial;
         private PitStopPoResult _po;
         private PitStopSerialCounter _confirmedCounter;
+        private bool _isManuallyReleased;
+        private int? _lastOrderQuantity;
         private PitStopSerialStyleInfo _productStyle;
         private string _customOutputPrefix;
         private bool? _jobPrefixOverride;
         private bool _jobDefaultPrefix;
         private int _startPage = 1;
         private bool _mappingConfirmed;
+
+        /// <summary>供单元测试替换「按首码确认放行」弹窗。</summary>
+        internal Func<PitStopQuickReleaseRequest, PitStopSerialCounter> QuickReleasePrompt { get; set; }
         private bool _captureInProgress;
         private bool _pasteInProgress;
         private bool _autoFillInProgress;
@@ -79,13 +88,19 @@ namespace WindowsFormsApp3.Presenters
             Func<bool> isPaused = null, Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> checkLinkedDocumentState = null,
             Func<string, string, string, SizeF?, int?, (bool Applied, SizeF? Target, int? TargetPages)> showFinishedSizeAlert = null,
             PitStopBackupService backupService = null,
-            Action<string> openDroppedFile = null)
+            Action<string> openDroppedFile = null,
+            Func<string, AcrobatDocActionResult> saveInAcrobat = null,
+            Func<string, CancellationToken, Task<AcrobatDocActionResult>> closeInAcrobat = null,
+            Func<string> getMonitorDirectory = null)
         {
             _view = view;
             _saveOptions = saveOptions;
             _isPaused = isPaused ?? (() => false);
             _backupService = backupService ?? new PitStopBackupService();
             _openDroppedFile = openDroppedFile ?? (path => PitStopBackupService.OpenWithDefaultApp(path, out _));
+            _saveInAcrobat = saveInAcrobat ?? PitStopAcrobatMonitorTransferService.SaveIfOpenInAcrobat;
+            _closeInAcrobat = closeInAcrobat ?? PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync;
+            _getMonitorDirectory = getMonitorDirectory ?? (() => AppSettings.LastInputDir);
             _hasCustomLinkCloseCheck = checkLinkedDocumentState != null;
             _checkLinkedDocumentState = checkLinkedDocumentState ?? _resolver.CheckLinkedDocumentState;
             _showFinishedSizeAlert = showFinishedSizeAlert;
@@ -95,6 +110,7 @@ namespace WindowsFormsApp3.Presenters
             _view.FileDropped += OpenDropped;
             _view.PositionChanged += SavePosition;
             _view.VisibleChanged += ViewVisibilityChanged;
+            _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
         }
 
         private async Task ReadActiveAsync(CancellationToken token)
@@ -204,10 +220,22 @@ namespace WindowsFormsApp3.Presenters
                     ConfirmJob();
                 return;
             }
+            if (command == PitStopHelperCommand.QuickRelease)
+            {
+                if (!_captureInProgress && !_pasteInProgress)
+                    QuickRelease();
+                return;
+            }
             if (command == PitStopHelperCommand.Settings)
             {
                 if (!_captureInProgress && !_pasteInProgress)
                     EditOptions();
+                return;
+            }
+            if (command == PitStopHelperCommand.SetTransferMove || command == PitStopHelperCommand.SetTransferCopy)
+            {
+                if (!_captureInProgress && !_pasteInProgress)
+                    SetSendToMonitorMode(copyMode: command == PitStopHelperCommand.SetTransferCopy);
                 return;
             }
 
@@ -252,6 +280,9 @@ namespace WindowsFormsApp3.Presenters
                         break;
                     case PitStopHelperCommand.FinishedSize:
                         await ShowFinishedSizeAsync(token);
+                        break;
+                    case PitStopHelperCommand.SendToMonitor:
+                        await SendToMonitorAsync(token);
                         break;
                     default:
                         await CopyAsync(command, token, requireFreshLink: false);
@@ -445,7 +476,155 @@ namespace WindowsFormsApp3.Presenters
                 : Array.Empty<IntPtr>();
             _confirmedPreflightDialog = IntPtr.Zero;
             RefreshAnalysis();
+            _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
             UpdateWatchTimerState();
+        }
+
+        private void SetSendToMonitorMode(bool copyMode)
+        {
+            AppSettings.UpdatePitStopSerialOptions(options => options.SendToMonitorCopy = copyMode);
+            _view.UpdateSendToMonitorState(copyMode, _getMonitorDirectory());
+            _view.ShowStatus(copyMode ? "已切换为：保存关闭后复制到监控路径" : "已切换为：保存关闭后移动到监控路径");
+        }
+
+        /// <summary>
+        /// 一键执行：Acrobat 保存已读 PDF -> 三项静默联核（异常拦截防送错稿）-> 关闭 Acrobat 标签页 -> 移动或复制到监控路径。
+        /// </summary>
+        internal async Task<bool> SendToMonitorAsync(CancellationToken token = default)
+        {
+            if (_disposed || _page == null || string.IsNullOrWhiteSpace(_path))
+            {
+                _view.ShowStatus("请先读取或拖入一个 PDF 文件。");
+                return false;
+            }
+
+            string currentPath = _path;
+            if (!File.Exists(currentPath))
+            {
+                _view.ShowStatus("当前已读 PDF 已不存在，请重新读取。");
+                return false;
+            }
+
+            bool copyMode = Options.SendToMonitorCopy;
+            string verb = copyMode ? "复制" : "移动";
+            string monitorDir = ResolveMonitorDirectory();
+            if (string.IsNullOrWhiteSpace(monitorDir))
+            {
+                _view.ShowStatus("未选择监控路径，已取消送出。");
+                return false;
+            }
+
+            _linkWatchTimer.Stop();
+            _view.UpdateSendToMonitorState(copyMode, monitorDir, busy: true);
+            try
+            {
+                // 1. 通过 Acrobat COM 保存当前已读文档
+                _view.ShowStatus("正在保存 Acrobat 文档…");
+                var saveResult = await Task.Run(() => _saveInAcrobat(currentPath), token);
+                token.ThrowIfCancellationRequested();
+                if (!saveResult.Success)
+                {
+                    _view.ShowStatus(saveResult.Message ?? "保存 Acrobat 文档失败。");
+                    UpdateWatchTimerState();
+                    return false;
+                }
+
+                // 2. 保存落盘后立即强制做一次三项联核（尺寸/页数/首尾码），异常则拦住不送入监控路径
+                _view.ShowStatus("正在核对已保存 PDF（尺寸/页数/首尾码）…");
+                _pageCountCheckedAfterRead = true;
+                await RecheckSavedSizeAsync(force: true);
+                token.ThrowIfCancellationRequested();
+
+                if (_view.LastFinishedSizeMatches == false)
+                {
+                    _view.ShowStatus($"核对发现「{_view.LastFinishedSizeLabel}」，已拦截送入监控！请先确认。");
+                    UpdateWatchTimerState();
+                    return false;
+                }
+
+                // 3. 核对通过，自动关闭 Acrobat 中对应的标签页并等待文件锁释放
+                _view.ShowStatus("核对通过，正在关闭 Acrobat 标签页…");
+                var closeResult = await _closeInAcrobat(currentPath, token);
+                token.ThrowIfCancellationRequested();
+                if (!closeResult.Success)
+                {
+                    _view.ShowStatus(closeResult.Message ?? "未能关闭 Acrobat 标签页。");
+                    UpdateWatchTimerState();
+                    return false;
+                }
+
+                // 4. 原子移动或复制到监控路径
+                _view.ShowStatus($"正在{verb}到监控路径…");
+                var transferResult = await Task.Run(
+                    () => PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(currentPath, monitorDir, copyMode),
+                    token);
+                token.ThrowIfCancellationRequested();
+                if (!transferResult.Success)
+                {
+                    _view.ShowStatus(transferResult.Message ?? $"{verb}到监控路径失败。");
+                    UpdateWatchTimerState();
+                    return false;
+                }
+
+                // 5. 送出成功：清理原稿备份并重置已读状态（Acrobat 标签页已关闭，防止继续轮询旧路径）
+                string doneMsg = transferResult.AlreadyInTargetDir
+                    ? $"✓ 已保存关闭（文件已在监控目录）：{Path.GetFileName(currentPath)}"
+                    : $"✓ 已保存关闭并{verb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
+
+                ClearDocument();
+                _view.Display(null, doneMsg, transferResult.TargetPath ?? "", 0, 0);
+                _view.UpdateSendToMonitorState(copyMode, monitorDir, busy: false);
+                return true;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                UpdateWatchTimerState();
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error("PitStop 保存关闭并送入监控路径失败。", ex);
+                _view.ShowStatus($"送入监控失败：{ex.Message}");
+                UpdateWatchTimerState();
+                return false;
+            }
+            finally
+            {
+                if (!_disposed && !_view.IsDisposed)
+                {
+                    _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory(), busy: false);
+                }
+            }
+        }
+
+        private string ResolveMonitorDirectory()
+        {
+            string dir = _getMonitorDirectory()?.Trim();
+            if (!string.IsNullOrWhiteSpace(dir))
+                return dir;
+
+            // 若主软件首页尚未配置过监控路径，现场弹出目录选择并同步保存到 AppSettings.LastInputDir
+            using (var dialog = new VistaFolderBrowserDialog
+            {
+                Description = "请选择监控路径（用于接收处理完成的 PDF）",
+                UseDescriptionForTitle = true
+            })
+            {
+                if (!string.IsNullOrWhiteSpace(_path))
+                {
+                    dialog.SelectedPath = Path.GetDirectoryName(_path);
+                }
+                if (dialog.ShowDialog(_view) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                {
+                    _view.EnsureTopMost();
+                    return null;
+                }
+
+                AppSettings.LastInputDir = dialog.SelectedPath;
+                AppSettings.Save();
+                _view.EnsureTopMost();
+                return dialog.SelectedPath;
+            }
         }
 
         private void RefreshAnalysis()
@@ -460,8 +639,9 @@ namespace WindowsFormsApp3.Presenters
                 if (quantity.Status == QuantityExtractionStatus.UniqueMatch && int.TryParse(quantity.Quantity, out int expected))
                     quantityHint = expected;
             }
-            _serial = PitStopSerialParserService.ParseSerial(pageText,
-                options.TailWidth >= 3 && options.TailWidth <= 6 ? options.TailWidth : 4,
+            _lastOrderQuantity = quantityHint;
+            int safeWidth = options.TailWidth >= 3 && options.TailWidth <= 6 ? options.TailWidth : 4;
+            _serial = PitStopSerialParserService.ParseSerial(pageText, safeWidth,
                 options.SmartDiff, quantityHint, singleCodeReviewed: _ocrSerial != null);
             if (!_page.IsPopplerFallback)
             {
@@ -488,13 +668,22 @@ namespace WindowsFormsApp3.Presenters
                 ? $"正文 {string.Join(" / ", _po.BodyValues)}　说明 {string.Join(" / ", _po.InstructionValues)}"
                 : "";
             var counter = OutputCounter;
+            bool canQuickRelease = counter == null && !string.IsNullOrWhiteSpace(options.Variable) &&
+                PitStopSerialParserService.BuildReleaseBases(_serial, safeWidth).Count > 0;
+            bool isManuallyReleased = _isManuallyReleased && _confirmedCounter != null && counter != null;
+            string effectiveFirstCode = _confirmedCounter != null && counter != null
+                ? counter.FirstCode
+                : AddOutputPrefix(_serial.FirstCode);
+            string effectiveLastCode = _confirmedCounter != null && counter != null
+                ? counter.LastCode
+                : AddOutputPrefix(_serial.LastCode);
             // 生成并保存后，原来的更改说明可能已被裁掉。保留此稿已识别的目标页数与预期首尾码。
             if (counter != null)
             {
                 _detectedPagePlan = (counter.Count, Math.Max(1, _serial.CopiesPerNumber));
                 _detectedSerialBounds = (
-                    AddOutputPrefix(_serial.FirstCode) ?? counter.FirstCode,
-                    AddOutputPrefix(_serial.LastCode) ?? counter.LastCode);
+                    effectiveFirstCode ?? counter.FirstCode,
+                    effectiveLastCode ?? counter.LastCode);
             }
             string statusMessage = counter == null && !string.IsNullOrWhiteSpace(_serial.Warning)
                 ? _serial.Warning
@@ -530,13 +719,15 @@ namespace WindowsFormsApp3.Presenters
                 CanCopyFirst = _serial.CopyableFirstCode != null,
                 CanCopyTemplate = counter != null && !string.IsNullOrWhiteSpace(options.Variable),
                 CanCopyPo = _po.InstructionValues.Count == 1,
+                CanQuickRelease = canQuickRelease,
+                IsManuallyReleased = isManuallyReleased,
                 DetectedPrefix = DisplayPrefixText,
                 ActiveOutputPrefix = EffectiveOutputPrefix,
-                ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null),
+                ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null || canQuickRelease),
                 SerialPrefixEnabled = SerialPrefixEnabled,
                 IsCustomPrefix = !string.IsNullOrEmpty(_customOutputPrefix),
-                FirstCode = AddOutputPrefix(_serial.FirstCode),
-                LastCode = AddOutputPrefix(_serial.LastCode),
+                FirstCode = effectiveFirstCode,
+                LastCode = effectiveLastCode,
                 Counter = counter,
                 CopiesPerNumber = _serial.CopiesPerNumber,
                 StartPage = _startPage,
@@ -1119,6 +1310,7 @@ namespace WindowsFormsApp3.Presenters
                         }
                         _ocrSerial = review.ReviewedText;
                         _confirmedCounter = null;
+                        _isManuallyReleased = false;
                         _mappingConfirmed = false;
                         break;
                     case PitStopOcrArea.Body: _ocrBody = review.ReviewedText; break;
@@ -1136,11 +1328,20 @@ namespace WindowsFormsApp3.Presenters
 
         private void RefreshScreenAnalysis()
         {
-            int width = Options.TailWidth;
-            _serial = PitStopSerialParserService.ParseSerial(_ocrSerial, width >= 3 && width <= 6 ? width : 4,
+            int width = Options.TailWidth >= 3 && Options.TailWidth <= 6 ? Options.TailWidth : 4;
+            _serial = PitStopSerialParserService.ParseSerial(_ocrSerial, width,
                 Options.SmartDiff, singleCodeReviewed: _ocrSerial != null);
             _po = PitStopSerialParserService.ComparePo(_ocrBody, _ocrInstructions, false);
             var counter = OutputCounter;
+            bool canQuickRelease = counter == null && !string.IsNullOrWhiteSpace(Options.Variable) &&
+                PitStopSerialParserService.BuildReleaseBases(_serial, width).Count > 0;
+            bool isManuallyReleased = _isManuallyReleased && _confirmedCounter != null && counter != null;
+            string effectiveFirstCode = _confirmedCounter != null && counter != null
+                ? counter.FirstCode
+                : AddOutputPrefix(_serial.FirstCode);
+            string effectiveLastCode = _confirmedCounter != null && counter != null
+                ? counter.LastCode
+                : AddOutputPrefix(_serial.LastCode);
             string details = counter == null ? _ocrSerial ?? _ocrBody ?? _ocrInstructions :
                 counter.BuildTemplate(Options.Variable, _startPage);
             _view.Display(new PitStopFloatingDisplayModel
@@ -1157,13 +1358,15 @@ namespace WindowsFormsApp3.Presenters
                 CanCopyFirst = _serial.CopyableFirstCode != null,
                 CanCopyTemplate = counter != null && !string.IsNullOrWhiteSpace(Options.Variable),
                 CanCopyPo = _po.InstructionValues.Count == 1,
+                CanQuickRelease = canQuickRelease,
+                IsManuallyReleased = isManuallyReleased,
                 DetectedPrefix = DisplayPrefixText,
                 ActiveOutputPrefix = EffectiveOutputPrefix,
-                ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null),
+                ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null || canQuickRelease),
                 SerialPrefixEnabled = SerialPrefixEnabled,
                 IsCustomPrefix = !string.IsNullOrEmpty(_customOutputPrefix),
-                FirstCode = AddOutputPrefix(_serial.FirstCode),
-                LastCode = AddOutputPrefix(_serial.LastCode),
+                FirstCode = effectiveFirstCode,
+                LastCode = effectiveLastCode,
                 Counter = counter,
                 CopiesPerNumber = _serial.CopiesPerNumber,
                 StartPage = _startPage
@@ -1184,12 +1387,66 @@ namespace WindowsFormsApp3.Presenters
             }
         }
 
+        private void QuickRelease()
+        {
+            if (_serial == null)
+                return;
+
+            int safeWidth = Options.TailWidth >= 3 && Options.TailWidth <= 6 ? Options.TailWidth : 4;
+            var bases = PitStopSerialParserService.BuildReleaseBases(_serial, safeWidth);
+            if (bases.Count == 0)
+                return;
+
+            var request = new PitStopQuickReleaseRequest
+            {
+                Bases = bases,
+                ActiveOutputPrefix = EffectiveOutputPrefix,
+                CopiesPerNumber = Math.Max(1, _serial.CopiesPerNumber),
+                OrderQuantity = _lastOrderQuantity,
+                Variable = Options.Variable,
+                StartPage = _startPage,
+                Reason = _serial.Warning
+            };
+
+            PitStopSerialCounter released;
+            if (QuickReleasePrompt != null)
+            {
+                released = QuickReleasePrompt(request);
+            }
+            else
+            {
+                using (var form = new PitStopQuickReleaseForm(request))
+                {
+                    released = form.ShowDialog(_view) == DialogResult.OK ? form.ReleasedCounter : null;
+                    _view.EnsureTopMost();
+                }
+            }
+
+            if (released == null)
+                return;
+
+            _confirmedCounter = released;
+            _isManuallyReleased = true;
+            _confirmedPreflightDialog = IntPtr.Zero;
+            if (_page != null)
+                RefreshAnalysis();
+            else
+                RefreshScreenAnalysis();
+
+            string displayLast = OutputCounter?.LastCode ?? released.LastCode;
+            _view.ShowStatus($"已按首码放行 {released.Count} 号（止码 {displayLast}）。");
+        }
+
         private void ConfirmJob()
         {
             if (_serial == null)
                 return;
-            var choices = (_serial.Selected == null ? _serial.Suggestions.Concat(_serial.Candidates)
-                : new[] { _serial.Selected }.Concat(_serial.Suggestions).Concat(_serial.Candidates)).Distinct().ToArray();
+            var seed = new List<PitStopSerialCounter>();
+            if (_confirmedCounter != null)
+                seed.Add(_confirmedCounter);
+            if (_serial.Selected != null)
+                seed.Add(_serial.Selected);
+            var choices = seed.Concat(_serial.Suggestions).Concat(_serial.Candidates).Distinct().ToArray();
             using (var form = new PitStopJobConfirmationForm(choices, _confirmedCounter ?? _serial.Selected,
                 _startPage, _mappingConfirmed, EffectiveOutputPrefix, DetectedPrefix))
             {
@@ -1200,6 +1457,7 @@ namespace WindowsFormsApp3.Presenters
                 }
                 _view.EnsureTopMost();
                 _confirmedCounter = form.Counter;
+                _isManuallyReleased = _confirmedCounter != null && _serial.Selected == null;
                 _startPage = form.FirstPage;
                 _mappingConfirmed = form.MappingConfirmed;
                 _confirmedPreflightDialog = IntPtr.Zero;
@@ -1233,7 +1491,10 @@ namespace WindowsFormsApp3.Presenters
             bool presetChanged = !previous.HasSameActionPreset(updated);
             _saveOptions(updated);
             if (countingChanged)
+            {
                 _confirmedCounter = null;
+                _isManuallyReleased = false;
+            }
             if (countingChanged || presetChanged)
                 _mappingConfirmed = false;
             if (countingChanged || presetChanged || (previous.ActionVerified && !updated.ActionVerified))
@@ -1585,8 +1846,8 @@ namespace WindowsFormsApp3.Presenters
             return new PitStopSmartPreflightValues
             {
                 TemplateText = template,
-                FirstCode = OutputFirstCode ?? counter.FirstCode,
-                LastCode = AddOutputPrefix(_serial?.LastCode) ?? counter.LastCode,
+                FirstCode = _confirmedCounter != null ? counter.FirstCode : (OutputFirstCode ?? counter.FirstCode),
+                LastCode = _confirmedCounter != null ? counter.LastCode : (AddOutputPrefix(_serial?.LastCode) ?? counter.LastCode),
                 PageCount = counter.Count,
                 TotalPieces = counter.Count * Math.Max(1, _serial?.CopiesPerNumber ?? 1),
                 Width = counter.Width,
@@ -1755,6 +2016,8 @@ namespace WindowsFormsApp3.Presenters
         {
             _body = _instructions = RectangleF.Empty;
             _confirmedCounter = null;
+            _isManuallyReleased = false;
+            _lastOrderQuantity = null;
             _mappingConfirmed = false;
             _ocrSerial = _ocrBody = _ocrInstructions = null;
             _startPage = 1;

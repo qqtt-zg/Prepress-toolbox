@@ -10,8 +10,8 @@ namespace WindowsFormsApp3.Forms.Utils
 {
     internal enum PitStopHelperCommand
     {
-        ReadAcrobat, CaptureOcr, Open, PreviousPage, NextPage, Regions, ConfirmJob, Settings, CopyFirst, CopyTemplate, CopyPo,
-        PasteFirst, ToggleSerialPrefix, FinishedSize
+        ReadAcrobat, CaptureOcr, Open, PreviousPage, NextPage, Regions, ConfirmJob, QuickRelease, Settings, CopyFirst, CopyTemplate, CopyPo,
+        PasteFirst, ToggleSerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy
     }
 
     internal sealed class PitStopFloatingDisplayModel
@@ -29,6 +29,8 @@ namespace WindowsFormsApp3.Forms.Utils
         public bool CanCopyFirst { get; set; }
         public bool CanCopyTemplate { get; set; }
         public bool CanCopyPo { get; set; }
+        public bool CanQuickRelease { get; set; }
+        public bool IsManuallyReleased { get; set; }
         public string DetectedPrefix { get; set; }
         public string ActiveOutputPrefix { get; set; }
         public bool ShowPrefixToggle { get; set; }
@@ -65,6 +67,15 @@ namespace WindowsFormsApp3.Forms.Utils
         private readonly Button _pasteFirst;
         private readonly Button _copyTemplate;
         private readonly Button _ocrButton;
+
+        private readonly Panel _monitorRow;
+        private readonly Button _sendToMonitorButton;
+        private readonly Panel _transferModePanel;
+        private readonly Button _modeMoveButton;
+        private readonly Button _modeCopyButton;
+        private bool _sendToMonitorCopy;
+        private bool _sendToMonitorBusy;
+        private string _monitorDirectoryHint;
 
         private readonly Panel _detailsPanel;
         private readonly Label _preview;
@@ -187,7 +198,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
             // 3. 完整流水号范围 + 按需原稿前缀开关条 + 成品字样卡片（绝不截断）
             _rangeCard = new SerialRangeCard(_uiSmallFont, _uiSmallBoldFont, _monoFont, _monoBoldFont, _tips,
-                () => Command?.Invoke(PitStopHelperCommand.ToggleSerialPrefix))
+                () => Command?.Invoke(PitStopHelperCommand.ToggleSerialPrefix),
+                () => Command?.Invoke(PitStopHelperCommand.QuickRelease))
             {
                 Name = "PitStopSerialRange"
             };
@@ -202,6 +214,27 @@ namespace WindowsFormsApp3.Forms.Utils
             _ocrButton = CreateActionButton("OCR", PitStopHelperCommand.CaptureOcr);
             _tips.SetToolTip(_ocrButton, "屏幕框选 OCR 识别（也可直接将 PDF 拖入悬浮窗读取并打开）");
             _primaryRow.Controls.AddRange(new Control[] { _readButton, _pasteFirst, _copyTemplate, _ocrButton });
+
+            // 4.5 方案 A：底部独立收尾行（保存关闭并移动/复制到监控路径 + 右侧移动/复制切换胶囊）
+            _monitorRow = new Panel { BackColor = Color.White };
+            _sendToMonitorButton = CreateActionButton("保存关闭 → 移动至监控", PitStopHelperCommand.SendToMonitor);
+            _sendToMonitorButton.Name = "PitStopSendToMonitor";
+            _sendToMonitorButton.Font = _uiSmallBoldFont;
+            _sendToMonitorButton.Enabled = false;
+
+            _transferModePanel = new Panel { BackColor = Color.FromArgb(241, 245, 249) };
+            _transferModePanel.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(213, 220, 230)))
+                    e.Graphics.DrawRectangle(pen, 0, 0, _transferModePanel.Width - 1, _transferModePanel.Height - 1);
+            };
+            _modeMoveButton = CreateModeToggleButton("PitStopModeMove", "移动", PitStopHelperCommand.SetTransferMove);
+            _modeCopyButton = CreateModeToggleButton("PitStopModeCopy", "复制", PitStopHelperCommand.SetTransferCopy);
+            _tips.SetToolTip(_modeMoveButton, "保存并关闭后，将原文件移动到监控路径");
+            _tips.SetToolTip(_modeCopyButton, "保存并关闭后，复制一份到监控路径（保留原目录文件）");
+            _transferModePanel.Controls.AddRange(new Control[] { _modeMoveButton, _modeCopyButton });
+            _monitorRow.Controls.AddRange(new Control[] { _sendToMonitorButton, _transferModePanel });
+            ApplySendToMonitorVisuals();
 
             // 5. 展开「详情」区域
             _detailsPanel = new Panel { BackColor = Color.White, Visible = false };
@@ -235,7 +268,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _detailsPanel.Controls.AddRange(new Control[] { _preview, _reviewRow, _extraRow });
 
-            Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _primaryRow, _detailsPanel });
+            Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _primaryRow, _monitorRow, _detailsPanel });
 
             DragEnter += (sender, e) =>
             {
@@ -435,7 +468,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _rangeCard.UpdateContent(model.FirstCode, model.LastCode, model.Counter,
                 model.CopiesPerNumber, model.StartPage, model.ProductStyle, model.HasDocument,
-                model.DetectedPrefix, model.ActiveOutputPrefix, model.ShowPrefixToggle, model.IsCustomPrefix);
+                model.DetectedPrefix, model.ActiveOutputPrefix, model.ShowPrefixToggle, model.IsCustomPrefix,
+                model.CanQuickRelease, model.IsManuallyReleased);
             _tips.SetToolTip(_rangeCard, _rangeCard.TooltipText);
 
             _preview.Text = model.DetailPreview ?? "";
@@ -453,9 +487,56 @@ namespace WindowsFormsApp3.Forms.Utils
 
             StyleCopyButton(_copyTemplate, model.CanCopyTemplate);
             StyleCopyButton(_pasteFirst, model.CanCopyTemplate);
+            ApplySendToMonitorVisuals();
 
             Relayout();
             Invalidate();
+        }
+
+        internal void UpdateSendToMonitorState(bool copyMode, string monitorDirectory, bool busy = false)
+        {
+            _sendToMonitorCopy = copyMode;
+            _monitorDirectoryHint = monitorDirectory;
+            _sendToMonitorBusy = busy;
+            ApplySendToMonitorVisuals();
+        }
+
+        private void ApplySendToMonitorVisuals()
+        {
+            bool canSend = _hasPdfPage && !_sendToMonitorBusy;
+            string verb = _sendToMonitorCopy ? "复制" : "移动";
+            _sendToMonitorButton.Text = _sendToMonitorBusy
+                ? $"正在保存关闭并{verb}…"
+                : $"保存关闭 → {verb}至监控";
+            _sendToMonitorButton.Enabled = canSend;
+            _modeMoveButton.Enabled = !_sendToMonitorBusy;
+            _modeCopyButton.Enabled = !_sendToMonitorBusy;
+
+            if (canSend)
+            {
+                _sendToMonitorButton.BackColor = Color.FromArgb(236, 253, 243);
+                _sendToMonitorButton.ForeColor = Color.FromArgb(21, 128, 61);
+                _sendToMonitorButton.FlatAppearance.BorderColor = Color.FromArgb(134, 239, 172);
+                _sendToMonitorButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 252, 231);
+                _sendToMonitorButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(187, 247, 208);
+            }
+            else
+            {
+                _sendToMonitorButton.BackColor = Color.FromArgb(248, 250, 252);
+                _sendToMonitorButton.ForeColor = Color.FromArgb(148, 163, 184);
+                _sendToMonitorButton.FlatAppearance.BorderColor = Color.FromArgb(226, 232, 240);
+                _sendToMonitorButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(248, 250, 252);
+                _sendToMonitorButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(248, 250, 252);
+            }
+
+            StyleModeToggleButton(_modeMoveButton, !_sendToMonitorCopy);
+            StyleModeToggleButton(_modeCopyButton, _sendToMonitorCopy);
+
+            string targetDesc = string.IsNullOrWhiteSpace(_monitorDirectoryHint)
+                ? "尚未设置（点击时将提示选择监控目录）"
+                : _monitorDirectoryHint;
+            _tips.SetToolTip(_sendToMonitorButton,
+                $"自动保存 Acrobat 文档 → 核对三项 → 关闭标签页 → {verb}到监控路径：\n{targetDesc}");
         }
 
         public void ShowStatus(string message) => ShowStatus(message, relayout: true);
@@ -592,7 +673,20 @@ namespace WindowsFormsApp3.Forms.Utils
             _copyTemplate.SetBounds(bx, 0, contentWidth - bx - ocrW - btnGap, btnH);
             bx = _copyTemplate.Right + btnGap;
             _ocrButton.SetBounds(bx, 0, ocrW, btnH);
-            y += btnH;
+            y += btnH + ScalePx(5);
+
+            // 4.5 方案 A 底部独立收尾行：保存关闭并送入监控 + 右侧「移动 | 复制」胶囊
+            int sendH = ScalePx(26);
+            int segPad = ScalePx(2);
+            int modeOptW = Math.Max(ScalePx(34), Math.Max(MeasureButtonMinWidth(_modeMoveButton), MeasureButtonMinWidth(_modeCopyButton)) - ScalePx(2));
+            int segW = modeOptW * 2 + segPad * 2 + ScalePx(2);
+            _monitorRow.SetBounds(padLeft, y, contentWidth, sendH);
+            _sendToMonitorButton.SetBounds(0, 0, Math.Max(ScalePx(120), contentWidth - segW - btnGap), sendH);
+            _transferModePanel.SetBounds(contentWidth - segW, 0, segW, sendH);
+            int innerH = Math.Max(ScalePx(18), sendH - segPad * 2);
+            _modeMoveButton.SetBounds(segPad, segPad, modeOptW, innerH);
+            _modeCopyButton.SetBounds(segPad + modeOptW + ScalePx(2), segPad, modeOptW, innerH);
+            y += sendH;
 
             // 5. 详情展开区（23px 小巧子按钮 + 精准无边距绘制，绝不切字）
             if (_detailsExpanded)
@@ -782,6 +876,46 @@ namespace WindowsFormsApp3.Forms.Utils
             }
         }
 
+        private Button CreateModeToggleButton(string name, string text, PitStopHelperCommand command)
+        {
+            var button = new CrispFlatButton
+            {
+                Name = name,
+                Text = text,
+                FlatStyle = FlatStyle.Flat,
+                Font = _uiSmallFont,
+                UseVisualStyleBackColor = false,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                Padding = Padding.Empty,
+                Margin = Padding.Empty
+            };
+            button.FlatAppearance.BorderSize = 0;
+            button.Click += (_, _) => Command?.Invoke(command);
+            return button;
+        }
+
+        private void StyleModeToggleButton(Button button, bool active)
+        {
+            if (active)
+            {
+                button.Font = _uiSmallBoldFont;
+                button.BackColor = Color.White;
+                button.ForeColor = Color.FromArgb(21, 128, 61);
+                button.FlatAppearance.BorderSize = 1;
+                button.FlatAppearance.BorderColor = Color.FromArgb(187, 247, 208);
+                button.FlatAppearance.MouseOverBackColor = Color.White;
+            }
+            else
+            {
+                button.Font = _uiSmallFont;
+                button.BackColor = Color.FromArgb(241, 245, 249);
+                button.ForeColor = Color.FromArgb(100, 116, 139);
+                button.FlatAppearance.BorderSize = 0;
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 232, 240);
+            }
+        }
+
         private Button CreateGhostButton(string name, string text)
         {
             var button = new CrispFlatButton
@@ -927,6 +1061,7 @@ namespace WindowsFormsApp3.Forms.Utils
             private readonly Font _monoBoldFont;
             private readonly ToolTip _tips;
             private readonly PrefixToggleBar _prefixBar;
+            private readonly CrispFlatButton _quickReleaseButton;
 
             private string _firstCode;
             private string _lastCode;
@@ -936,9 +1071,11 @@ namespace WindowsFormsApp3.Forms.Utils
             private bool _hasDocument;
             private string _activeOutputPrefix = "";
             private bool _showPrefixToggle;
+            private bool _canQuickRelease;
+            private bool _isManuallyReleased;
 
             public SerialRangeCard(Font smallFont, Font smallBoldFont, Font monoFont, Font monoBoldFont,
-                ToolTip tips, Action onTogglePrefix)
+                ToolTip tips, Action onTogglePrefix, Action onQuickRelease)
             {
                 _smallFont = smallFont;
                 _smallBoldFont = smallBoldFont;
@@ -954,6 +1091,27 @@ namespace WindowsFormsApp3.Forms.Utils
                     Visible = false
                 };
                 Controls.Add(_prefixBar);
+
+                _quickReleaseButton = new CrispFlatButton
+                {
+                    Name = "PitStopQuickRelease",
+                    Text = "确认放行",
+                    Font = smallBoldFont,
+                    FlatStyle = FlatStyle.Flat,
+                    UseVisualStyleBackColor = false,
+                    BackColor = Color.FromArgb(255, 251, 235),
+                    ForeColor = Color.FromArgb(180, 83, 9),
+                    Cursor = Cursors.Hand,
+                    TabStop = false,
+                    Visible = false
+                };
+                _quickReleaseButton.FlatAppearance.BorderSize = 1;
+                _quickReleaseButton.FlatAppearance.BorderColor = Color.FromArgb(245, 158, 11);
+                _quickReleaseButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 243, 199);
+                _quickReleaseButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(253, 230, 138);
+                _quickReleaseButton.Click += (_, _) => onQuickRelease?.Invoke();
+                _tips?.SetToolTip(_quickReleaseButton, "按首码确认放行：保留首码并输入放行数量，解锁「填变量」和「复制字段」");
+                Controls.Add(_quickReleaseButton);
             }
 
             public bool HasVisibleContent =>
@@ -966,7 +1124,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
             public void UpdateContent(string firstCode, string lastCode, PitStopSerialCounter counter,
                 int copiesPerNumber, int startPage, PitStopSerialStyleInfo styleInfo, bool hasDocument,
-                string detectedPrefix, string activeOutputPrefix, bool showPrefixToggle, bool isCustomPrefix)
+                string detectedPrefix, string activeOutputPrefix, bool showPrefixToggle, bool isCustomPrefix,
+                bool canQuickRelease = false, bool isManuallyReleased = false)
             {
                 _firstCode = firstCode;
                 _lastCode = lastCode;
@@ -975,6 +1134,8 @@ namespace WindowsFormsApp3.Forms.Utils
                 _hasDocument = hasDocument;
                 _activeOutputPrefix = activeOutputPrefix ?? "";
                 _showPrefixToggle = hasDocument && showPrefixToggle && !string.IsNullOrEmpty(detectedPrefix);
+                _canQuickRelease = hasDocument && canQuickRelease && counter == null;
+                _isManuallyReleased = hasDocument && isManuallyReleased && counter != null;
 
                 if (_showPrefixToggle)
                 {
@@ -997,9 +1158,18 @@ namespace WindowsFormsApp3.Forms.Utils
                     long offset = counter.GetOffset(Math.Max(1, startPage));
                     string offsetStr = offset >= 0 ? "+" + offset.ToString(CultureInfo.InvariantCulture)
                         : offset.ToString(CultureInfo.InvariantCulture);
-                    _countTag = copiesPerNumber > 1
-                        ? $"{counter.Count}号×{copiesPerNumber}份={counter.Count * copiesPerNumber} · {counter.Width}位"
-                        : $"{counter.Count}号 · {counter.Width}位 · {offsetStr}";
+                    if (_isManuallyReleased)
+                    {
+                        _countTag = copiesPerNumber > 1
+                            ? $"{counter.Count}号×{copiesPerNumber}份 · 已放行"
+                            : $"{counter.Count}号 · 已放行";
+                    }
+                    else
+                    {
+                        _countTag = copiesPerNumber > 1
+                            ? $"{counter.Count}号×{copiesPerNumber}份={counter.Count * copiesPerNumber} · {counter.Width}位"
+                            : $"{counter.Count}号 · {counter.Width}位 · {offsetStr}";
+                    }
                 }
                 else
                 {
@@ -1039,7 +1209,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
                 if (hasRange)
                 {
-                    h += scale(16); // header row ("流水号范围" + countTag)
+                    h += _canQuickRelease ? scale(19) : scale(16); // header row ("流水号范围" + countTag / 确认放行)
                     h += scale(3);
                     var lines = LayoutCodeLines(width - scale(7) * 2, scale(22));
                     h += CodeLineHeight(scale) * (lines.First.Count + (lines.Stacked ? lines.Last.Count : 0));
@@ -1064,20 +1234,35 @@ namespace WindowsFormsApp3.Forms.Utils
 
             public void LayoutChildren()
             {
+                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
+                int padX = s(7);
+                int innerW = Math.Max(s(80), Width - padX * 2);
+                int y = s(5);
+                bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
+
+                if (_canQuickRelease && hasRange)
+                {
+                    int textW = TextRenderer.MeasureText(_quickReleaseButton.Text ?? "确认放行", _smallBoldFont,
+                        Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                    int btnW = Math.Max(s(58), textW + s(14));
+                    int btnH = s(18);
+                    _quickReleaseButton.SetBounds(Math.Max(padX, Width - padX - btnW), s(3), btnW, btnH);
+                    _quickReleaseButton.Visible = true;
+                }
+                else
+                {
+                    _quickReleaseButton.Visible = false;
+                }
+
                 if (!_showPrefixToggle)
                 {
                     _prefixBar.Visible = false;
                     return;
                 }
 
-                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
-                int padX = s(7);
-                int innerW = Math.Max(s(80), Width - padX * 2);
-                int y = s(5);
-                bool hasRange = !string.IsNullOrWhiteSpace(EffectiveFirst);
                 if (hasRange)
                 {
-                    y += s(16) + s(3);
+                    y += (_canQuickRelease ? s(19) : s(16)) + s(3);
                     int codeLineH = CodeLineHeight(s);
                     var lines = LayoutCodeLines(innerW, s(22));
                     y += codeLineH * (lines.First.Count + (lines.Stacked ? lines.Last.Count : 0));
@@ -1126,18 +1311,21 @@ namespace WindowsFormsApp3.Forms.Utils
                         int tagW = tagSize.Width + s(8);
                         int tagH = s(15);
                         var tagRect = new Rectangle(Width - padX - tagW, y - s(1), tagW, tagH);
-                        using (var tb = new SolidBrush(Color.FromArgb(239, 246, 255)))
-                        using (var tp = new Pen(Color.FromArgb(219, 234, 254)))
+                        Color bgColor = _isManuallyReleased ? Color.FromArgb(236, 253, 243) : Color.FromArgb(239, 246, 255);
+                        Color bdColor = _isManuallyReleased ? Color.FromArgb(134, 239, 172) : Color.FromArgb(219, 234, 254);
+                        Color fgColor = _isManuallyReleased ? Color.FromArgb(21, 128, 61) : Color.FromArgb(29, 78, 216);
+                        using (var tb = new SolidBrush(bgColor))
+                        using (var tp = new Pen(bdColor))
                         {
                             g.FillRectangle(tb, tagRect);
                             g.DrawRectangle(tp, tagRect);
                         }
                         TextRenderer.DrawText(g, _countTag, _smallBoldFont, tagRect,
-                            Color.FromArgb(29, 78, 216),
+                            fgColor,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                     }
 
-                    y += s(16) + s(3);
+                    y += (_canQuickRelease ? s(19) : s(16)) + s(3);
 
                     int codeLineH = CodeLineHeight(s);
                     var lines = LayoutCodeLines(innerW, s(22));
