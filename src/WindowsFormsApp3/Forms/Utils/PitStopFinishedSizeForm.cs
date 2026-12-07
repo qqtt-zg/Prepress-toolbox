@@ -485,20 +485,34 @@ namespace WindowsFormsApp3.Forms.Utils
             Controls.Add(root);
             CancelButton = dismissButton;
 
+            // 用显式状态跟踪可折叠区块，避免 WinForms 窗体 Show() 前 child.Visible 恒为 false 导致窗口高度被压扁。
+            bool confirmBarVisible = false;
+            bool adjustPanelVisible = false;
+
             void AdjustWindowHeight()
             {
                 int total = root.Padding.Top + root.Padding.Bottom;
                 foreach (Control child in root.Controls)
                 {
-                    if (child.Visible)
-                        total += child.Height + child.Margin.Top + child.Margin.Bottom;
+                    if (ReferenceEquals(child, hiddenSummary))
+                        continue;
+                    if (ReferenceEquals(child, confirmBar) && !confirmBarVisible)
+                        continue;
+                    if (ReferenceEquals(child, adjustPanel) && !adjustPanelVisible)
+                        continue;
+
+                    total += child.Height + child.Margin.Top + child.Margin.Bottom;
                 }
                 var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
-                int maxClientH = Math.Max(340, workArea.Height - (Height - ClientSize.Height) - 36);
-                ClientSize = new Size(formWidth, Math.Min(total + 8, maxClientH));
-                int clampedTop = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
-                int clampedLeft = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
-                Location = new Point(clampedLeft, clampedTop);
+                int nonClientH = Math.Max(32, Height - ClientSize.Height);
+                int maxClientH = Math.Max(360, workArea.Height - nonClientH - 48);
+                ClientSize = new Size(formWidth, Math.Min(total + 12, maxClientH));
+                if (Visible)
+                {
+                    int clampedTop = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+                    int clampedLeft = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+                    Location = new Point(clampedLeft, clampedTop);
+                }
             }
 
             void MarkManualReviewStarted(string openedTip)
@@ -516,16 +530,19 @@ namespace WindowsFormsApp3.Forms.Utils
             // 事件绑定
             restoreButton.Click += (_, _) =>
             {
+                confirmBarVisible = true;
                 confirmBar.Visible = true;
                 AdjustWindowHeight();
             };
             confirmNo.Click += (_, _) =>
             {
+                confirmBarVisible = false;
                 confirmBar.Visible = false;
                 AdjustWindowHeight();
             };
             confirmYes.Click += (_, _) =>
             {
+                confirmBarVisible = false;
                 confirmBar.Visible = false;
                 (bool Success, string Message) outcome = context.RestoreBackup != null
                     ? context.RestoreBackup()
@@ -606,8 +623,9 @@ namespace WindowsFormsApp3.Forms.Utils
 
             adjustToggle.LinkClicked += (_, _) =>
             {
-                adjustPanel.Visible = !adjustPanel.Visible;
-                adjustToggle.Text = adjustPanel.Visible
+                adjustPanelVisible = !adjustPanelVisible;
+                adjustPanel.Visible = adjustPanelVisible;
+                adjustToggle.Text = adjustPanelVisible
                     ? "预期目标识别有误？收起手动修改 ▴"
                     : "预期目标识别有误？展开手动修改 ▾";
                 AdjustWindowHeight();
@@ -636,6 +654,8 @@ namespace WindowsFormsApp3.Forms.Utils
             };
 
             AdjustWindowHeight();
+            Load += (_, _) => AdjustWindowHeight();
+            Shown += (_, _) => AdjustWindowHeight();
         }
 
         private static Panel CreateCheckRowCard(PitStopCheckItemResult item, int width)

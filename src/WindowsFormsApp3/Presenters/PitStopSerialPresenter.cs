@@ -1018,6 +1018,13 @@ namespace WindowsFormsApp3.Presenters
 
             string allowed = "允许尺寸  " + PitStopFinishedSizeService.FormatAllowedSizes(_targetSize.Value);
             int? increase = PitStopFinishedSizeService.MatchAllowedIncrease(_targetSize.Value, _savedPageSize.Millimeters);
+            if (!increase.HasValue && !_pageCountCheckedAfterRead && !_manualSizeTarget)
+            {
+                // 刚打开原稿尚未在 PitStop 中修改并保存前，不把未裁切原稿的 TrimBox/CropBox 误判为“已保存尺寸不符”。
+                label = "尺寸待核";
+                matches = null;
+                return target + "\n" + allowed + "\n" + actual + "\n原稿尚未保存变更，修改并保存后自动复核。";
+            }
             matches = increase.HasValue;
             if (!increase.HasValue && _savedPageSize.Box == "MediaBox")
             {

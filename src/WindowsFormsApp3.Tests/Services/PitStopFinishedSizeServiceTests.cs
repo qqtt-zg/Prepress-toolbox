@@ -480,6 +480,74 @@ namespace WindowsFormsApp3.Tests.Services
             }
         }
 
+        [UIFact]
+        public async Task InitialReadWithMismatchedTrimBoxDoesNotAlertUntilSaved()
+        {
+            string original = TempPdf();
+            string replacement = TempPdf();
+            var alerts = new System.Collections.Generic.List<string>();
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                showFinishedSizeAlert: (title, _, _, expected, manualPages) =>
+                {
+                    alerts.Add(title);
+                    return (false, expected, manualPages);
+                });
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(PitStopSerialPresenter);
+            try
+            {
+                // 模拟带有未裁切 TrimBox（60x30mm）的原稿 PDF，目标成品尺寸为 28x5mm
+                WritePage(original, widthMm: 60f, heightMm: 30f);
+                await presenter.OpenPathAsync(original, 1);
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(28, 5));
+                type.GetField("_manualSizeTarget", flags).SetValue(presenter, false);
+                type.GetMethod("UpdateFinishedSizeStatus", flags).Invoke(presenter, null);
+
+                // 刚打开文件尚未修改保存前，必须保持「尺寸待核」且绝不弹窗
+                Assert.Equal("尺寸待核", view.LastFinishedSizeLabel);
+                Assert.Empty(alerts);
+
+                // 模拟用户在 PitStop 中修改并保存后尺寸仍然不符（31x9mm），更新修改时间模拟真实保存指纹变化
+                WritePage(replacement, widthMm: 31f, heightMm: 9f, serialText: "SAVED_AFTER_EDIT");
+                File.Replace(replacement, original, null);
+                File.SetLastWriteTimeUtc(original, DateTime.UtcNow.AddSeconds(2));
+                await presenter.RecheckSavedSizeAsync();
+                await presenter.RecheckSavedSizeAsync();
+                Assert.Equal("尺寸不符", view.LastFinishedSizeLabel);
+                Assert.Single(alerts);
+                Assert.Contains("尺寸不符", alerts[0]);
+            }
+            finally
+            {
+                if (File.Exists(original)) File.Delete(original);
+                if (File.Exists(replacement)) File.Delete(replacement);
+            }
+        }
+
+        [UIFact]
+        public void VerificationAlertFormComputesFullHeightBeforeShow()
+        {
+            var context = new PitStopVerificationAlertContext
+            {
+                Title = "PitStop 核对异常 - 尺寸不符",
+                Banner = "检测到已保存 PDF 尺寸不符，请核对后再继续！",
+                FileName = "测试稿件.pdf",
+                ModifiedPdfPath = "C:\\temp\\测试稿件.pdf",
+                CheckItems = new[]
+                {
+                    new PitStopCheckItemResult { Name = "成品尺寸", Badge = "尺寸不符", Detail = "目标 28 × 5 mm\n已保存 TrimBox 31 × 9 mm", Matches = false },
+                    new PitStopCheckItemResult { Name = "文档页数", Badge = "页数一致", Detail = "预期 5 页 · 已保存 5 页", Matches = true },
+                    new PitStopCheckItemResult { Name = "首尾流水号", Badge = "首尾一致", Detail = "首尾码一致", Matches = true }
+                }
+            };
+
+            using var form = new PitStopFinishedSizeForm(context);
+            // 构造阶段必须已计算出完整内容高度，防止 WinForms Show() 前 child.Visible==false 导致弹窗被压扁成一条
+            Assert.True(form.ClientSize.Height >= 320, $"弹窗高度过矮：{form.ClientSize.Height}px");
+        }
+
         private static string TempPdf() => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".pdf");
 
         private static void WritePage(string path, float widthMm = 0, float heightMm = 0,
