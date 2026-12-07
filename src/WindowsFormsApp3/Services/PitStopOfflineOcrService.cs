@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -9,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using WindowsFormsApp3.Utils;
 
 namespace WindowsFormsApp3.Services
 {
@@ -62,7 +64,33 @@ namespace WindowsFormsApp3.Services
                         }
                         token.ThrowIfCancellationRequested();
 
-                        var reply = JObject.Parse((await result.ConfigureAwait(false))[0]);
+                        string[] streams = await result.ConfigureAwait(false);
+                        string stdout = streams[0] ?? "";
+                        string stderr = streams[1] ?? "";
+                        worker.WaitForExit(1000);
+
+                        if (!string.IsNullOrWhiteSpace(stderr))
+                            LogHelper.Warn("PitStop 离线 OCR 进程 stderr：" + stderr.Trim());
+
+                        if (worker.HasExited && worker.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout))
+                            throw new IOException($"离线 OCR 异常退出（退出码 {worker.ExitCode}），请检查本地 OCR 组件。");
+
+                        if (string.IsNullOrWhiteSpace(stdout))
+                            throw new IOException("离线 OCR 未返回识别结果，请重试。");
+
+                        JObject reply;
+                        try
+                        {
+                            // 若底层推理库仍向 stdout 输出了杂项日志，优先取最后一行 JSON 载荷解析。
+                            string jsonLine = ExtractLastJsonLine(stdout);
+                            reply = JObject.Parse(jsonLine);
+                        }
+                        catch (JsonException ex)
+                        {
+                            LogHelper.Warn($"PitStop 离线 OCR 输出解析失败：{ex.Message}；stdout={stdout.Trim()}");
+                            throw new IOException("离线 OCR 返回格式异常，请检查本地 OCR 组件或重试。");
+                        }
+
                         if ((string)reply["requestNonce"] != requestNonce || !(reply["lines"] is JArray lines))
                             throw new IOException((string)reply["error"] ?? "离线 OCR 未返回本次识别结果。");
 
@@ -81,6 +109,7 @@ namespace WindowsFormsApp3.Services
                         {
                             try { worker.Kill(); }
                             catch (InvalidOperationException) { }
+                            catch (Win32Exception) { }
                             worker.WaitForExit(1000);
                         }
                     }
@@ -92,6 +121,20 @@ namespace WindowsFormsApp3.Services
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+        }
+
+        internal static string ExtractLastJsonLine(string stdout)
+        {
+            if (string.IsNullOrWhiteSpace(stdout))
+                return "";
+            string[] lines = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                string candidate = lines[i].Trim();
+                if (candidate.StartsWith("{", StringComparison.Ordinal) && candidate.EndsWith("}", StringComparison.Ordinal))
+                    return candidate;
+            }
+            return stdout.Trim();
         }
     }
 }

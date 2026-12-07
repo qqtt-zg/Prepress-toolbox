@@ -1,74 +1,751 @@
+using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Windows.Forms;
 using WindowsFormsApp3.Services;
 
 namespace WindowsFormsApp3.Forms.Utils
 {
+    /// <summary>
+    /// 异常审核弹窗（方案 A）所需的上下文数据与交互回调。
+    /// </summary>
+    internal sealed class PitStopVerificationAlertContext
+    {
+        public string Title { get; set; }
+        public string Banner { get; set; }
+        public string FileName { get; set; }
+        public string ModifiedPdfPath { get; set; }
+        public string BackupPdfPath { get; set; }
+        public string CombinedSummary { get; set; }
+        public SizeF? ExpectedSize { get; set; }
+        public int? ManualTargetPages { get; set; }
+        public IReadOnlyList<PitStopCheckItemResult> CheckItems { get; set; } = Array.Empty<PitStopCheckItemResult>();
+        public Func<(bool Success, string Message)> RestoreBackup { get; set; }
+        public Func<(bool Success, string Message)> OpenModified { get; set; }
+        public Func<(bool Success, string Message)> OpenBoth { get; set; }
+        public Func<string, (bool Success, string LogPath, string Message)> ExportDisputeLog { get; set; }
+        public Func<string, (bool Success, string Message)> OpenLogFolder { get; set; }
+    }
+
     internal sealed class PitStopFinishedSizeForm : Form
     {
         public SizeF? Target { get; private set; }
         public int? TargetPages { get; private set; }
+        public bool RestoredFromBackup { get; private set; }
 
-        public PitStopFinishedSizeForm(string comparison, SizeF? expected, int? manualPages)
+        /// <summary>
+        /// 经典/兼容构造函数：用于手动核对目标或单元测试直接构造。
+        /// </summary>
+        public PitStopFinishedSizeForm(string comparison, SizeF? expected, int? manualPages,
+            string warningTitle = null, string warningBanner = null)
         {
-            Text = "保存结果核对";
-            ClientSize = new Size(470, 252);
+            Text = string.IsNullOrWhiteSpace(warningTitle) ? "保存结果核对" : warningTitle;
             StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
+            TopMost = !string.IsNullOrWhiteSpace(warningTitle);
 
-            var summary = new AntdUI.Label { Text = comparison };
-            summary.SetBounds(12, 10, 445, 112);
+            bool hasBanner = !string.IsNullOrWhiteSpace(warningBanner);
+            int y = 10;
+            var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 10), AutoScroll = true };
+
+            if (hasBanner)
+            {
+                var banner = new Label
+                {
+                    Text = warningBanner,
+                    BackColor = Color.FromArgb(254, 242, 242),
+                    ForeColor = Color.FromArgb(185, 28, 28),
+                    Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(8, 0, 8, 0),
+                    Bounds = new Rectangle(12, y, 476, 32)
+                };
+                root.Controls.Add(banner);
+                y += 40;
+            }
+
+            var summary = new TextBox
+            {
+                Name = "PitStopSizeSummary",
+                Text = (comparison ?? "").Replace("\r\n", "\n").Replace("\n", Environment.NewLine),
+                ReadOnly = true,
+                Multiline = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(248, 250, 252),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                ScrollBars = ScrollBars.Vertical,
+                TabStop = false,
+                Bounds = new Rectangle(12, y, 476, 132)
+            };
+            y += 140;
+
             var width = SizeInput("目标宽度（mm）", expected?.Width);
             var height = SizeInput("目标高度（mm）", expected?.Height);
             width.Name = "PitStopTargetWidth";
             height.Name = "PitStopTargetHeight";
-            width.SetBounds(12, 130, 214, 34);
-            height.SetBounds(240, 130, 217, 34);
+            width.SetBounds(12, y, 232, 34);
+            height.SetBounds(256, y, 232, 34);
+            y += 42;
+
             var pages = new AntdUI.Input
             {
                 Name = "PitStopTargetPages",
                 PlaceholderText = "目标页数，留空按号数和份数核对",
                 Text = manualPages?.ToString(CultureInfo.InvariantCulture) ?? ""
             };
-            pages.SetBounds(12, 170, 445, 34);
-            var apply = new AntdUI.Button { Name = "PitStopApplySize", Text = "确认目标", Type = AntdUI.TTypeMini.Primary };
-            var cancel = new AntdUI.Button { Text = "关闭", DialogResult = DialogResult.Cancel };
-            apply.SetBounds(249, 211, 101, 33);
-            cancel.SetBounds(357, 211, 100, 33);
-            Controls.AddRange(new Control[] { summary, width, height, pages, apply, cancel });
+            pages.SetBounds(12, y, 476, 34);
+            y += 38;
+
+            var errorLabel = new AntdUI.Label
+            {
+                Name = "PitStopSizeError",
+                Text = "",
+                ForeColor = Color.FromArgb(185, 28, 28),
+                Visible = false
+            };
+            errorLabel.SetBounds(12, y, 476, 22);
+            y += 26;
+
+            var apply = new AntdUI.Button { Name = "PitStopApplySize", Text = "更新目标", Type = AntdUI.TTypeMini.Primary };
+            var cancel = new AntdUI.Button { Text = hasBanner ? "知道了" : "关闭", DialogResult = DialogResult.Cancel };
+            cancel.Click += (_, _) =>
+            {
+                DialogResult = DialogResult.Cancel;
+                if (!Modal)
+                    Close();
+            };
+            apply.SetBounds(274, y, 102, 34);
+            cancel.SetBounds(386, y, 102, 34);
+            y += 46;
+
+            ClientSize = new Size(500, y);
+            root.Controls.AddRange(new Control[] { summary, width, height, pages, errorLabel, apply, cancel });
+            Controls.Add(root);
+            AcceptButton = apply;
             CancelButton = cancel;
+
+            width.TextChanged += (_, _) => errorLabel.Visible = false;
+            height.TextChanged += (_, _) => errorLabel.Visible = false;
+            pages.TextChanged += (_, _) => errorLabel.Visible = false;
+
             apply.Click += (_, _) =>
             {
-                SizeF? target = null;
-                if (!string.IsNullOrWhiteSpace(width.Text) || !string.IsNullOrWhiteSpace(height.Text))
-                {
-                    if (!PitStopFinishedSizeService.TryParseTarget(width.Text, height.Text, out SizeF size))
-                    {
-                        summary.Text = "请输入有效的宽度和高度（单位 mm）。";
-                        width.Focus();
-                        return;
-                    }
-                    target = size;
-                }
-
-                int? pageCount = null;
-                if (!string.IsNullOrWhiteSpace(pages.Text))
-                {
-                    if (!int.TryParse(pages.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) || count <= 0)
-                    {
-                        summary.Text = "目标页数须为正整数，也可以留空按号数和份数核对。";
-                        pages.Focus();
-                        return;
-                    }
-                    pageCount = count;
-                }
+                if (!TryReadTargetInputs(width, height, pages, errorLabel, out var target, out var pageCount))
+                    return;
 
                 Target = target;
                 TargetPages = pageCount;
                 DialogResult = DialogResult.OK;
+                if (!Modal)
+                    Close();
             };
+        }
+
+        /// <summary>
+        /// 方案 A 异常审核弹窗：逐行展示尺寸/页数/首尾码对照，支持原稿备份替换、打开修改后/两者人工审核及异议调试日志生成。
+        /// </summary>
+        public PitStopFinishedSizeForm(PitStopVerificationAlertContext context)
+        {
+            if (context == null)
+                throw new ArgumentNullException(nameof(context));
+
+            Text = string.IsNullOrWhiteSpace(context.Title) ? "PitStop 静默核对异常" : context.Title;
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            TopMost = true;
+            BackColor = Color.White;
+
+            bool hasBackup = !string.IsNullOrWhiteSpace(context.BackupPdfPath) && File.Exists(context.BackupPdfPath);
+            string exportedLogPath = null;
+
+            const int formWidth = 576;
+            const int innerWidth = 540;
+            var root = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoScroll = true,
+                Padding = new Padding(14, 12, 14, 12),
+                BackColor = Color.White
+            };
+
+            // 1. 顶部红色警告横幅
+            var bannerPanel = new Panel
+            {
+                Width = innerWidth,
+                Height = 56,
+                BackColor = Color.FromArgb(254, 242, 242),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            bannerPanel.Paint += (s, e) =>
+            {
+                using (var border = new Pen(Color.FromArgb(254, 202, 202)))
+                    e.Graphics.DrawRectangle(border, 0, 0, bannerPanel.Width - 1, bannerPanel.Height - 1);
+                using (var stripe = new SolidBrush(Color.FromArgb(220, 38, 38)))
+                    e.Graphics.FillRectangle(stripe, 0, 0, 4, bannerPanel.Height);
+            };
+            var bannerMain = new Label
+            {
+                Text = context.Banner ?? "检测到已保存 PDF 存在核对异常，请人工确认！",
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(185, 28, 28),
+                BackColor = Color.Transparent,
+                Bounds = new Rectangle(12, 7, innerWidth - 20, 22),
+                AutoEllipsis = true
+            };
+            var bannerSub = new Label
+            {
+                Text = "文件：" + (context.FileName ?? Path.GetFileName(context.ModifiedPdfPath ?? "")),
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular),
+                ForeColor = Color.FromArgb(127, 29, 29),
+                BackColor = Color.Transparent,
+                Bounds = new Rectangle(12, 30, innerWidth - 20, 20),
+                AutoEllipsis = true
+            };
+            bannerPanel.Controls.AddRange(new Control[] { bannerMain, bannerSub });
+            root.Controls.Add(bannerPanel);
+
+            // 2. 方案 A：逐行对照卡片（尺寸 / 页数 / 首尾码）
+            foreach (var item in context.CheckItems)
+            {
+                root.Controls.Add(CreateCheckRowCard(item, innerWidth));
+            }
+
+            // 3. 备份 / 操作反馈状态条（兼作被占用提醒与日志生成提示）
+            var statusStrip = new Panel
+            {
+                Name = "PitStopAlertStatusStrip",
+                Width = innerWidth,
+                Height = 36,
+                BackColor = Color.FromArgb(241, 245, 249),
+                Margin = new Padding(0, 2, 0, 10)
+            };
+            var statusLabel = new Label
+            {
+                Name = "PitStopAlertStatusText",
+                Text = hasBackup
+                    ? "已留存改前原稿备份（核对全部通过后会自动即时清理）"
+                    : "未找到改前原稿备份（可打开修改后文件直接核对）",
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(10, 4, innerWidth - 116, 28)
+            };
+            var openLogDirButton = new Button
+            {
+                Name = "PitStopOpenLogFolder",
+                Text = "打开日志目录",
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Microsoft YaHei UI", 8f),
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(21, 128, 61),
+                Bounds = new Rectangle(innerWidth - 102, 5, 94, 26),
+                Cursor = Cursors.Hand,
+                Visible = false
+            };
+            openLogDirButton.FlatAppearance.BorderColor = Color.FromArgb(134, 239, 172);
+            statusStrip.Controls.AddRange(new Control[] { statusLabel, openLogDirButton });
+            root.Controls.Add(statusStrip);
+
+            void UpdateStatusStrip(string text, Color backColor, Color foreColor, bool showOpenLogDir = false)
+            {
+                statusStrip.BackColor = backColor;
+                statusLabel.ForeColor = foreColor;
+                statusLabel.Text = text ?? "";
+                openLogDirButton.Visible = showOpenLogDir && !string.IsNullOrEmpty(exportedLogPath);
+                int textWidth = openLogDirButton.Visible ? innerWidth - 116 : innerWidth - 20;
+                int neededH = TextRenderer.MeasureText(statusLabel.Text, statusLabel.Font,
+                    new Size(textWidth, 120), TextFormatFlags.WordBreak).Height + 14;
+                statusStrip.Height = Math.Max(34, neededH);
+                statusLabel.Bounds = new Rectangle(10, 4, textWidth, statusStrip.Height - 8);
+                openLogDirButton.Top = (statusStrip.Height - openLogDirButton.Height) / 2;
+                AdjustWindowHeight();
+            }
+
+            // 4. 防误点替换二次确认条（默认隐藏）
+            var confirmBar = new Panel
+            {
+                Name = "PitStopReplaceConfirmBar",
+                Width = innerWidth,
+                Height = 44,
+                BackColor = Color.FromArgb(255, 241, 242),
+                Margin = new Padding(0, 0, 0, 10),
+                Visible = false
+            };
+            confirmBar.Paint += (s, e) =>
+            {
+                using (var border = new Pen(Color.FromArgb(253, 164, 175)))
+                    e.Graphics.DrawRectangle(border, 0, 0, confirmBar.Width - 1, confirmBar.Height - 1);
+            };
+            var confirmPrompt = new Label
+            {
+                Text = "确认用改前原稿备份覆盖当前已修改的 PDF？（替换后将自动关闭窗口）",
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(159, 18, 57),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(10, 4, innerWidth - 176, 36)
+            };
+            var confirmYes = new AntdUI.Button
+            {
+                Name = "PitStopConfirmRestore",
+                Text = "确认替换",
+                Type = AntdUI.TTypeMini.Error,
+                Bounds = new Rectangle(innerWidth - 160, 6, 82, 32)
+            };
+            var confirmNo = new AntdUI.Button
+            {
+                Text = "取消",
+                Bounds = new Rectangle(innerWidth - 72, 6, 62, 32)
+            };
+            confirmBar.Controls.AddRange(new Control[] { confirmPrompt, confirmYes, confirmNo });
+            root.Controls.Add(confirmBar);
+
+            // 5. 三大核心处理动作按钮
+            var actionTitle = new Label
+            {
+                Text = "请选择处理方式：",
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Width = innerWidth,
+                Height = 20,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            root.Controls.Add(actionTitle);
+
+            var actionRow = new Panel
+            {
+                Width = innerWidth,
+                Height = 38,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            int btnGap = 8;
+            int actionW = (innerWidth - btnGap * 2) / 3;
+            var restoreButton = new AntdUI.Button
+            {
+                Name = "PitStopRestoreBackup",
+                Text = "用备份替换原文件",
+                Type = AntdUI.TTypeMini.Error,
+                Ghost = true,
+                Enabled = hasBackup && context.RestoreBackup != null,
+                Bounds = new Rectangle(0, 0, actionW, 36)
+            };
+            var openModifiedButton = new AntdUI.Button
+            {
+                Name = "PitStopOpenModified",
+                Text = "打开修改后文件",
+                Type = AntdUI.TTypeMini.Primary,
+                Ghost = true,
+                Enabled = context.OpenModified != null,
+                Bounds = new Rectangle(actionW + btnGap, 0, actionW, 36)
+            };
+            var openBothButton = new AntdUI.Button
+            {
+                Name = "PitStopOpenBoth",
+                Text = "打开两者人工审核",
+                Type = AntdUI.TTypeMini.Primary,
+                Enabled = hasBackup && context.OpenBoth != null,
+                Bounds = new Rectangle((actionW + btnGap) * 2, 0, innerWidth - (actionW + btnGap) * 2, 36)
+            };
+            actionRow.Controls.AddRange(new Control[] { restoreButton, openModifiedButton, openBothButton });
+            root.Controls.Add(actionRow);
+
+            // 6. 人工审核后有异议：一键生成调试日志区
+            var disputePanel = new Panel
+            {
+                Name = "PitStopDisputePanel",
+                Width = innerWidth,
+                Height = 36,
+                BackColor = Color.FromArgb(248, 250, 252),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            disputePanel.Paint += (s, e) =>
+            {
+                using (var border = new Pen(Color.FromArgb(226, 232, 240)))
+                    e.Graphics.DrawRectangle(border, 0, 0, disputePanel.Width - 1, disputePanel.Height - 1);
+            };
+            var disputeHint = new Label
+            {
+                Name = "PitStopDisputeHint",
+                Text = "人工核对后如认为系统判定有误，可导出完整现场日志方便调试：",
+                Font = new Font("Microsoft YaHei UI", 8.2f),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(10, 4, innerWidth - 154, 28)
+            };
+            var disputeToggle = new AntdUI.Button
+            {
+                Name = "PitStopDisputeLogToggle",
+                Text = "有异议 · 生成日志",
+                Bounds = new Rectangle(innerWidth - 140, 4, 132, 28)
+            };
+            var disputeNote = new AntdUI.Input
+            {
+                Name = "PitStopDisputeNote",
+                PlaceholderText = "可选备注：如“实际尾码正确 / 文字已转曲 / 特殊出血”",
+                Bounds = new Rectangle(10, 38, innerWidth - 134, 32),
+                Visible = false
+            };
+            var exportLogButton = new AntdUI.Button
+            {
+                Name = "PitStopExportDisputeLog",
+                Text = "立即生成日志",
+                Type = AntdUI.TTypeMini.Primary,
+                Bounds = new Rectangle(innerWidth - 118, 38, 110, 32),
+                Visible = false
+            };
+            disputePanel.Controls.AddRange(new Control[] { disputeHint, disputeToggle, disputeNote, exportLogButton });
+            root.Controls.Add(disputePanel);
+
+            // 7. 底部栏：微调目标折叠开关 + 暂不处理/知道了
+            var footerRow = new Panel
+            {
+                Width = innerWidth,
+                Height = 36,
+                Margin = new Padding(0, 2, 0, 0)
+            };
+            var adjustToggle = new LinkLabel
+            {
+                Name = "PitStopToggleTargetAdjust",
+                Text = "预期目标识别有误？展开手动修改 ▾",
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                LinkColor = Color.FromArgb(71, 85, 105),
+                ActiveLinkColor = Color.FromArgb(22, 119, 255),
+                AutoSize = true,
+                Location = new Point(2, 9)
+            };
+            var dismissButton = new AntdUI.Button
+            {
+                Name = "PitStopDismissAlert",
+                Text = "暂不处理 / 知道了",
+                DialogResult = DialogResult.Cancel,
+                Bounds = new Rectangle(innerWidth - 136, 1, 136, 34)
+            };
+            footerRow.Controls.AddRange(new Control[] { adjustToggle, dismissButton });
+            root.Controls.Add(footerRow);
+
+            // 8. 隐藏的可折叠目标微调区
+            var adjustPanel = new Panel
+            {
+                Width = innerWidth,
+                Height = 114,
+                BackColor = Color.FromArgb(248, 250, 252),
+                Margin = new Padding(0, 8, 0, 0),
+                Visible = false
+            };
+            var widthInput = SizeInput("目标宽度（mm）", context.ExpectedSize?.Width);
+            var heightInput = SizeInput("目标高度（mm）", context.ExpectedSize?.Height);
+            widthInput.Name = "PitStopTargetWidth";
+            heightInput.Name = "PitStopTargetHeight";
+            widthInput.SetBounds(10, 10, 166, 34);
+            heightInput.SetBounds(184, 10, 166, 34);
+            var pagesInput = new AntdUI.Input
+            {
+                Name = "PitStopTargetPages",
+                PlaceholderText = "目标页数（留空自动）",
+                Text = context.ManualTargetPages?.ToString(CultureInfo.InvariantCulture) ?? ""
+            };
+            pagesInput.SetBounds(358, 10, 172, 34);
+            var adjustError = new AntdUI.Label
+            {
+                Name = "PitStopSizeError",
+                Text = "",
+                ForeColor = Color.FromArgb(185, 28, 28),
+                Visible = false,
+                Bounds = new Rectangle(10, 48, innerWidth - 20, 20)
+            };
+            var applyButton = new AntdUI.Button
+            {
+                Name = "PitStopApplySize",
+                Text = "更新目标并重核",
+                Type = AntdUI.TTypeMini.Primary,
+                Bounds = new Rectangle(innerWidth - 142, 72, 132, 34)
+            };
+            adjustPanel.Controls.AddRange(new Control[] { widthInput, heightInput, pagesInput, adjustError, applyButton });
+            root.Controls.Add(adjustPanel);
+
+            // 保留一个隐藏只读摘要控件兼容外部检索
+            var hiddenSummary = new TextBox
+            {
+                Name = "PitStopSizeSummary",
+                Text = context.CombinedSummary ?? "",
+                Visible = false
+            };
+            root.Controls.Add(hiddenSummary);
+
+            Controls.Add(root);
+            CancelButton = dismissButton;
+
+            void AdjustWindowHeight()
+            {
+                int total = root.Padding.Top + root.Padding.Bottom;
+                foreach (Control child in root.Controls)
+                {
+                    if (child.Visible)
+                        total += child.Height + child.Margin.Top + child.Margin.Bottom;
+                }
+                var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+                int maxClientH = Math.Max(340, workArea.Height - (Height - ClientSize.Height) - 36);
+                ClientSize = new Size(formWidth, Math.Min(total + 8, maxClientH));
+                int clampedTop = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+                int clampedLeft = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+                Location = new Point(clampedLeft, clampedTop);
+            }
+
+            void MarkManualReviewStarted(string openedTip)
+            {
+                // 打开文件供人工审核时：不关闭弹窗，但自动取消置顶退到 Acrobat 后面，绝不挡看稿；同时高亮异议日志入口。
+                TopMost = false;
+                disputePanel.BackColor = Color.FromArgb(239, 246, 255);
+                disputeHint.ForeColor = Color.FromArgb(29, 78, 216);
+                disputeHint.Text = "正在人工审核：若确认系统误报或对判定有异议，请点击生成调试日志 →";
+                disputeToggle.Type = AntdUI.TTypeMini.Primary;
+                disputeToggle.Ghost = true;
+                UpdateStatusStrip(openedTip, Color.FromArgb(239, 246, 255), Color.FromArgb(29, 78, 216));
+            }
+
+            // 事件绑定
+            restoreButton.Click += (_, _) =>
+            {
+                confirmBar.Visible = true;
+                AdjustWindowHeight();
+            };
+            confirmNo.Click += (_, _) =>
+            {
+                confirmBar.Visible = false;
+                AdjustWindowHeight();
+            };
+            confirmYes.Click += (_, _) =>
+            {
+                confirmBar.Visible = false;
+                (bool Success, string Message) outcome = context.RestoreBackup != null
+                    ? context.RestoreBackup()
+                    : (false, "未配置备份恢复处理器。");
+                if (outcome.Success)
+                {
+                    RestoredFromBackup = true;
+                    DialogResult = DialogResult.Abort;
+                    if (!Modal)
+                        Close();
+                }
+                else
+                {
+                    UpdateStatusStrip(outcome.Message ?? "替换失败，请关闭占用程序后重试。",
+                        Color.FromArgb(255, 251, 235), Color.FromArgb(180, 83, 9));
+                }
+            };
+
+            openModifiedButton.Click += (_, _) =>
+            {
+                (bool Success, string Message) outcome = context.OpenModified != null
+                    ? context.OpenModified()
+                    : (false, "未配置打开文件处理器。");
+                if (outcome.Success)
+                    MarkManualReviewStarted("已打开修改后文件（弹窗已取消置顶；若发现有误可切回点「用备份替换原文件」）。");
+                else
+                    UpdateStatusStrip(outcome.Message ?? "无法打开修改后文件。",
+                        Color.FromArgb(255, 251, 235), Color.FromArgb(180, 83, 9));
+            };
+
+            openBothButton.Click += (_, _) =>
+            {
+                (bool Success, string Message) outcome = context.OpenBoth != null
+                    ? context.OpenBoth()
+                    : (false, "未配置打开文件处理器。");
+                if (outcome.Success)
+                    MarkManualReviewStarted("已同时打开【原稿备份】与【修改后文件】（弹窗已取消置顶，审完可切回替换或提交异议日志）。");
+                else
+                    UpdateStatusStrip(outcome.Message ?? "无法同时打开两份文件。",
+                        Color.FromArgb(255, 251, 235), Color.FromArgb(180, 83, 9));
+            };
+
+            disputeToggle.Click += (_, _) =>
+            {
+                bool expand = !disputeNote.Visible;
+                disputeNote.Visible = expand;
+                exportLogButton.Visible = expand;
+                disputePanel.Height = expand ? 78 : 36;
+                if (expand)
+                    disputeNote.Focus();
+                AdjustWindowHeight();
+            };
+
+            exportLogButton.Click += (_, _) =>
+            {
+                if (context.ExportDisputeLog == null)
+                    return;
+                var outcome = context.ExportDisputeLog(disputeNote.Text?.Trim());
+                if (outcome.Success)
+                {
+                    exportedLogPath = outcome.LogPath;
+                    string file = Path.GetFileName(exportedLogPath ?? "");
+                    UpdateStatusStrip($"已生成异议调试日志：{file}",
+                        Color.FromArgb(236, 253, 243), Color.FromArgb(21, 128, 61), showOpenLogDir: true);
+                }
+                else
+                {
+                    UpdateStatusStrip(outcome.Message ?? "生成调试日志失败。",
+                        Color.FromArgb(254, 242, 242), Color.FromArgb(185, 28, 28));
+                }
+            };
+
+            openLogDirButton.Click += (_, _) =>
+            {
+                if (!string.IsNullOrEmpty(exportedLogPath))
+                    context.OpenLogFolder?.Invoke(exportedLogPath);
+            };
+
+            adjustToggle.LinkClicked += (_, _) =>
+            {
+                adjustPanel.Visible = !adjustPanel.Visible;
+                adjustToggle.Text = adjustPanel.Visible
+                    ? "预期目标识别有误？收起手动修改 ▴"
+                    : "预期目标识别有误？展开手动修改 ▾";
+                AdjustWindowHeight();
+            };
+
+            widthInput.TextChanged += (_, _) => adjustError.Visible = false;
+            heightInput.TextChanged += (_, _) => adjustError.Visible = false;
+            pagesInput.TextChanged += (_, _) => adjustError.Visible = false;
+
+            applyButton.Click += (_, _) =>
+            {
+                if (!TryReadTargetInputs(widthInput, heightInput, pagesInput, adjustError, out var target, out var pageCount))
+                    return;
+                Target = target;
+                TargetPages = pageCount;
+                DialogResult = DialogResult.OK;
+                if (!Modal)
+                    Close();
+            };
+
+            dismissButton.Click += (_, _) =>
+            {
+                DialogResult = DialogResult.Cancel;
+                if (!Modal)
+                    Close();
+            };
+
+            AdjustWindowHeight();
+        }
+
+        private static Panel CreateCheckRowCard(PitStopCheckItemResult item, int width)
+        {
+            Color bg = item.Matches == false
+                ? Color.FromArgb(255, 245, 245)
+                : item.Matches == true
+                    ? Color.FromArgb(246, 254, 249)
+                    : Color.FromArgb(248, 250, 252);
+            Color borderColor = item.Matches == false
+                ? Color.FromArgb(254, 202, 202)
+                : item.Matches == true
+                    ? Color.FromArgb(187, 247, 208)
+                    : Color.FromArgb(226, 232, 240);
+            Color badgeBg = item.Matches == false
+                ? Color.FromArgb(254, 226, 226)
+                : item.Matches == true
+                    ? Color.FromArgb(220, 252, 231)
+                    : Color.FromArgb(241, 245, 249);
+            Color badgeFg = item.Matches == false
+                ? Color.FromArgb(185, 28, 28)
+                : item.Matches == true
+                    ? Color.FromArgb(21, 128, 61)
+                    : Color.FromArgb(71, 85, 105);
+
+            var detailFont = new Font("Microsoft YaHei UI", 8.5f);
+            int nameWidth = 84;
+            int badgeWidth = 82;
+            int detailWidth = width - nameWidth - badgeWidth - 30;
+            string detailText = item.Detail ?? "";
+            int measuredH = TextRenderer.MeasureText(detailText, detailFont,
+                new Size(detailWidth, 200), TextFormatFlags.WordBreak).Height;
+            int rowHeight = Math.Max(42, measuredH + 18);
+
+            var row = new Panel
+            {
+                Width = width,
+                Height = rowHeight,
+                BackColor = bg,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            row.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(borderColor))
+                    e.Graphics.DrawRectangle(pen, 0, 0, row.Width - 1, row.Height - 1);
+            };
+
+            var nameLabel = new Label
+            {
+                Text = item.Name ?? "",
+                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(10, 6, nameWidth, rowHeight - 12)
+            };
+            var detailLabel = new Label
+            {
+                Text = detailText,
+                Font = detailFont,
+                ForeColor = item.Matches == false ? Color.FromArgb(153, 27, 27) : Color.FromArgb(51, 65, 85),
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(10 + nameWidth + 4, 6, detailWidth, rowHeight - 12)
+            };
+            var badgeLabel = new Label
+            {
+                Text = item.Badge ?? "",
+                Font = new Font("Microsoft YaHei UI", 8f, FontStyle.Bold),
+                BackColor = badgeBg,
+                ForeColor = badgeFg,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Bounds = new Rectangle(width - badgeWidth - 10, (rowHeight - 22) / 2, badgeWidth, 22)
+            };
+
+            row.Controls.AddRange(new Control[] { nameLabel, detailLabel, badgeLabel });
+            return row;
+        }
+
+        private static bool TryReadTargetInputs(AntdUI.Input width, AntdUI.Input height, AntdUI.Input pages,
+            AntdUI.Label errorLabel, out SizeF? target, out int? pageCount)
+        {
+            target = null;
+            pageCount = null;
+
+            if (!string.IsNullOrWhiteSpace(width.Text) || !string.IsNullOrWhiteSpace(height.Text))
+            {
+                if (!PitStopFinishedSizeService.TryParseTarget(width.Text, height.Text, out SizeF size))
+                {
+                    errorLabel.Text = "请输入有效的宽度和高度（单位 mm）。";
+                    errorLabel.Visible = true;
+                    width.Focus();
+                    return false;
+                }
+                target = size;
+            }
+
+            if (!string.IsNullOrWhiteSpace(pages.Text))
+            {
+                if (!int.TryParse(pages.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) || count <= 0)
+                {
+                    errorLabel.Text = "目标页数须为正整数，也可以留空按号数和份数核对。";
+                    errorLabel.Visible = true;
+                    pages.Focus();
+                    return false;
+                }
+                pageCount = count;
+            }
+
+            return true;
         }
 
         private static AntdUI.Input SizeInput(string placeholder, float? value) => new AntdUI.Input

@@ -304,8 +304,16 @@ namespace WindowsFormsApp3.Tests.Services
                 WriteSnapshot(seq: 13, hasActiveDoc: true, filePath: @"D:\原稿\281 另一款.pdf");
                 Assert.Equal(AcrobatLinkedDocState.SwitchedOrSavedAs, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
 
-                // 5. 关闭所有文档 -> 判定为 Closed
-                WriteSnapshot(seq: 14, hasActiveDoc: false, filePath: "");
+                // 5. 切换到新建未保存文档（无完整 .pdf 路径）-> 也必须判定为 SwitchedOrSavedAs 防串稿
+                WriteSnapshot(seq: 14, hasActiveDoc: true, filePath: "");
+                Assert.Equal(AcrobatLinkedDocState.SwitchedOrSavedAs, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 6. 盘符路径使用正斜杠时仍正确归一到同一文件 -> 保持 Active
+                WriteSnapshot(seq: 15, hasActiveDoc: true, filePath: "D:/原稿/276 铭牌.pdf");
+                Assert.Equal(AcrobatLinkedDocState.Active, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 7. 关闭所有文档 -> 判定为 Closed
+                WriteSnapshot(seq: 16, hasActiveDoc: false, filePath: "");
                 Assert.Equal(AcrobatLinkedDocState.Closed, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
             }
             finally

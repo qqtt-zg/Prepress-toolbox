@@ -310,5 +310,123 @@ namespace WindowsFormsApp3.Tests.Services
             var result = PitStopSerialParserService.ParseSerial(text, tailWidth: 4, smartDiff: true);
             Assert.Equal(expectedPrefix, result.DetectedPrefix);
         }
+
+        [Fact]
+        public void ExcludesTemperatureRangesWithCelsiusSymbolAndSupportsSnAndInlinePoSerial()
+        {
+            string text = "温度范围：100-120 ℃\n温度：200-220°C\nPO NO.: 5199272-UK  S/N: AA0001-AA0050";
+            var result = PitStopSerialParserService.ParseSerial(text, tailWidth: 4, smartDiff: true);
+            Assert.NotNull(result.Selected);
+            Assert.Equal("AA0001", result.FirstCode);
+            Assert.Equal("AA0050", result.LastCode);
+            Assert.Equal("S/N: ", result.DetectedPrefix);
+
+            var snLabeled = PitStopSerialParserService.ParseSerial("SN: BB0011-BB0020", tailWidth: 4, smartDiff: true);
+            Assert.NotNull(snLabeled.Selected);
+            Assert.Equal("BB0011", snLabeled.FirstCode);
+            Assert.Equal("BB0020", snLabeled.LastCode);
+            Assert.Equal("SN: ", snLabeled.DetectedPrefix);
+
+            // 确保 SN0001-SN0050 这类以 SN 作为编码本身前缀的号码不会被误剥离
+            var snAsCode = PitStopSerialParserService.ParseSerial("SN0001-SN0050", tailWidth: 4, smartDiff: true);
+            Assert.NotNull(snAsCode.Selected);
+            Assert.Equal("SN0001", snAsCode.FirstCode);
+            Assert.Null(snAsCode.DetectedPrefix);
+        }
+
+        [Fact]
+        public void FindsCorrectSpanFontForSerialWithAlphanumericSuffixAcrossSpans()
+        {
+            var spans = new[]
+            {
+                new PitStopPdfTextSpan("Model 2025 ", new RectangleF(0.1f, 0.2f, 0.2f, 0.03f), "Impact", 12f),
+                new PitStopPdfTextSpan("S/N:GCP1040", new RectangleF(0.3f, 0.2f, 0.2f, 0.03f), "ArialMT", 6f),
+                new PitStopPdfTextSpan("3683V1", new RectangleF(0.5f, 0.2f, 0.15f, 0.03f), "ArialMT", 6f)
+            };
+            var lines = new[]
+            {
+                new PitStopPdfTextLine("Model 2025 S/N:GCP10403683V1", new RectangleF(0.1f, 0.2f, 0.55f, 0.03f), spans),
+                new PitStopPdfTextLine("更改内容：GCP10403683V1-GCP10403727V1", new RectangleF(0.1f, 0.6f, 0.6f, 0.03f))
+            };
+            var serial = PitStopSerialParserService.ParseSerial("更改内容：GCP10403683V1-GCP10403727V1", 4, true);
+
+            var style = PitStopSerialParserService.FindProductSerialStyle(lines, serial,
+                RectangleF.Empty, RectangleF.Empty, new[] { "更改内容" });
+
+            Assert.NotNull(style);
+            Assert.Equal("ArialMT", style.FontName);
+            Assert.Equal(6f, style.FontSizePt);
+        }
+
+        [Theory]
+        [InlineData("P.O.: 5199272-UK", "PO NO.: 5199272-UK，流水号：AA0001-AA0050", PitStopPoStatus.Consistent, true)]
+        [InlineData("PO NO.: 5199272-UK  S/N: AA0001", "PO号:5199272-UK；字体为Arial 18pt", PitStopPoStatus.Consistent, true)]
+        [InlineData("PO: 5199271-UK", "PO: 5199272-UK (新单)", PitStopPoStatus.Mismatch, true)]
+        [InlineData("POWER: 3000W\nPORT: 8080\nPOST: 12345", "更改内容：S/N: AA0001-AA0050", PitStopPoStatus.NotDetected, false)]
+        [InlineData("PO: NONE", "PO: N/A", PitStopPoStatus.NeedsReview, true)]
+        public void PoExtractionHandlesInlinePunctuationDotPrefixAndRejectsFalsePositives(
+            string body, string instructions, PitStopPoStatus expectedStatus, bool expectedHasPo)
+        {
+            var result = PitStopSerialParserService.ComparePo(body, instructions, regionsVerified: true);
+            Assert.Equal(expectedStatus, result.Status);
+            Assert.Equal(expectedHasPo, result.HasDetectedPo);
+        }
+
+        [Fact]
+        public void AnalyzePoHidesWhenAbsentAndAutoComparesWhenSplitAnchorsExist()
+        {
+            var anchors = new[] { "更改内容", "修改内容", "编辑内容" };
+
+            // 1. 全页无 PO（含干扰词 POWER/PORT）-> HasDetectedPo=false，界面应隐藏 PO 区
+            var noPoLines = new[]
+            {
+                new PitStopPdfTextLine("POWER: 220-240V 3000W", new RectangleF(0.1f, 0.2f, 0.4f, 0.03f)),
+                new PitStopPdfTextLine("更改内容：S/N: AA0001-AA0050", new RectangleF(0.1f, 0.6f, 0.5f, 0.03f))
+            };
+            var noPo = PitStopSerialParserService.AnalyzePo(noPoLines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.False(noPo.HasDetectedPo);
+            Assert.Equal(PitStopPoStatus.NotDetected, noPo.Status);
+
+            // 2. 自动分界：正文与更改说明 PO 一致 -> 无需手动框选直接判一致
+            var matchLines = new[]
+            {
+                new PitStopPdfTextLine("PO NO.: 5199272-UK", new RectangleF(0.1f, 0.2f, 0.4f, 0.03f)),
+                new PitStopPdfTextLine("更改内容：PO号: 5199272-UK，流水号 AA0001-AA0050", new RectangleF(0.1f, 0.6f, 0.6f, 0.03f))
+            };
+            var matched = PitStopSerialParserService.AnalyzePo(matchLines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(matched.HasDetectedPo);
+            Assert.True(matched.IsAutoSplit);
+            Assert.Equal(PitStopPoStatus.Consistent, matched.Status);
+
+            // 3. 自动分界：正文与说明 PO 冲突 -> 直接红灯告警
+            var mismatchLines = new[]
+            {
+                new PitStopPdfTextLine("PO NO.: 5199271-UK", new RectangleF(0.1f, 0.2f, 0.4f, 0.03f)),
+                new PitStopPdfTextLine("更改内容：PO: 5199272-UK", new RectangleF(0.1f, 0.6f, 0.5f, 0.03f))
+            };
+            var mismatched = PitStopSerialParserService.AnalyzePo(mismatchLines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(mismatched.HasDetectedPo);
+            Assert.Equal(PitStopPoStatus.Mismatch, mismatched.Status);
+
+            // 4. 自动分界：仅说明区读到 PO（例如正文 PO 已转曲）-> 提示单侧 PO
+            var singleLines = new[]
+            {
+                new PitStopPdfTextLine("MODEL: MGB-578", new RectangleF(0.1f, 0.2f, 0.4f, 0.03f)),
+                new PitStopPdfTextLine("更改内容：PO: 5199272-UK", new RectangleF(0.1f, 0.6f, 0.5f, 0.03f))
+            };
+            var single = PitStopSerialParserService.AnalyzePo(singleLines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(single.HasDetectedPo);
+            Assert.Equal(PitStopPoStatus.SingleSideOnly, single.Status);
+
+            // 5. 无明确分界线但存在 PO -> 绝不隐藏，保留 HasDetectedPo=true 提醒框选
+            var noAnchorLines = new[]
+            {
+                new PitStopPdfTextLine("PO NO.: 5199272-UK", new RectangleF(0.1f, 0.2f, 0.4f, 0.03f)),
+                new PitStopPdfTextLine("S/N: AA0001-AA0050", new RectangleF(0.1f, 0.4f, 0.4f, 0.03f))
+            };
+            var needsReview = PitStopSerialParserService.AnalyzePo(noAnchorLines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(needsReview.HasDetectedPo);
+            Assert.Equal(PitStopPoStatus.NeedsReview, needsReview.Status);
+        }
     }
 }

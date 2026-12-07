@@ -94,6 +94,42 @@ namespace WindowsFormsApp3.Tests.Services
             {
                 service?.Dispose();
                 Environment.SetEnvironmentVariable("CODEX_APPDATA_ROOT", originalRoot);
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void AtomicUpdateIsolatesConcurrentClonesAndDisposeCommitsPendingChanges()
+        {
+            string originalRoot = Environment.GetEnvironmentVariable("CODEX_APPDATA_ROOT");
+            string root = Path.Combine(Path.GetTempPath(), "PitStop-settings-dispose-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Environment.SetEnvironmentVariable("CODEX_APPDATA_ROOT", root);
+            ApplicationSettingsService service = null;
+            try
+            {
+                var logger = new FileLogger(Path.Combine(root, "test.log"));
+                service = new ApplicationSettingsService(logger);
+
+                var snapshot = service.PitStopSerialOptions;
+                snapshot.Left = 9999; // 修改外部副本不应直接污染内部存储
+                Assert.Null(service.PitStopSerialOptions.Left);
+
+                service.UpdatePitStopSerialOptions(o => { o.Enabled = true; o.Left = 320; o.Top = 180; });
+                // 不手动 CommitChanges，直接 Dispose 必须能安全落盘且不因定时器已释放而异常
+                service.Dispose();
+                service = null;
+
+                service = new ApplicationSettingsService(logger);
+                Assert.True(service.PitStopSerialOptions.Enabled);
+                Assert.Equal(320, service.PitStopSerialOptions.Left);
+                Assert.Equal(180, service.PitStopSerialOptions.Top);
+            }
+            finally
+            {
+                service?.Dispose();
+                Environment.SetEnvironmentVariable("CODEX_APPDATA_ROOT", originalRoot);
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
             }
         }
     }

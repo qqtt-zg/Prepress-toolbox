@@ -46,9 +46,12 @@ namespace WindowsFormsApp3.Services
                     {
                         var error = process.StandardError.ReadToEndAsync();
                         if (await Task.WhenAny(error, Task.Delay(TimeSpan.FromSeconds(4), token)).ConfigureAwait(false) != error)
+                        {
+                            token.ThrowIfCancellationRequested();
                             return page;
+                        }
                         token.ThrowIfCancellationRequested();
-                        if (!process.WaitForExit(100) || process.ExitCode != 0)
+                        if (!process.WaitForExit(500) || process.ExitCode != 0)
                             return page;
 
                         using (var stream = File.OpenRead(output))
@@ -63,6 +66,7 @@ namespace WindowsFormsApp3.Services
                         {
                             try { process.Kill(); }
                             catch (InvalidOperationException) { }
+                            catch (System.ComponentModel.Win32Exception) { }
                             process.WaitForExit(500);
                         }
                     }
@@ -103,18 +107,25 @@ namespace WindowsFormsApp3.Services
                     return expected;
 
                 var lines = new List<PitStopPdfTextLine>();
+                const float edgeTolerance = 0.05f;
                 foreach (var line in page.Descendants().Where(element => element.Name.LocalName == "line"))
                 {
                     if (!ReadNumber(line, "xMin", out float left) || !ReadNumber(line, "yMin", out float top) ||
                         !ReadNumber(line, "xMax", out float right) || !ReadNumber(line, "yMax", out float bottom) ||
-                        left < 0 || top < 0 || right > width || bottom > height || right <= left || bottom <= top)
+                        left < -edgeTolerance || top < -edgeTolerance || right > width + edgeTolerance ||
+                        bottom > height + edgeTolerance || right <= left || bottom <= top)
                         continue;
 
                     string text = string.Join(" ", line.Elements().Where(word => word.Name.LocalName == "word")
                         .Select(word => word.Value.Trim()));
                     if (!string.IsNullOrWhiteSpace(text) && text.IndexOf('\uFFFD') < 0)
-                        lines.Add(new PitStopPdfTextLine(text, RectangleF.FromLTRB(left / width, top / height,
-                            right / width, bottom / height)));
+                    {
+                        float normLeft = Math.Max(0f, Math.Min(1f, left / width));
+                        float normTop = Math.Max(0f, Math.Min(1f, top / height));
+                        float normRight = Math.Max(normLeft, Math.Min(1f, right / width));
+                        float normBottom = Math.Max(normTop, Math.Min(1f, bottom / height));
+                        lines.Add(new PitStopPdfTextLine(text, RectangleF.FromLTRB(normLeft, normTop, normRight, normBottom)));
+                    }
                 }
                 return new PitStopPdfPageText(expected.PageNumber, expected.TotalPages, expected.Size,
                     lines.OrderBy(line => line.Bounds.Top).ThenBy(line => line.Bounds.Left).ToArray(), true,

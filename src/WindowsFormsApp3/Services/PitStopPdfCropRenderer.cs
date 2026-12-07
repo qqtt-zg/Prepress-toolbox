@@ -1,10 +1,12 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using WindowsFormsApp3.Models;
+using WindowsFormsApp3.Utils;
 
 namespace WindowsFormsApp3.Services
 {
@@ -49,7 +51,15 @@ namespace WindowsFormsApp3.Services
                             throw new IOException("PDF 裁片渲染超时。");
                         }
                         token.ThrowIfCancellationRequested();
-                        await done.ConfigureAwait(false);
+                        string[] streams = await done.ConfigureAwait(false);
+                        process.WaitForExit(1000);
+                        if (!process.HasExited || process.ExitCode != 0 || !File.Exists(png))
+                        {
+                            string stderr = (streams[0] ?? "").Trim();
+                            if (!string.IsNullOrWhiteSpace(stderr))
+                                LogHelper.Warn("PitStop 裁片工具 stderr：" + stderr);
+                            throw new IOException("PDF 裁片渲染失败，请确认文件未损坏或未加密。");
+                        }
                         using (var rendered = new Bitmap(png))
                             return new Bitmap(rendered);
                     }
@@ -59,6 +69,8 @@ namespace WindowsFormsApp3.Services
                         {
                             try { process.Kill(); }
                             catch (InvalidOperationException) { }
+                            catch (Win32Exception) { }
+                            process.WaitForExit(500);
                         }
                     }
                 }
@@ -74,15 +86,18 @@ namespace WindowsFormsApp3.Services
         internal static Rectangle PixelArea(SizeF size, RectangleF area, int dpi)
         {
             if (area.Width <= 0 || area.Height <= 0 || area.Left < 0 || area.Top < 0 ||
+                area.Left >= 1f || area.Top >= 1f ||
                 area.Right > 1.0001f || area.Bottom > 1.0001f || size.Width <= 0 || size.Height <= 0)
                 throw new ArgumentException("请选择有效的 PDF 裁片范围。");
 
             double width = size.Width * dpi / 72d;
             double height = size.Height * dpi / 72d;
-            int left = checked((int)Math.Floor(area.Left * width));
-            int top = checked((int)Math.Floor(area.Top * height));
+            int left = checked((int)Math.Floor(Math.Min(area.Left, 1f) * width));
+            int top = checked((int)Math.Floor(Math.Min(area.Top, 1f) * height));
             int right = checked((int)Math.Ceiling(Math.Min(area.Right, 1f) * width));
             int bottom = checked((int)Math.Ceiling(Math.Min(area.Bottom, 1f) * height));
+            if (right <= left || bottom <= top)
+                throw new ArgumentException("请选择有效的 PDF 裁片范围。");
             if ((long)(right - left) * (bottom - top) > 24000000)
                 throw new IOException("裁片过大，请缩小到需要复核的文字区域。");
             return Rectangle.FromLTRB(left, top, right, bottom);

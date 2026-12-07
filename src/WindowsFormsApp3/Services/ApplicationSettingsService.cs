@@ -504,8 +504,39 @@ namespace WindowsFormsApp3.Services
 
         public PitStopSerialOptions PitStopSerialOptions
         {
-            get => _settings.PitStopSerialOptions ?? (_settings.PitStopSerialOptions = new PitStopSerialOptions());
-            set { _settings.PitStopSerialOptions = value ?? new PitStopSerialOptions(); MarkAsChanged(); }
+            get
+            {
+                lock (_lock)
+                {
+                    if (_settings.PitStopSerialOptions == null)
+                        _settings.PitStopSerialOptions = new PitStopSerialOptions();
+                    return _settings.PitStopSerialOptions.Clone();
+                }
+            }
+            set
+            {
+                lock (_lock)
+                {
+                    _settings.PitStopSerialOptions = (value ?? new PitStopSerialOptions()).Clone();
+                }
+                MarkAsChanged();
+            }
+        }
+
+        /// <summary>
+        /// 线程安全地原子更新 PitStop 助手配置，避免主线程与悬浮窗独立线程并发覆盖彼此字段。
+        /// </summary>
+        public void UpdatePitStopSerialOptions(Action<PitStopSerialOptions> updater)
+        {
+            if (updater == null)
+                return;
+            lock (_lock)
+            {
+                var current = (_settings.PitStopSerialOptions ?? new PitStopSerialOptions()).Clone();
+                updater(current);
+                _settings.PitStopSerialOptions = current;
+            }
+            MarkAsChanged();
         }
 
         /// <summary>
@@ -970,12 +1001,12 @@ namespace WindowsFormsApp3.Services
         public void Dispose()
         {
             _autoSaveTimer?.Stop();
-            _autoSaveTimer?.Dispose();
-            // 如果有待处理的更改，立即保存
+            // 先提交待保存更改，再释放定时器，避免 CommitChanges 内部访问已释放的 _autoSaveTimer。
             if (_hasPendingChanges)
             {
                 CommitChanges();
             }
+            _autoSaveTimer?.Dispose();
         }
 
         #region EventItems预设管理
@@ -1218,16 +1249,19 @@ namespace WindowsFormsApp3.Services
 
                     if (settingsFromDisk != null)
                     {
-                        // 同时重新加载基本属性，包括 Separator
-                        _settings.Separator = settingsFromDisk.Separator;
-                        _settings.Unit = settingsFromDisk.Unit;
-                        _settings.Material = settingsFromDisk.Material;
-                        _settings.TetBleedValues = settingsFromDisk.TetBleedValues;
-                        _settings.ToggleMinimizeHotkey = settingsFromDisk.ToggleMinimizeHotkey;
-                        _settings.PitStopSerialOptions = settingsFromDisk.PitStopSerialOptions;
-                        // ... existing code ...
-                        // ✅ 修复：也重新加载HideRadiusValue
-                        _settings.HideRadiusValue = settingsFromDisk.HideRadiusValue;
+                        lock (_lock)
+                        {
+                            // 同时重新加载基本属性，包括 Separator
+                            _settings.Separator = settingsFromDisk.Separator;
+                            _settings.Unit = settingsFromDisk.Unit;
+                            _settings.Material = settingsFromDisk.Material;
+                            _settings.TetBleedValues = settingsFromDisk.TetBleedValues;
+                            _settings.ToggleMinimizeHotkey = settingsFromDisk.ToggleMinimizeHotkey;
+                            _settings.PitStopSerialOptions = settingsFromDisk.PitStopSerialOptions?.Clone();
+                            // ... existing code ...
+                            // ✅ 修复：也重新加载HideRadiusValue
+                            _settings.HideRadiusValue = settingsFromDisk.HideRadiusValue;
+                        }
 
                         _logger.LogDebug($"[ReloadCustomSettings] 重新加载基本属性: Separator='{_settings.Separator}', Unit='{_settings.Unit}', Material='{_settings.Material}', HideRadiusValue={_settings.HideRadiusValue}");
                     }
@@ -1293,14 +1327,17 @@ namespace WindowsFormsApp3.Services
                         _settings.HideRadiusValue = settingsFromDisk.HideRadiusValue;
 
                         // 🔧 关键修复：重新加载窗口位置相关属性
-                        _settings.MaterialFormX = settingsFromDisk.MaterialFormX;
-                        _settings.PitStopSerialOptions = settingsFromDisk.PitStopSerialOptions;
-                        _settings.MaterialFormY = settingsFromDisk.MaterialFormY;
-                        _settings.MaterialFormWidth = settingsFromDisk.MaterialFormWidth;
-                        _settings.MaterialFormHeight = settingsFromDisk.MaterialFormHeight;
-                        _settings.MaterialFormMaximized = settingsFromDisk.MaterialFormMaximized;
-                        _settings.MaterialFormWindowState = settingsFromDisk.MaterialFormWindowState;
-                        _settings.MaterialFormPreviewExpanded = settingsFromDisk.MaterialFormPreviewExpanded;
+                        lock (_lock)
+                        {
+                            _settings.MaterialFormX = settingsFromDisk.MaterialFormX;
+                            _settings.PitStopSerialOptions = settingsFromDisk.PitStopSerialOptions?.Clone();
+                            _settings.MaterialFormY = settingsFromDisk.MaterialFormY;
+                            _settings.MaterialFormWidth = settingsFromDisk.MaterialFormWidth;
+                            _settings.MaterialFormHeight = settingsFromDisk.MaterialFormHeight;
+                            _settings.MaterialFormMaximized = settingsFromDisk.MaterialFormMaximized;
+                            _settings.MaterialFormWindowState = settingsFromDisk.MaterialFormWindowState;
+                            _settings.MaterialFormPreviewExpanded = settingsFromDisk.MaterialFormPreviewExpanded;
+                        }
                         _logger.LogDebug($"[ReloadAllSettings] 已重新加载窗口位置: X={_settings.MaterialFormX}, Y={_settings.MaterialFormY}, Width={_settings.MaterialFormWidth}, Height={_settings.MaterialFormHeight}, Maximized={_settings.MaterialFormMaximized}, PreviewExpanded={_settings.MaterialFormPreviewExpanded}");
 
                         // 重新加载CustomSettings

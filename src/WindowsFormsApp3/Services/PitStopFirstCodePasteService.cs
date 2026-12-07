@@ -109,46 +109,51 @@ namespace WindowsFormsApp3.Services
                 return PasteNativeSelection(code, target.Focus, IsCurrent, token);
 
             ValuePattern valuePattern = null;
-            if (element.TryGetCurrentPattern(ValuePattern.Pattern, out object pattern))
+            try
             {
-                valuePattern = (ValuePattern)pattern;
-                if (valuePattern.Current.IsReadOnly)
+                if (element.TryGetCurrentPattern(ValuePattern.Pattern, out object pattern))
                 {
-                    LogPasteDiagnostic(PitStopPasteResult.SelectionUnavailable, target, element, "value_pattern_readonly");
-                    return PitStopPasteResult.SelectionUnavailable;
-                }
-
-                if (TryReadSelection(element, valuePattern.Current.Value, out var selection))
-                {
-                    string replacement = ReplaceSelectedText(selection.Text, selection.Start, selection.End, code);
-                    token.ThrowIfCancellationRequested();
-                    if (!TryReadSelection(element, valuePattern.Current.Value, out var latest) || latest != selection ||
-                        !IsStillFocusedElement(element) || !IsCurrent())
+                    valuePattern = (ValuePattern)pattern;
+                    if (valuePattern.Current.IsReadOnly)
                     {
-                        LogPasteDiagnostic(PitStopPasteResult.TargetChanged, target, element, "selection_changed_before_setvalue");
-                        return PitStopPasteResult.TargetChanged;
+                        LogPasteDiagnostic(PitStopPasteResult.SelectionUnavailable, target, element, "value_pattern_readonly");
+                        return PitStopPasteResult.SelectionUnavailable;
                     }
 
-                    // 优先用 UIA SetValue 精准替换选区，保留前后文字且不触碰剪贴板。
-                    token.ThrowIfCancellationRequested();
-                    try
+                    string currentValue = valuePattern.Current.Value;
+                    if (TryReadSelection(element, currentValue, out var selection))
                     {
+                        string replacement = ReplaceSelectedText(selection.Text, selection.Start, selection.End, code);
+                        token.ThrowIfCancellationRequested();
+                        if (!TryReadSelection(element, valuePattern.Current.Value, out var latest) || latest != selection ||
+                            !IsStillFocusedElement(element) || !IsCurrent())
+                        {
+                            LogPasteDiagnostic(PitStopPasteResult.TargetChanged, target, element, "selection_changed_before_setvalue");
+                            return PitStopPasteResult.TargetChanged;
+                        }
+
+                        // 优先用 UIA SetValue 精准替换选区，保留前后文字且不触碰剪贴板。
+                        token.ThrowIfCancellationRequested();
                         valuePattern.SetValue(replacement);
                         return valuePattern.Current.Value == replacement
                             ? PitStopPasteResult.Pasted : PitStopPasteResult.Unverified;
                     }
-                    catch (ElementNotAvailableException)
-                    {
-                        return PitStopPasteResult.TargetChanged;
-                    }
-                    catch (COMException error) when (error.ErrorCode == unchecked((int)0x80070005))
-                    {
-                        return PitStopPasteResult.AccessDenied;
-                    }
-                    catch (COMException) { return PitStopPasteResult.Unverified; }
-                    catch (InvalidOperationException) { return PitStopPasteResult.Unverified; }
                 }
             }
+            catch (ElementNotAvailableException)
+            {
+                return PitStopPasteResult.TargetChanged;
+            }
+            catch (COMException error) when (error.ErrorCode == unchecked((int)0x80070005))
+            {
+                return PitStopPasteResult.AccessDenied;
+            }
+            catch (COMException)
+            {
+                // Qt 编辑器部分属性读取失败时，继续回退到 Unicode 键入路径。
+            }
+            catch (InvalidOperationException) { }
+            catch (NotSupportedException) { }
 
             // 只有尚未尝试写入的已识别编辑框才进入兼容路径。
             return PasteViaUnicodeInput(code, target, element, valuePattern, IsCurrent, token);
@@ -163,13 +168,7 @@ namespace WindowsFormsApp3.Services
         private static PitStopPasteResult PasteViaUnicodeInput(string code, (IntPtr Foreground, IntPtr Focus) target,
             AutomationElement element, ValuePattern valuePattern, Func<bool> isCurrent, CancellationToken token)
         {
-            string beforeValue = null;
-            if (valuePattern != null)
-            {
-                try { beforeValue = valuePattern.Current.Value; }
-                catch (ElementNotAvailableException) { }
-                catch (COMException) { }
-            }
+            string beforeValue = ReadUiaText(element, valuePattern);
 
             var inputs = new Input[code.Length * 2];
             int idx = 0;
@@ -213,20 +212,20 @@ namespace WindowsFormsApp3.Services
                 return PitStopPasteResult.Unverified;
             }
 
-            if (valuePattern != null)
+            // Qt 控件消费长串模拟键入可能需要超过 60ms，改为短间隔轮询验收，避免误报失败引发操作员二次重复粘贴。
+            if (beforeValue != null)
             {
-                Thread.Sleep(60);
-                try
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
-                    string afterValue = valuePattern.Current.Value;
+                    Thread.Sleep(35);
+                    token.ThrowIfCancellationRequested();
+                    string afterValue = ReadUiaText(element, valuePattern);
                     if (HasVerifiedUnicodeInsertion(beforeValue, afterValue, code))
                         return PitStopPasteResult.Pasted;
-
-                    LogPasteDiagnostic(PitStopPasteResult.Unverified, target, element, "sendinput_value_not_verified");
-                    return PitStopPasteResult.Unverified;
                 }
-                catch (ElementNotAvailableException) { }
-                catch (COMException) { }
+
+                LogPasteDiagnostic(PitStopPasteResult.Unverified, target, element, "sendinput_value_not_verified");
+                return PitStopPasteResult.Unverified;
             }
 
             return PitStopPasteResult.Unverified;
@@ -343,6 +342,29 @@ namespace WindowsFormsApp3.Services
             return success;
         }
 
+        private static string ReadUiaText(AutomationElement element, ValuePattern valuePattern)
+        {
+            if (valuePattern != null)
+            {
+                try { return valuePattern.Current.Value; }
+                catch (ElementNotAvailableException) { }
+                catch (COMException) { }
+                catch (InvalidOperationException) { }
+            }
+
+            try
+            {
+                if (element != null && element.TryGetCurrentPattern(TextPattern.Pattern, out object pattern))
+                    return ((TextPattern)pattern).DocumentRange?.GetText(MaximumEditorLength);
+            }
+            catch (ElementNotAvailableException) { }
+            catch (COMException) { }
+            catch (InvalidOperationException) { }
+            catch (NotSupportedException) { }
+
+            return null;
+        }
+
         private static bool TryReadSelection(AutomationElement element, string text,
             out (string Text, int Start, int End) selection)
         {
@@ -351,23 +373,31 @@ namespace WindowsFormsApp3.Services
                 return false;
             if (text.Length == 0)
                 return true;
-            if (text.Length >= MaximumEditorLength ||
-                !element.TryGetCurrentPattern(TextPattern.Pattern, out object pattern))
-                return false;
-            var document = (TextPattern)pattern;
-            var ranges = document.GetSelection();
-            if (ranges == null || ranges.Length != 1)
+            if (text.Length >= MaximumEditorLength)
                 return false;
 
-            var before = document.DocumentRange;
-            before.MoveEndpointByRange(TextPatternRangeEndpoint.End, ranges[0], TextPatternRangeEndpoint.Start);
-            var after = document.DocumentRange;
-            after.MoveEndpointByRange(TextPatternRangeEndpoint.Start, ranges[0], TextPatternRangeEndpoint.End);
-            string prefix = before.GetText(MaximumEditorLength);
-            string selected = ranges[0].GetText(MaximumEditorLength);
-            string suffix = after.GetText(MaximumEditorLength);
-            selection = (text, prefix.Length, prefix.Length + selected.Length);
-            return string.Equals(prefix + selected + suffix, text, StringComparison.Ordinal);
+            try
+            {
+                if (!element.TryGetCurrentPattern(TextPattern.Pattern, out object pattern))
+                    return false;
+                var document = (TextPattern)pattern;
+                var ranges = document.GetSelection();
+                if (ranges == null || ranges.Length != 1)
+                    return false;
+
+                var before = document.DocumentRange;
+                before.MoveEndpointByRange(TextPatternRangeEndpoint.End, ranges[0], TextPatternRangeEndpoint.Start);
+                var after = document.DocumentRange;
+                after.MoveEndpointByRange(TextPatternRangeEndpoint.Start, ranges[0], TextPatternRangeEndpoint.End);
+                string prefix = before.GetText(MaximumEditorLength);
+                string selected = ranges[0].GetText(MaximumEditorLength);
+                string suffix = after.GetText(MaximumEditorLength);
+                selection = (text, prefix.Length, prefix.Length + selected.Length);
+                return string.Equals(prefix + selected + suffix, text, StringComparison.Ordinal);
+            }
+            catch (COMException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (NotSupportedException) { return false; }
         }
 
         private static string ReplaceSelectedText(string text, int start, int end, string code) =>

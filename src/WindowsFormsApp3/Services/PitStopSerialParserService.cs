@@ -13,14 +13,19 @@ namespace WindowsFormsApp3.Services
     {
         private const string Code = @"[A-Z0-9]+(?:-[A-Z0-9]+)*";
         private const string RangeSeparator = @"(?:到|至|~|—)";
-        private const string PoLabel = @"(?<![A-Z0-9_])PO[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|号[ \t]*:?|:)";
+        private const string PoLabel = @"(?<![A-Z0-9_])P\.?[ \t]*O\.?[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|号[ \t]*:?|:)";
         private const string OtherField = @"(?:MODEL[ \t]+(?:NO\.?|NUMBER)|型号|尺寸|日期|数量|[A-Z][A-Z \t]{0,30})[ \t]*:";
-        private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S/N\.?)[ \t]*:?[ \t]*";
+        private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S/N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*";
         private const string SerialLabel =
             @"(?:(?:编辑内容|更改内容|修改内容)[ \t]*:[ \t]*)?(?:(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码)[ \t]*:?[ \t]*(?<prefix>" + InlineSerialPrefix + @")?|(?<prefix>" + InlineSerialPrefix + @"))";
         private static readonly Regex Po = Pattern(PoLabel);
         private static readonly Regex NextField = Pattern(PoLabel + "|" + OtherField);
-        private static readonly Regex PoValue = Pattern(@"^[A-Z0-9][A-Z0-9 /-]{1,23}[A-Z0-9]$");
+        // PO 值截断规则：遇到下一字段、流水号标签或常见分隔标点即止，避免吞掉同行后续说明导致漏检。
+        private static readonly Regex PoValueStop = Pattern(
+            PoLabel + "|" + OtherField + "|" + InlineSerialPrefix +
+            @"|(?:流水号|序列号|更改内容|修改内容|编辑内容|字体|字号|一式)|[,，;；。()（）]");
+        // 真实 PO 号至少包含一位数字，长度 3～25，排除 NONE / N/A / TBD 等纯英文占位词。
+        private static readonly Regex PoValue = Pattern(@"^(?=.*[0-9])[A-Z0-9][A-Z0-9 /-]{1,23}[A-Z0-9]$");
         private static readonly Regex Interference = Pattern("^(?:" + PoLabel + "|" + OtherField + ")");
         private static readonly Regex Serial = Pattern("^" + SerialLabel);
         private static readonly Regex TrailingInlinePrefix = Pattern(@"(?<![A-Z0-9_/-])(" + InlineSerialPrefix + @")$");
@@ -30,7 +35,8 @@ namespace WindowsFormsApp3.Services
             @")(?<last>" + Code + @")(?![A-Z0-9_/-])");
         private static readonly Regex ExplicitRange = Pattern(@"(?<![A-Z0-9_/-])(" + Code + @")[ \t]*" + RangeSeparator + @"[ \t]*(" + Code + @")(?![A-Z0-9_/-])");
         private static readonly Regex DashedRange = Pattern(@"(?<![A-Z0-9_/-])" + Code + @"(?:[ \t]*-[ \t]+" + Code + @"|[ \t]+-[ \t]*" + Code + @")?(?![A-Z0-9_/-])");
-        private static readonly Regex MeasurementUnitAfter = Pattern(@"^[ \t]*(?:V~?|VAC|VDC|HZ|W|KW|A|MA|MM|CM|KG|G|L|ML|℃|°C|°F)\b");
+        private static readonly Regex MeasurementUnitAfter = Pattern(@"^[ \t]*(?:(?:V~?|VAC|VDC|HZ|W|KW|A|MA|MM|CM|KG|G|L|ML)\b|(?:℃|°C|°F)(?![A-Z0-9]))");
+        private static readonly Regex EmbeddedSerialAnchor = Pattern(@"(?<![A-Z0-9_/-])(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码|" + InlineSerialPrefix + ")");
         private static readonly Regex SingleCode = Pattern("^" + Code + "$");
         private static readonly Regex SerialFragment = Pattern(@"\A" + Code +
             @"(?:-|[ \t]*" + RangeSeparator + @"[ \t]*(?:" + Code + @"-?)?)?\z");
@@ -63,7 +69,15 @@ namespace WindowsFormsApp3.Services
                 var labelMatch = Serial.Match(originalLine);
                 bool labeled = labelMatch.Success;
                 if (!labeled && Interference.IsMatch(originalLine))
-                    continue;
+                {
+                    // 同行前半段为 PO/型号等字段，后半段带有显式流水号/S/N 标签时，只截取后半段继续解析。
+                    var embedded = EmbeddedSerialAnchor.Match(originalLine);
+                    if (!embedded.Success || embedded.Index == 0)
+                        continue;
+                    originalLine = originalLine.Substring(embedded.Index).TrimStart();
+                    labelMatch = Serial.Match(originalLine);
+                    labeled = labelMatch.Success;
+                }
 
                 string linePrefix = NormalizeDetectedPrefix(labelMatch.Groups["prefix"].Value);
                 var remaining = new StringBuilder(originalLine);
@@ -227,7 +241,8 @@ namespace WindowsFormsApp3.Services
             var result = new PitStopPoResult
             {
                 BodyValues = left.Values,
-                InstructionValues = right.Values
+                InstructionValues = right.Values,
+                HasDetectedPo = left.HasLabel || right.HasLabel
             };
 
             if (!regionsVerified || left.Ambiguous || right.Ambiguous)
@@ -244,6 +259,86 @@ namespace WindowsFormsApp3.Services
                 result.Status = PitStopPoStatus.NotDetected;
 
             return result;
+        }
+
+        /// <summary>
+        /// 综合分析页面 PO：
+        /// 1. 已手动框选或有人工 OCR 时按双区严格比对；
+        /// 2. 未手动框选时先全页扫描是否存在 PO 标签：全页无 PO 则返回 HasDetectedPo=false 供界面隐藏；
+        /// 3. 全页存在 PO 时，若存在明确的正文/说明分界锚点则自动双区比对，否则保留 HasDetectedPo=true 提醒人工框选。
+        /// </summary>
+        public static PitStopPoResult AnalyzePo(
+            IReadOnlyList<PitStopPdfTextLine> lines,
+            RectangleF bodyRegion,
+            RectangleF instructionRegion,
+            IEnumerable<string> instructionAnchors,
+            string ocrBody = null,
+            string ocrInstructions = null)
+        {
+            lines ??= Array.Empty<PitStopPdfTextLine>();
+            bool hasManualSelection = (!bodyRegion.IsEmpty && !instructionRegion.IsEmpty) ||
+                ocrBody != null || ocrInstructions != null;
+
+            if (hasManualSelection)
+            {
+                bool regionsValid = !bodyRegion.IsEmpty && !instructionRegion.IsEmpty &&
+                    !bodyRegion.IntersectsWith(instructionRegion) &&
+                    lines.All(line => (!bodyRegion.IntersectsWith(line.Bounds) || bodyRegion.Contains(line.Bounds)) &&
+                                      (!instructionRegion.IntersectsWith(line.Bounds) || instructionRegion.Contains(line.Bounds)));
+                string bodyText = ocrBody ?? string.Join("\n", lines.Where(line => bodyRegion.Contains(line.Bounds)).Select(line => line.Text));
+                string instText = ocrInstructions ?? string.Join("\n", lines.Where(line => instructionRegion.Contains(line.Bounds)).Select(line => line.Text));
+                return ComparePo(bodyText, instText, regionsValid);
+            }
+
+            // 未手动框选：先检查整页是否确实出现任何 PO 标签，避免对无 PO 稿件产生干扰。
+            string fullText = string.Join("\n", lines.Select(line => line.Text));
+            var fullScan = ReadPo(fullText);
+            if (!fullScan.HasLabel)
+            {
+                return new PitStopPoResult
+                {
+                    Status = PitStopPoStatus.NotDetected,
+                    BodyValues = Array.Empty<string>(),
+                    InstructionValues = Array.Empty<string>(),
+                    HasDetectedPo = false
+                };
+            }
+
+            // 全页检出了 PO：若存在明确的更改说明分界线，自动按上下双区比对。
+            float anchorTop = 0f;
+            if (instructionAnchors != null)
+            {
+                string[] anchors = instructionAnchors.Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
+                if (anchors.Length > 0)
+                {
+                    anchorTop = lines
+                        .Where(line => anchors.Any(keyword => line.Text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
+                        .Select(line => line.Bounds.Top)
+                        .DefaultIfEmpty(0f)
+                        .Min();
+                }
+            }
+
+            if (anchorTop > 0.15f)
+            {
+                const float tolerance = 0.01f;
+                var bodyLines = lines.Where(line => line.Bounds.Bottom <= anchorTop + tolerance).Select(line => line.Text);
+                var instLines = lines.Where(line => line.Bounds.Bottom > anchorTop + tolerance).Select(line => line.Text);
+                var compared = ComparePo(string.Join("\n", bodyLines), string.Join("\n", instLines), regionsVerified: true);
+                compared.HasDetectedPo = true;
+                compared.IsAutoSplit = true;
+                return compared;
+            }
+
+            // 页面有 PO 但无明确上下分界线：宁可提醒不漏检，要求人工框选核对。
+            return new PitStopPoResult
+            {
+                Status = PitStopPoStatus.NeedsReview,
+                BodyValues = Array.Empty<string>(),
+                InstructionValues = fullScan.Values,
+                HasDetectedPo = true,
+                IsAutoSplit = false
+            };
         }
 
         public static bool CanAutoCopy(bool enabled, bool sourceVerified, bool pageMappingConfirmed,
@@ -563,7 +658,12 @@ namespace WindowsFormsApp3.Services
 
         private static PitStopPdfTextSpan FindBestSpanForToken(IReadOnlyList<PitStopPdfTextSpan> spans, string tokenUpper)
         {
-            PitStopPdfTextSpan fallback = null;
+            // 提取流水号中最后一段连续数字（兼容带非数字后缀如 3683V1，避免倒取只得到 "1"）。
+            string lastDigitRun = ExtractLastMultiDigitRun(tokenUpper);
+            PitStopPdfTextSpan bestDigitMatch = null;
+            PitStopPdfTextSpan bestOverlap = null;
+            int bestOverlapLength = 0;
+
             foreach (var span in spans)
             {
                 if (string.IsNullOrWhiteSpace(span.Text))
@@ -572,32 +672,82 @@ namespace WindowsFormsApp3.Services
                 if (spanNorm.Contains(tokenUpper))
                     return span;
 
-                // 若流水号跨越多个 Span（例如固定前缀与末尾数字分属不同 Span），优先取包含尾部数字的 Span
-                string tailDigits = new string(tokenUpper.Reverse().TakeWhile(IsDigit).Reverse().ToArray());
-                if (tailDigits.Length >= 2 && spanNorm.Contains(tailDigits))
-                    fallback = span;
-                else if (fallback == null && spanNorm.Any(IsDigit))
-                    fallback = span;
+                if (lastDigitRun.Length >= 2 && spanNorm.Contains(lastDigitRun))
+                {
+                    bestDigitMatch = span;
+                }
+                else if (bestDigitMatch == null)
+                {
+                    int overlap = LongestTokenOverlap(spanNorm, tokenUpper);
+                    if (overlap > bestOverlapLength)
+                    {
+                        bestOverlapLength = overlap;
+                        bestOverlap = span;
+                    }
+                }
             }
-            return fallback ?? spans.LastOrDefault(s => !string.IsNullOrWhiteSpace(s.FontName) || s.FontSizePt.HasValue);
+
+            return bestDigitMatch ?? bestOverlap ?? spans.LastOrDefault(s => !string.IsNullOrWhiteSpace(s.FontName) || s.FontSizePt.HasValue);
         }
 
-        private static (IReadOnlyList<string> Values, bool Ambiguous) ReadPo(string text)
+        private static string ExtractLastMultiDigitRun(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return "";
+            int end = text.Length - 1;
+            while (end >= 0)
+            {
+                while (end >= 0 && !IsDigit(text[end]))
+                    end--;
+                if (end < 0)
+                    return "";
+                int start = end;
+                while (start > 0 && IsDigit(text[start - 1]))
+                    start--;
+                int length = end - start + 1;
+                if (length >= 2)
+                    return text.Substring(start, length);
+                end = start - 1;
+            }
+            return "";
+        }
+
+        private static int LongestTokenOverlap(string spanNorm, string tokenUpper)
+        {
+            int best = 0;
+            for (int i = 0; i < spanNorm.Length; i++)
+            {
+                for (int j = 0; j < tokenUpper.Length; j++)
+                {
+                    int len = 0;
+                    while (i + len < spanNorm.Length && j + len < tokenUpper.Length &&
+                           spanNorm[i + len] == tokenUpper[j + len])
+                        len++;
+                    if (len > best)
+                        best = len;
+                }
+            }
+            return best >= 2 ? best : 0;
+        }
+
+        private static (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) ReadPo(string text)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             bool malformed = false;
+            bool hasLabel = false;
             string[] lines = Lines(text ?? "");
             for (int index = 0; index < lines.Length; index++)
             {
                 string line = NormalizeWidth(lines[index]);
                 foreach (Match label in Po.Matches(line))
                 {
+                    hasLabel = true;
                     int start = label.Index + label.Length;
-                    var field = NextField.Match(line, start);
+                    var field = PoValueStop.Match(line, start);
                     int end = field.Success ? field.Index : line.Length;
                     string actual = lines[index].Substring(start, end - start).Trim();
                     if (!field.Success && actual.Length == 0 && index + 1 < lines.Length &&
-                        !NextField.IsMatch(NormalizeWidth(lines[index + 1])))
+                        !PoValueStop.IsMatch(NormalizeWidth(lines[index + 1])))
                         actual = lines[index + 1].Trim();
 
                     string canonical = NormalizeWidth(actual);
@@ -607,7 +757,7 @@ namespace WindowsFormsApp3.Services
                         values.Add(canonical.ToUpperInvariant(), actual);
                 }
             }
-            return (values.Values.ToArray(), malformed || values.Count > 1);
+            return (values.Values.ToArray(), malformed || values.Count > 1, hasLabel);
         }
 
         private static void AddRange(string first, string last, HashSet<(string First, string Last)> ranges,

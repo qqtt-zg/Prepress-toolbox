@@ -18,6 +18,7 @@ using PdfRectangle = iText.Kernel.Geom.Rectangle;
 
 namespace WindowsFormsApp3.Tests.Services
 {
+    [Collection("AppSettingsSerial")]
     public sealed class PitStopFinishedSizeServiceTests
     {
         [Theory]
@@ -94,60 +95,56 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [UIFact]
-        public async Task SavedSizeUpdatesFromTheSameFileWithoutRefreshingTheJob()
+        public async Task SavedSizeUpdatesSilentlyAndOnlyAlertsWhenMismatched()
         {
             string original = TempPdf();
             string replacement = TempPdf();
+            var alerts = new System.Collections.Generic.List<(string Title, string Banner, string Details)>();
             using var view = new PitStopSerialFloatingForm();
-            using var presenter = new PitStopSerialPresenter(view, _ => { });
-            var size = Assert.Single(view.Controls.Find("PitStopFinishedSize", true));
-            var click = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                showFinishedSizeAlert: (title, banner, details, expected, manualPages) =>
+                {
+                    alerts.Add((title, banner, details));
+                    return (false, expected, manualPages);
+                });
+            // 主悬浮窗不再显示核对按钮
+            Assert.Empty(view.Controls.Find("PitStopFinishedSize", true));
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(PitStopSerialPresenter);
             try
             {
                 WritePage(original);
                 await presenter.OpenPathAsync(original, 1);
-                using (var timer = new System.Windows.Forms.Timer { Interval = 20 })
-                {
-                    var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    timer.Tick += (_, _) =>
-                    {
-                        var form = Application.OpenForms.OfType<PitStopFinishedSizeForm>().FirstOrDefault();
-                        if (form == null)
-                            return;
-                        timer.Stop();
-                        form.Controls.Find("PitStopTargetWidth", true).Single().Text = "28";
-                        form.Controls.Find("PitStopTargetHeight", true).Single().Text = "5";
-                        click.Invoke(form.Controls.Find("PitStopApplySize", true).Single(), new object[] { EventArgs.Empty });
-                        applied.TrySetResult(true);
-                    };
-                    timer.Start();
-                    click.Invoke(size, new object[] { EventArgs.Empty });
-                    Assert.Same(applied.Task, await Task.WhenAny(applied.Task, Task.Delay(3000)));
-                    await Task.Yield();
-                }
-                Assert.Equal("尺寸待核", size.Text);
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(28, 5));
+                type.GetField("_manualSizeTarget", flags).SetValue(presenter, true);
+                type.GetMethod("UpdateFinishedSizeStatus", flags).Invoke(presenter, null);
+                type.GetMethod("UpdateWatchTimerState", flags).Invoke(presenter, null);
+                Assert.Equal("尺寸待核", view.LastFinishedSizeLabel);
+                Assert.Empty(alerts);
 
                 view.Show();
                 Assert.True(view.Visible && view.CanCheckFinishedSize);
                 WritePage(replacement, 28, 5);
                 File.Replace(replacement, original, null);
-                var deadline = DateTime.UtcNow.AddSeconds(4);
-                while (size.Text != "尺寸一致" && DateTime.UtcNow < deadline)
-                {
-                    Application.DoEvents();
-                    await Task.Delay(25);
-                }
-                Assert.Equal("尺寸一致", size.Text);
+                await WaitForStatusAsync(view, "尺寸一致");
+                Assert.Empty(alerts);
                 view.Hide();
 
-                foreach (var sample in new[] { (31f, 8f, "出血合格"), (32f, 9f, "出血合格"), (31f, 9f, "尺寸不符") })
+                foreach (var sample in new[] { (31f, 8f, "出血合格", 0), (32f, 9f, "出血合格", 0), (31f, 9f, "尺寸不符", 1) })
                 {
                     WritePage(replacement, sample.Item1, sample.Item2);
                     File.Replace(replacement, original, null);
                     await presenter.RecheckSavedSizeAsync();
                     await presenter.RecheckSavedSizeAsync();
-                    Assert.Equal(sample.Item3, size.Text);
+                    Assert.Equal(sample.Item3, view.LastFinishedSizeLabel);
+                    Assert.Equal(sample.Item4, alerts.Count);
                 }
+
+                // 同一版本同一异常再次刷新不应重复弹窗骚扰
+                await presenter.RecheckSavedSizeAsync(force: true);
+                Assert.Single(alerts);
+                Assert.Contains("尺寸不符", alerts[0].Title);
             }
             finally
             {
@@ -157,34 +154,46 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [UIFact]
-        public async Task SavedPageCountUsesTheSerialRangeAndRetainsItWhenTheOriginalTextIsGone()
+        public async Task SavedPageCountChecksSilentlyAndAlertsOnMismatchOnly()
         {
             string original = TempPdf();
             string replacement = TempPdf();
+            var alerts = new System.Collections.Generic.List<(string Title, string Banner, string Details)>();
             using var view = new PitStopSerialFloatingForm();
-            using var presenter = new PitStopSerialPresenter(view, _ => { }, checkLinkedDocumentState: (_, _) => AcrobatLinkedDocState.Active);
-            var check = Assert.Single(view.Controls.Find("PitStopFinishedSize", true));
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                checkLinkedDocumentState: (_, _) => AcrobatLinkedDocState.Active,
+                showFinishedSizeAlert: (title, banner, details, expected, manualPages) =>
+                {
+                    alerts.Add((title, banner, details));
+                    return (false, expected, manualPages);
+                });
             try
             {
                 WritePage(original, serialText: "SERIAL: AA0051-AA0053");
                 await presenter.OpenPathAsync(original, 1);
-                Assert.Equal("页数待核", check.Text);
+                Assert.Equal("页数待核", view.LastFinishedSizeLabel);
+                Assert.Empty(alerts);
                 view.Show();
 
-                WritePage(replacement, pages: 2);
+                // 仅生成 2 页且末页尾码错误 -> 触发异常告警
+                WritePage(replacement, pages: 2, firstPageText: "AA0051", lastPageText: "AA0052");
                 File.Replace(replacement, original, null);
-                await WaitForStatusAsync(check, "页数不符");
+                await WaitForStatusAsync(view, "页数、首尾码不符");
+                Assert.Single(alerts);
+                Assert.Contains("页数、首尾码不符", alerts[0].Title);
 
-                WritePage(replacement, pages: 3);
+                // 修正为 3 页且首尾码一致 -> 静默通过，不再触发新弹窗
+                WritePage(replacement, pages: 3, firstPageText: "AA0051", lastPageText: "AA0053");
                 File.Replace(replacement, original, null);
-                await WaitForStatusAsync(check, "页数一致");
+                await WaitForStatusAsync(view, "核对通过");
+                Assert.Single(alerts);
 
                 await presenter.OpenPathAsync(original, 1);
-                Assert.Equal("页数一致", check.Text);
+                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
 
                 WritePage(replacement, pages: 2);
                 await presenter.OpenPathAsync(replacement, 1);
-                Assert.Equal("尺寸待核", check.Text);
+                Assert.Equal("尺寸待核", view.LastFinishedSizeLabel);
             }
             finally
             {
@@ -194,9 +203,11 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [StaFact]
-        public void PageCountOverrideWorksWithoutSettingDimensions()
+        public void PageCountOverrideWorksWithoutSettingDimensionsAndValidationPreservesSummary()
         {
             using var form = new PitStopFinishedSizeForm("页数 预期 48 页", expected: null, manualPages: null);
+            var summary = Assert.Single(form.Controls.Find("PitStopSizeSummary", true));
+            var error = Assert.Single(form.Controls.Find("PitStopSizeError", true));
             var pages = Assert.Single(form.Controls.Find("PitStopTargetPages", true));
             var apply = Assert.Single(form.Controls.Find("PitStopApplySize", true));
             var click = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -204,6 +215,8 @@ namespace WindowsFormsApp3.Tests.Services
             pages.Text = "0";
             click.Invoke(apply, new object[] { EventArgs.Empty });
             Assert.Equal(DialogResult.None, form.DialogResult);
+            Assert.Contains("页数 预期 48 页", summary.Text);
+            Assert.Contains("正整数", error.Text);
 
             pages.Text = "96";
             click.Invoke(apply, new object[] { EventArgs.Empty });
@@ -217,9 +230,15 @@ namespace WindowsFormsApp3.Tests.Services
         {
             string original = TempPdf();
             string replacement = TempPdf();
+            var alerts = new System.Collections.Generic.List<string>();
             using var view = new PitStopSerialFloatingForm();
-            using var presenter = new PitStopSerialPresenter(view, _ => { }, checkLinkedDocumentState: (_, _) => AcrobatLinkedDocState.Active);
-            var check = Assert.Single(view.Controls.Find("PitStopFinishedSize", true));
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                checkLinkedDocumentState: (_, _) => AcrobatLinkedDocState.Active,
+                showFinishedSizeAlert: (title, _, __, expected, manualPages) =>
+                {
+                    alerts.Add(title);
+                    return (false, expected, manualPages);
+                });
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var type = typeof(PitStopSerialPresenter);
             try
@@ -232,30 +251,34 @@ namespace WindowsFormsApp3.Tests.Services
                     .Invoke(presenter, new object[] { null });
                 Assert.Contains("允许 60 或 120 页", Details());
 
-                async Task SaveAsync(int pages)
+                async Task SaveAsync(int pages, string firstText = "AA0001", string lastText = "AA0060")
                 {
-                    WritePage(replacement, pages: pages);
+                    WritePage(replacement, pages: pages, firstPageText: firstText, lastPageText: lastText);
                     File.Replace(replacement, original, null);
                     await presenter.RecheckSavedSizeAsync();
                     await presenter.RecheckSavedSizeAsync();
                 }
 
                 await SaveAsync(120);
-                Assert.Equal("页数一致", check.Text);
+                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
+                Assert.Empty(alerts);
                 Assert.Contains("每号 2 页", Details());
                 await presenter.OpenPathAsync(original, 1);
                 Assert.Contains("每号 2 页", Details());
 
                 await SaveAsync(60);
-                Assert.Equal("页数一致", check.Text);
+                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
+                Assert.Empty(alerts);
                 Assert.Contains("每号 1 页", Details());
 
                 await SaveAsync(119);
-                Assert.Equal("页数不符", check.Text);
+                Assert.Equal("页数不符", view.LastFinishedSizeLabel);
+                Assert.Single(alerts);
 
                 type.GetField("_manualTargetPages", flags).SetValue(presenter, 120);
                 await SaveAsync(60);
-                Assert.Equal("页数不符", check.Text);
+                Assert.Equal("页数不符", view.LastFinishedSizeLabel);
+                Assert.Equal(2, alerts.Count);
                 Assert.Contains("预期 120 页（手动）", Details());
             }
             finally
@@ -265,35 +288,223 @@ namespace WindowsFormsApp3.Tests.Services
             }
         }
 
-        private static async Task WaitForStatusAsync(Control button, string expected)
+        private static async Task WaitForStatusAsync(PitStopSerialFloatingForm view, string expected)
         {
             var deadline = DateTime.UtcNow.AddSeconds(4);
-            while (button.Text != expected && DateTime.UtcNow < deadline)
+            while (view.LastFinishedSizeLabel != expected && DateTime.UtcNow < deadline)
             {
                 Application.DoEvents();
                 await Task.Delay(25);
             }
-            Assert.Equal(expected, button.Text);
+            Assert.Equal(expected, view.LastFinishedSizeLabel);
+        }
+
+        [Fact]
+        public void SerialBoundsVerificationDetectsMatchesMismatchesOutlinedAndBoundaryCollisions()
+        {
+            // 1. 正常匹配（含全角/空格差异）
+            var ok = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "S/N： AA0001" }, new[] { "S/N:AA0050" }, 50, "S/N:AA0001", "S/N:AA0050");
+            Assert.True(ok.Matches);
+            Assert.Equal("首尾一致", ok.Badge);
+
+            // 2. 边界防误判：AA00010 不应算匹配 AA0001
+            var boundaryFail = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "AA00010" }, new[] { "AA0050" }, 50, "AA0001", "AA0050");
+            Assert.False(boundaryFail.Matches);
+            Assert.Equal("首码不符", boundaryFail.Badge);
+
+            // 3. 尾码偏移错 1
+            var tailFail = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "AA0001" }, new[] { "AA0049" }, 50, "AA0001", "AA0050");
+            Assert.False(tailFail.Matches);
+            Assert.Equal("尾码不符", tailFail.Badge);
+
+            // 4. 文字已转曲（无文字层）-> 默认提醒人工复核
+            var outlined = PitStopSavedPdfVerifyService.EvaluatePages(
+                Array.Empty<string>(), Array.Empty<string>(), 50, "AA0001", "AA0050");
+            Assert.False(outlined.Matches);
+            Assert.True(outlined.IsLikelyOutlined);
+            Assert.Equal("未读到文字", outlined.Badge);
+
+            // 5. 第 1 页残留原稿起止说明（同时包含首码与尾码）-> 判不符
+            var staleRange = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "更改内容：AA0001-AA0050" }, new[] { "AA0050" }, 50, "AA0001", "AA0050");
+            Assert.False(staleRange.Matches);
+            Assert.True(staleRange.FirstPageContainsLast);
+        }
+
+        [UIFact]
+        public async Task BackupIsCreatedOnFirstReadRestoredOnErrorAndCleanedImmediatelyWhenAllPass()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStop-backup-test-" + Guid.NewGuid().ToString("N"));
+            string backupDir = Path.Combine(tempRoot, "backups");
+            string logDir = Path.Combine(tempRoot, "logs");
+            string original = Path.Combine(tempRoot, "276 铭牌.pdf");
+            string replacement = Path.Combine(tempRoot, "temp-replace.pdf");
+            Directory.CreateDirectory(tempRoot);
+
+            var backupService = new PitStopBackupService(backupDir, logDir);
+            var alerts = new System.Collections.Generic.List<string>();
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                checkLinkedDocumentState: (_, _) => AcrobatLinkedDocState.Active,
+                showFinishedSizeAlert: (title, _, __, expected, manualPages) =>
+                {
+                    alerts.Add(title);
+                    return (false, expected, manualPages);
+                },
+                backupService: backupService);
+
+            try
+            {
+                WritePage(original, widthMm: 28, heightMm: 5, pages: 1, serialText: "SERIAL: AA0051-AA0053");
+                byte[] originalBytes = File.ReadAllBytes(original);
+
+                await presenter.OpenPathAsync(original, 1);
+                string backupPath = presenter.CurrentBackupPath;
+                Assert.False(string.IsNullOrEmpty(backupPath));
+                Assert.True(File.Exists(backupPath));
+                Assert.StartsWith("[原稿备份]_", Path.GetFileName(backupPath));
+
+                // 模拟保存出一个尾码错误的 3 页文件 -> 触发告警且保留原稿备份
+                WritePage(replacement, widthMm: 28, heightMm: 5, pages: 3, firstPageText: "AA0051", lastPageText: "AA0052");
+                File.Replace(replacement, original, null);
+                await presenter.RecheckSavedSizeAsync();
+                await presenter.RecheckSavedSizeAsync();
+                Assert.Single(alerts);
+                Assert.Contains("尾码不符", alerts[0]);
+                Assert.True(File.Exists(backupPath));
+
+                // 1) 若目标文件被独占锁定 -> 替换失败且备份不丢失
+                using (var lockStream = new FileStream(original, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var lockedOutcome = presenter.RestoreFromOriginalBackup(original);
+                    Assert.False(lockedOutcome.Success);
+                    Assert.Contains("占用", lockedOutcome.Message);
+                    Assert.True(File.Exists(backupPath));
+                }
+
+                // 2) 解锁后用备份替换原文件 -> 文件内容完整恢复为最初原稿
+                var restoreOutcome = presenter.RestoreFromOriginalBackup(original);
+                Assert.True(restoreOutcome.Success);
+                Assert.Equal(originalBytes, File.ReadAllBytes(original));
+                Assert.True(File.Exists(backupPath)); // 撤回后仍保留备份以便下一轮修改
+
+                // 3) 导出人工审核异议调试日志 -> 生成完整 JSON
+                var logOutcome = presenter.ExportVerificationDisputeLog(
+                    "尾码其实正确，怀疑字体编码问题", "测试标题", "测试横幅", "测试摘要", true, true, false);
+                Assert.True(logOutcome.Success);
+                Assert.True(File.Exists(logOutcome.LogPath));
+                string logJson = File.ReadAllText(logOutcome.LogPath);
+                Assert.Contains("尾码其实正确", logJson);
+                Assert.Contains("AA0051", logJson);
+                Assert.Contains("AA0053", logJson);
+
+                // 4) 最终保存正确版本（3 页且首尾码正确）-> 全部核对通过，备份文件立即被清理！
+                WritePage(replacement, widthMm: 28, heightMm: 5, pages: 3, firstPageText: "AA0051", lastPageText: "AA0053");
+                File.Replace(replacement, original, null);
+                await presenter.RecheckSavedSizeAsync();
+                await presenter.RecheckSavedSizeAsync();
+                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
+                Assert.Single(alerts);
+                Assert.Null(presenter.CurrentBackupPath);
+                Assert.False(File.Exists(backupPath));
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        [StaFact]
+        public void SchemeAAlertDialogKeepsOpenWithoutTopMostOnReviewClosesOnRestoreAndExportsDisputeLog()
+        {
+            string tempBackup = Path.Combine(Path.GetTempPath(), "PitStop-alert-bk-" + Guid.NewGuid().ToString("N") + ".pdf");
+            File.WriteAllText(tempBackup, "dummy");
+            bool openedModified = false;
+            bool openedBoth = false;
+            string capturedNote = null;
+            var click = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            try
+            {
+                var context = new PitStopVerificationAlertContext
+                {
+                    Title = "PitStop 核对异常 - 尾码不符",
+                    Banner = "检测到已保存 PDF 尾码不符，请核对！",
+                    FileName = "276 铭牌.pdf",
+                    ModifiedPdfPath = tempBackup,
+                    BackupPdfPath = tempBackup,
+                    CheckItems = new[]
+                    {
+                        new PitStopCheckItemResult { Name = "成品尺寸", Badge = "尺寸一致", Detail = "70×40 mm", Matches = true },
+                        new PitStopCheckItemResult { Name = "文档页数", Badge = "页数一致", Detail = "45 页", Matches = true },
+                        new PitStopCheckItemResult { Name = "首尾流水号", Badge = "尾码不符", Detail = "尾码错 1", Matches = false }
+                    },
+                    OpenModified = () => { openedModified = true; return (true, null); },
+                    OpenBoth = () => { openedBoth = true; return (true, null); },
+                    RestoreBackup = () => (true, "ok"),
+                    ExportDisputeLog = note => { capturedNote = note; return (true, tempBackup, "ok"); }
+                };
+
+                using var form = new PitStopFinishedSizeForm(context);
+                form.Show();
+                Assert.True(form.TopMost);
+
+                // 点「打开修改后文件」：不关闭窗口，但自动取消置顶不挡 Acrobat
+                click.Invoke(Assert.Single(form.Controls.Find("PitStopOpenModified", true)), new object[] { EventArgs.Empty });
+                Assert.True(openedModified);
+                Assert.True(form.Visible);
+                Assert.False(form.TopMost);
+
+                // 点「打开两者人工审核」：仍不关闭
+                click.Invoke(Assert.Single(form.Controls.Find("PitStopOpenBoth", true)), new object[] { EventArgs.Empty });
+                Assert.True(openedBoth);
+                Assert.True(form.Visible);
+
+                // 展开并点击「生成调试日志」
+                click.Invoke(Assert.Single(form.Controls.Find("PitStopDisputeLogToggle", true)), new object[] { EventArgs.Empty });
+                Assert.Single(form.Controls.Find("PitStopDisputeNote", true)).Text = "字体已转曲但人工确认无误";
+                click.Invoke(Assert.Single(form.Controls.Find("PitStopExportDisputeLog", true)), new object[] { EventArgs.Empty });
+                Assert.Equal("字体已转曲但人工确认无误", capturedNote);
+
+                // 点「用备份替换原文件」-> 展开确认条 -> 点「确认替换」-> 替换成功自动关闭弹窗
+                click.Invoke(Assert.Single(form.Controls.Find("PitStopRestoreBackup", true)), new object[] { EventArgs.Empty });
+                click.Invoke(Assert.Single(form.Controls.Find("PitStopConfirmRestore", true)), new object[] { EventArgs.Empty });
+                Assert.True(form.RestoredFromBackup);
+                Assert.False(form.Visible);
+            }
+            finally
+            {
+                try { if (File.Exists(tempBackup)) File.Delete(tempBackup); } catch { }
+            }
         }
 
         private static string TempPdf() => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".pdf");
 
         private static void WritePage(string path, float widthMm = 0, float heightMm = 0,
-            int pages = 1, string serialText = null)
+            int pages = 1, string serialText = null, string firstPageText = null, string lastPageText = null)
         {
             using var pdf = new PdfDocument(new PdfWriter(path));
+            var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
             var page = pdf.AddNewPage(new PageSize(200, 100));
             if (widthMm > 0 && heightMm > 0)
                 page.SetTrimBox(new PdfRectangle(0, 0, widthMm * 72 / 25.4f, heightMm * 72 / 25.4f));
             else
                 page.GetPdfObject().Remove(PdfName.TrimBox);
-            if (serialText != null)
+            string p1Text = firstPageText ?? serialText;
+            if (p1Text != null)
             {
-                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
-                new PdfCanvas(page).BeginText().SetFontAndSize(font, 10).MoveText(20, 50).ShowText(serialText).EndText();
+                new PdfCanvas(page).BeginText().SetFontAndSize(font, 10).MoveText(20, 50).ShowText(p1Text).EndText();
             }
             for (int index = 1; index < pages; index++)
-                pdf.AddNewPage(new PageSize(200, 100));
+            {
+                var nextPage = pdf.AddNewPage(new PageSize(200, 100));
+                if (index == pages - 1 && lastPageText != null)
+                {
+                    new PdfCanvas(nextPage).BeginText().SetFontAndSize(font, 10).MoveText(20, 50).ShowText(lastPageText).EndText();
+                }
+            }
         }
     }
 }

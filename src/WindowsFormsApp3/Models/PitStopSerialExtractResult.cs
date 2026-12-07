@@ -19,6 +19,9 @@ namespace WindowsFormsApp3.Models
         public PitStopPoStatus Status { get; internal set; }
         public IReadOnlyList<string> BodyValues { get; internal set; }
         public IReadOnlyList<string> InstructionValues { get; internal set; }
+        /// <summary>是否在文档或框选区域中实际检出了 PO 标签/值；为 false 时界面隐藏 PO 核对区。</summary>
+        public bool HasDetectedPo { get; internal set; }
+        public bool IsAutoSplit { get; internal set; }
     }
 
     public sealed class PitStopSerialCounter

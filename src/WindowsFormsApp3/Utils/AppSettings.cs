@@ -91,6 +91,11 @@ namespace WindowsFormsApp3.Utils
             set => Instance.PitStopSerialOptions = value;
         }
 
+        public static void UpdatePitStopSerialOptions(Action<Models.PitStopSerialOptions> updater)
+        {
+            Instance.UpdatePitStopSerialOptions(updater);
+        }
+
         public static string LastOutputDir
         {
             get => Instance.LastOutputDir;

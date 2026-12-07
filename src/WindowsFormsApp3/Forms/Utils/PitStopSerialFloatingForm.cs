@@ -24,6 +24,7 @@ namespace WindowsFormsApp3.Forms.Utils
         public int PageNumber { get; set; }
         public int TotalPages { get; set; }
         public PitStopPoStatus PoStatus { get; set; } = PitStopPoStatus.NeedsReview;
+        public bool HidePoBadge { get; set; }
         public bool HasDocument { get; set; }
         public bool CanCopyFirst { get; set; }
         public bool CanCopyTemplate { get; set; }
@@ -43,7 +44,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
     internal sealed class PitStopSerialFloatingForm : Form
     {
-        private const int BaseWidth = 342;
+        private const int BaseWidth = 388;
         private const int DropShadowStyle = 0x00020000;
 
         private readonly Panel _headerPanel;
@@ -63,9 +64,7 @@ namespace WindowsFormsApp3.Forms.Utils
         private readonly Button _readButton;
         private readonly Button _pasteFirst;
         private readonly Button _copyTemplate;
-        private readonly Button _finishedSize;
         private readonly Button _ocrButton;
-        private readonly Button _openButton;
 
         private readonly Panel _detailsPanel;
         private readonly Label _preview;
@@ -88,7 +87,10 @@ namespace WindowsFormsApp3.Forms.Utils
         private Control _dragSource;
         private bool _detailsExpanded;
         private PitStopPoStatus _poStatus = PitStopPoStatus.NeedsReview;
+        private bool _hidePoBadge;
         private bool _hasDocument;
+        private bool _hasPdfPage;
+        private bool _isDragHovering;
         private readonly Timer _topMostWatchdog;
 
         public event Action<PitStopHelperCommand> Command;
@@ -190,19 +192,16 @@ namespace WindowsFormsApp3.Forms.Utils
                 Name = "PitStopSerialRange"
             };
 
-            // 4. 小巧主操作按钮行（23px 高）
+            // 4. 主操作按钮行（去掉「选PDF」改由拖入文件触发并自动打开，4 按钮更宽敞易点）
             _primaryRow = new Panel { BackColor = Color.White };
             _readButton = CreateActionButton("读当前页", PitStopHelperCommand.ReadAcrobat, primary: true);
             _tips.SetToolTip(_readButton, "读取 Acrobat 当前活动页");
             _pasteFirst = CreateActionButton("填变量", PitStopHelperCommand.PasteFirst);
             _tips.SetToolTip(_pasteFirst, "按变量名自动填写「Enfocus 智能预检」弹窗；未开弹窗时粘贴字段到当前输入框");
             _copyTemplate = CreateActionButton("复制字段", PitStopHelperCommand.CopyTemplate);
-            _finishedSize = CreateActionButton("核对", PitStopHelperCommand.FinishedSize, compact: true);
             _ocrButton = CreateActionButton("OCR", PitStopHelperCommand.CaptureOcr);
-            _tips.SetToolTip(_ocrButton, "屏幕框选 OCR 识别");
-            _openButton = CreateActionButton("选PDF", PitStopHelperCommand.Open);
-            _tips.SetToolTip(_openButton, "手动选择本地 PDF 文件");
-            _primaryRow.Controls.AddRange(new Control[] { _readButton, _pasteFirst, _copyTemplate, _finishedSize, _ocrButton, _openButton });
+            _tips.SetToolTip(_ocrButton, "屏幕框选 OCR 识别（也可直接将 PDF 拖入悬浮窗读取并打开）");
+            _primaryRow.Controls.AddRange(new Control[] { _readButton, _pasteFirst, _copyTemplate, _ocrButton });
 
             // 5. 展开「详情」区域
             _detailsPanel = new Panel { BackColor = Color.White, Visible = false };
@@ -238,9 +237,31 @@ namespace WindowsFormsApp3.Forms.Utils
 
             Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _primaryRow, _detailsPanel });
 
-            DragEnter += (sender, e) => e.Effect = TryGetPdf(e, out _) ? DragDropEffects.Copy : DragDropEffects.None;
+            DragEnter += (sender, e) =>
+            {
+                bool valid = TryGetPdf(e, out _);
+                e.Effect = valid ? DragDropEffects.Copy : DragDropEffects.None;
+                if (_isDragHovering != valid)
+                {
+                    _isDragHovering = valid;
+                    Invalidate();
+                }
+            };
+            DragLeave += (_, _) =>
+            {
+                if (_isDragHovering)
+                {
+                    _isDragHovering = false;
+                    Invalidate();
+                }
+            };
             DragDrop += (_, e) =>
             {
+                if (_isDragHovering)
+                {
+                    _isDragHovering = false;
+                    Invalidate();
+                }
                 if (TryGetPdf(e, out var path))
                     FileDropped?.Invoke(path);
             };
@@ -254,7 +275,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 }
             };
 
-            Display(null, "切到目标 Acrobat 窗口，再点「读当前页」。", "", 0, 0);
+            Display(null, "切到 Acrobat 点「读当前页」，或直接拖入 PDF 读取并打开。", "", 0, 0);
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -303,7 +324,7 @@ namespace WindowsFormsApp3.Forms.Utils
         }
 
         internal bool IsNativeTopMost() =>
-            IsHandleCreated && (PitStopFloatingNative.GetWindowLong(Handle, PitStopFloatingNative.GwlExStyle) & PitStopFloatingNative.TopMost) != 0;
+            IsHandleCreated && (PitStopFloatingNative.GetWindowLongPtrCompat(Handle, PitStopFloatingNative.GwlExStyle).ToInt64() & PitStopFloatingNative.TopMost) != 0;
 
         /// <summary>
         /// 强制以不抢焦点方式将悬浮窗保持在原生 TopMost 层级最前，避免被 Acrobat 或重显操作盖住。
@@ -312,8 +333,6 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             if (IsDisposed || Disposing || !IsHandleCreated)
                 return;
-            if (!TopMost)
-                TopMost = true;
             PitStopFloatingNative.SetWindowPos(
                 Handle,
                 PitStopFloatingNative.HwndTopMost,
@@ -321,15 +340,26 @@ namespace WindowsFormsApp3.Forms.Utils
                 PitStopFloatingNative.SwpNoMove | PitStopFloatingNative.SwpNoSize | PitStopFloatingNative.SwpNoActivate);
         }
 
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            if (!IsDisposed && IsHandleCreated)
+            {
+                Relayout();
+                Invalidate();
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             var g = e.Graphics;
             int barWidth = ScalePx(4);
-            using (var barBrush = new SolidBrush(GetAccentColor(_poStatus, _hasDocument)))
+            using (var barBrush = new SolidBrush(GetAccentColor(_poStatus, _hasDocument, _hidePoBadge)))
                 g.FillRectangle(barBrush, 0, 0, barWidth, ClientSize.Height);
 
-            using (var borderPen = new Pen(Color.FromArgb(192, 203, 216), 1f))
+            using (var borderPen = new Pen(_isDragHovering ? Color.FromArgb(22, 119, 255) : Color.FromArgb(192, 203, 216),
+                _isDragHovering ? 2f : 1f))
                 g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
         }
 
@@ -366,6 +396,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 return;
 
             _poStatus = model.PoStatus;
+            _hidePoBadge = model.HasDocument && model.HidePoBadge;
             _hasDocument = model.HasDocument;
 
             string displayTitle = !string.IsNullOrWhiteSpace(model.FileName)
@@ -399,8 +430,8 @@ namespace WindowsFormsApp3.Forms.Utils
                 _tips.SetToolTip(_pageTag, "尚未读取页面");
             }
 
-            ApplyStatusBadge(model.PoStatus, model.HasDocument);
-            ShowStatus(model.StatusMessage ?? "");
+            ApplyStatusBadge(model.PoStatus, model.HasDocument, _hidePoBadge);
+            ShowStatus(model.StatusMessage ?? "", relayout: false);
 
             _rangeCard.UpdateContent(model.FirstCode, model.LastCode, model.Counter,
                 model.CopiesPerNumber, model.StartPage, model.ProductStyle, model.HasDocument,
@@ -415,9 +446,9 @@ namespace WindowsFormsApp3.Forms.Utils
             _copyFirst.Enabled = model.CanCopyFirst;
             _pasteFirst.Enabled = model.CanCopyTemplate;
             _copyTemplate.Enabled = model.CanCopyTemplate;
-            _finishedSize.Enabled = model.PageNumber > 0;
-            if (model.PageNumber <= 0)
-                ShowFinishedSize("核对", "读取 PDF 后核对页数和成品尺寸", null);
+            _hasPdfPage = model.PageNumber > 0;
+            if (!_hasPdfPage)
+                ShowFinishedSize("核对", "读取 PDF 后静默核对页数和成品尺寸", null);
             _copyPo.Enabled = model.CanCopyPo;
 
             StyleCopyButton(_copyTemplate, model.CanCopyTemplate);
@@ -427,26 +458,28 @@ namespace WindowsFormsApp3.Forms.Utils
             Invalidate();
         }
 
-        public void ShowStatus(string message)
+        public void ShowStatus(string message) => ShowStatus(message, relayout: true);
+
+        private void ShowStatus(string message, bool relayout)
         {
             _status.Text = message ?? "";
             _tips.SetToolTip(_status, _status.Text);
+            bool shouldShowPanel = !_hidePoBadge || !string.IsNullOrWhiteSpace(_status.Text);
+            if (relayout && _statusPanel.Visible != shouldShowPanel)
+                Relayout();
         }
 
-        internal bool CanCheckFinishedSize => _finishedSize.Enabled;
+        internal bool CanCheckFinishedSize => _hasPdfPage;
+        internal string LastFinishedSizeLabel { get; private set; } = "核对";
+        internal string LastFinishedSizeDescription { get; private set; } = "";
+        internal bool? LastFinishedSizeMatches { get; private set; }
 
         internal void ShowFinishedSize(string label, string description, bool? matches)
         {
-            _finishedSize.Text = label;
-            StyleCopyButton(_finishedSize, matches == true);
-            if (matches == false)
-            {
-                _finishedSize.BackColor = Color.FromArgb(254, 242, 242);
-                _finishedSize.ForeColor = Color.FromArgb(185, 28, 28);
-                _finishedSize.FlatAppearance.BorderColor = Color.FromArgb(252, 165, 165);
-                _finishedSize.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 226, 226);
-            }
-            _tips.SetToolTip(_finishedSize, description);
+            // 尺寸与页数检测已改为后台静默执行（异常时由 Presenter 弹框提醒），此处仅保存最新核对摘要。
+            LastFinishedSizeLabel = label ?? "";
+            LastFinishedSizeDescription = description ?? "";
+            LastFinishedSizeMatches = matches;
         }
 
         protected override void Dispose(bool disposing)
@@ -477,11 +510,11 @@ namespace WindowsFormsApp3.Forms.Utils
         private void Relayout()
         {
             int width = ScalePx(BaseWidth);
-            int padLeft = ScalePx(11);
-            int padRight = ScalePx(9);
-            int padTop = ScalePx(7);
-            int padBottom = ScalePx(8);
-            int gap = ScalePx(5);
+            int padLeft = ScalePx(13);
+            int padRight = ScalePx(11);
+            int padTop = ScalePx(9);
+            int padBottom = ScalePx(10);
+            int gap = ScalePx(7);
             int contentWidth = width - padLeft - padRight;
 
             int y = padTop;
@@ -505,15 +538,29 @@ namespace WindowsFormsApp3.Forms.Utils
             _hideButton.SetBounds(contentWidth - hideW, ScalePx(1), hideW, headerH - ScalePx(2));
             y += headerH + gap;
 
-            // 2. PO 胶囊 + 状态说明行（按胶囊文字实际宽度动态调整，防止长文案被裁切）
-            int statusH = ScalePx(20);
-            _statusPanel.SetBounds(padLeft, y, contentWidth, statusH);
-            int measuredBadge = TextRenderer.MeasureText(_poBadge.Text ?? "", _uiSmallBoldFont,
-                Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(12);
-            int badgeW = Math.Max(ScalePx(54), Math.Min(ScalePx(88), measuredBadge));
-            _poBadge.SetBounds(0, ScalePx(1), badgeW, statusH - ScalePx(2));
-            _status.SetBounds(badgeW + ScalePx(6), 0, Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(6)), statusH);
-            y += statusH + gap;
+            // 2. PO 胶囊 + 状态说明行（未检出 PO 时隐藏胶囊；若无其他状态文案则整行收起）
+            bool showStatusRow = !_hidePoBadge || !string.IsNullOrWhiteSpace(_status.Text);
+            _statusPanel.Visible = showStatusRow;
+            if (showStatusRow)
+            {
+                int statusH = ScalePx(20);
+                _statusPanel.SetBounds(padLeft, y, contentWidth, statusH);
+                if (_hidePoBadge)
+                {
+                    _poBadge.Visible = false;
+                    _status.SetBounds(0, 0, contentWidth, statusH);
+                }
+                else
+                {
+                    _poBadge.Visible = true;
+                    int measuredBadge = TextRenderer.MeasureText(_poBadge.Text ?? "", _uiSmallBoldFont,
+                        Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(12);
+                    int badgeW = Math.Max(ScalePx(54), Math.Min(ScalePx(88), measuredBadge));
+                    _poBadge.SetBounds(0, ScalePx(1), badgeW, statusH - ScalePx(2));
+                    _status.SetBounds(badgeW + ScalePx(6), 0, Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(6)), statusH);
+                }
+                y += statusH + gap;
+            }
 
             // 3. 完整流水号范围 + 成品字样卡片（按内容自适应高度，绝不截断）
             if (_rangeCard.HasVisibleContent)
@@ -529,60 +576,61 @@ namespace WindowsFormsApp3.Forms.Utils
                 _rangeCard.Visible = false;
             }
 
-            // 4. 小巧主操作按钮行（23px 高）
-            int btnH = ScalePx(23);
-            int btnGap = ScalePx(4);
+            // 4. 舒展主操作按钮行（28px 高、6px 间距，4 个核心按钮清晰好点）
+            int btnH = ScalePx(28);
+            int btnGap = ScalePx(6);
             _primaryRow.SetBounds(padLeft, y, contentWidth, btnH);
-            int ocrW = ScalePx(36);
-            int openW = ScalePx(41);
-            int sizeW = ScalePx(58);
-            int growW = (contentWidth - sizeW - ocrW - openW - btnGap * 5) / 3;
+            int ocrW = Math.Max(ScalePx(56), MeasureButtonMinWidth(_ocrButton));
+            int growW = (contentWidth - ocrW - btnGap * 3) / 3;
             int bx = 0;
             _readButton.SetBounds(bx, 0, growW, btnH);
             bx += growW + btnGap;
             _pasteFirst.SetBounds(bx, 0, growW, btnH);
             bx += growW + btnGap;
-            _copyTemplate.SetBounds(bx, 0, contentWidth - bx - sizeW - ocrW - openW - btnGap * 3, btnH);
+            _copyTemplate.SetBounds(bx, 0, contentWidth - bx - ocrW - btnGap, btnH);
             bx = _copyTemplate.Right + btnGap;
-            _finishedSize.SetBounds(bx, 0, sizeW, btnH);
-            bx += sizeW + btnGap;
             _ocrButton.SetBounds(bx, 0, ocrW, btnH);
-            bx += ocrW + btnGap;
-            _openButton.SetBounds(bx, 0, openW, btnH);
             y += btnH;
 
-            // 5. 详情展开区
+            // 5. 详情展开区（27px 高子按钮 + 按文字实测保底宽度，杜绝折行截字）
             if (_detailsExpanded)
             {
-                y += ScalePx(6);
+                y += ScalePx(8);
                 int dy = 0;
                 int previewH = MeasurePreviewHeight(contentWidth);
                 _preview.SetBounds(0, dy, contentWidth, previewH);
-                dy += previewH + ScalePx(5);
+                dy += previewH + ScalePx(7);
 
-                int subBtnH = ScalePx(22);
+                int subBtnH = ScalePx(27);
                 _reviewRow.SetBounds(0, dy, contentWidth, subBtnH);
-                int pageBtnW = ScalePx(46);
-                int halfReviewW = (contentWidth - pageBtnW * 2 - btnGap * 3) / 2;
+                int pageBtnW = Math.Max(ScalePx(52), Math.Max(MeasureButtonMinWidth(_previous), MeasureButtonMinWidth(_next)));
+                var regionsBtn = (Button)_reviewRow.Controls[2];
+                var confirmBtn = (Button)_reviewRow.Controls[3];
+                int remainReview = contentWidth - pageBtnW * 2 - btnGap * 3;
+                int confirmMinW = MeasureButtonMinWidth(confirmBtn);
+                int regionsW = Math.Max(MeasureButtonMinWidth(regionsBtn), Math.Min(remainReview - confirmMinW, remainReview / 2 - ScalePx(4)));
                 int rx = 0;
                 _previous.SetBounds(rx, 0, pageBtnW, subBtnH);
                 rx += pageBtnW + btnGap;
                 _next.SetBounds(rx, 0, pageBtnW, subBtnH);
                 rx += pageBtnW + btnGap;
-                _reviewRow.Controls[2].SetBounds(rx, 0, halfReviewW, subBtnH);
-                rx += halfReviewW + btnGap;
-                _reviewRow.Controls[3].SetBounds(rx, 0, contentWidth - rx, subBtnH);
-                dy += subBtnH + ScalePx(4);
+                regionsBtn.SetBounds(rx, 0, regionsW, subBtnH);
+                rx += regionsW + btnGap;
+                confirmBtn.SetBounds(rx, 0, contentWidth - rx, subBtnH);
+                dy += subBtnH + ScalePx(6);
 
                 _extraRow.SetBounds(0, dy, contentWidth, subBtnH);
-                int setW = ScalePx(50);
-                int halfExtraW = (contentWidth - setW - btnGap * 2) / 2;
+                var settingsBtn = (Button)_extraRow.Controls[2];
+                int setW = Math.Max(ScalePx(66), MeasureButtonMinWidth(settingsBtn));
+                int remainExtra = contentWidth - setW - btnGap * 2;
+                int copyPoMinW = MeasureButtonMinWidth(_copyPo);
+                int copyFirstW = Math.Max(MeasureButtonMinWidth(_copyFirst), Math.Min(remainExtra - copyPoMinW, (int)(remainExtra * 0.44)));
                 int ex = 0;
-                _copyFirst.SetBounds(ex, 0, halfExtraW, subBtnH);
-                ex += halfExtraW + btnGap;
+                _copyFirst.SetBounds(ex, 0, copyFirstW, subBtnH);
+                ex += copyFirstW + btnGap;
                 _copyPo.SetBounds(ex, 0, contentWidth - ex - setW - btnGap, subBtnH);
                 ex = _copyPo.Right + btnGap;
-                _extraRow.Controls[2].SetBounds(ex, 0, setW, subBtnH);
+                settingsBtn.SetBounds(ex, 0, setW, subBtnH);
                 dy += subBtnH;
 
                 _detailsPanel.SetBounds(padLeft, y, contentWidth, dy);
@@ -591,8 +639,15 @@ namespace WindowsFormsApp3.Forms.Utils
 
             ClientSize = new Size(width, y + padBottom);
             MoveInsideScreen(Location);
-            if (Visible && IsHandleCreated)
+            if (Visible && IsHandleCreated && PitStopFloatingNative.IsWindowEnabled(Handle))
                 EnsureTopMost();
+        }
+
+        private int MeasureButtonMinWidth(Button button)
+        {
+            var measured = TextRenderer.MeasureText(button.Text ?? "", button.Font,
+                Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            return measured.Width + ScalePx(16);
         }
 
         private int MeasurePreviewHeight(int contentWidth)
@@ -612,8 +667,15 @@ namespace WindowsFormsApp3.Forms.Utils
                 Math.Max(work.Top, Math.Min(desired.Y, work.Bottom - Height)));
         }
 
-        private void ApplyStatusBadge(PitStopPoStatus status, bool hasDoc)
+        private void ApplyStatusBadge(PitStopPoStatus status, bool hasDoc, bool hideBadge)
         {
+            if (hideBadge)
+            {
+                _poBadge.Text = "";
+                _poBadge.Visible = false;
+                return;
+            }
+            _poBadge.Visible = true;
             if (!hasDoc)
             {
                 _poBadge.Text = "就绪";
@@ -652,9 +714,9 @@ namespace WindowsFormsApp3.Forms.Utils
             }
         }
 
-        private static Color GetAccentColor(PitStopPoStatus status, bool hasDoc)
+        private static Color GetAccentColor(PitStopPoStatus status, bool hasDoc, bool hidePoBadge)
         {
-            if (!hasDoc)
+            if (!hasDoc || hidePoBadge)
                 return Color.FromArgb(59, 130, 246);
             switch (status)
             {
@@ -754,19 +816,37 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 if (_dragOrigin is Point origin && _dragSource == control)
                 {
+                    if ((e.Button & MouseButtons.Left) == 0)
+                    {
+                        FinishDrag(control, commitPosition: false);
+                        return;
+                    }
                     Point cursor = control.PointToScreen(e.Location);
                     Location = new Point(cursor.X - origin.X, cursor.Y - origin.Y);
                 }
+            };
+            control.MouseCaptureChanged += (_, _) =>
+            {
+                if (_dragSource == control)
+                    FinishDrag(control, commitPosition: false);
             };
             control.MouseUp += (_, _) =>
             {
                 if (_dragOrigin == null || _dragSource != control)
                     return;
-                _dragOrigin = null;
-                _dragSource = null;
-                control.Capture = false;
-                PositionChanged?.Invoke(Location);
+                FinishDrag(control, commitPosition: true);
             };
+        }
+
+        private void FinishDrag(Control control, bool commitPosition)
+        {
+            _dragOrigin = null;
+            _dragSource = null;
+            if (control.Capture)
+                control.Capture = false;
+            MoveInsideScreen(Location);
+            if (commitPosition)
+                PositionChanged?.Invoke(Location);
         }
 
         private int ScalePx(int px96) => (int)Math.Round(px96 * DeviceDpi / 96.0);

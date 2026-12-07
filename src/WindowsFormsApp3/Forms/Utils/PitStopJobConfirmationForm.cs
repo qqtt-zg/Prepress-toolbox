@@ -21,9 +21,12 @@ namespace WindowsFormsApp3.Forms.Utils
             _choices = choices;
             Text = "确认当前稿件的流水号";
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(665, 253);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(665, 305);
+            MinimumSize = new Size(560, 290);
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-                WrapContents = false, Padding = new Padding(12) };
+                WrapContents = false, AutoScroll = true, Padding = new Padding(12) };
             flow.Controls.Add(new AntdUI.Label { Text = "计数段 · 位数 · 首码 / 次码 / 尾码", Width = 620, Height = 22 });
             _segments.Width = 625;
             _segments.Height = 38;
@@ -71,29 +74,50 @@ namespace WindowsFormsApp3.Forms.Utils
             _mapping.Checked = mappingConfirmed;
             flow.Controls.Add(_mapping);
 
-            var buttons = new FlowLayoutPanel { Width = 625, Height = 38 };
-            var accept = new AntdUI.Button { Text = "确认", Width = 95, Height = 34 };
+            var errorLabel = new AntdUI.Label
+            {
+                Text = "",
+                ForeColor = Color.FromArgb(185, 28, 28),
+                Width = 625,
+                Height = 20,
+                Visible = false
+            };
+            flow.Controls.Add(errorLabel);
+
+            var buttons = new FlowLayoutPanel { Width = 625, Height = 42 };
+            var accept = new AntdUI.Button { Text = "确认", Width = 95, Height = 34, Type = AntdUI.TTypeMini.Primary };
             var cancel = new AntdUI.Button { Text = "取消", Width = 95, Height = 34, DialogResult = DialogResult.Cancel };
             buttons.Controls.AddRange(new Control[] { accept, cancel });
             flow.Controls.Add(buttons);
             Controls.Add(flow);
+            AcceptButton = accept;
             CancelButton = cancel;
 
             _segments.SelectedIndexChanged += (_, _) => _mapping.Checked = false;
-            _page.TextChanged += (_, _) => _mapping.Checked = false;
+            _page.TextChanged += (_, _) =>
+            {
+                _mapping.Checked = false;
+                errorLabel.Visible = false;
+            };
             accept.Click += (_, _) =>
             {
                 if (int.TryParse(_page.Text, out int page) && page > 0)
+                {
                     DialogResult = DialogResult.OK;
+                }
                 else
+                {
+                    errorLabel.Text = "首个参与编码页的页码变量值须为大于 0 的整数。";
+                    errorLabel.Visible = true;
                     _page.Focus();
+                }
             };
         }
 
         public PitStopSerialCounter Counter =>
             _segments.SelectedIndex >= 0 ? _choices[_segments.SelectedIndex] : null;
 
-        public int FirstPage => int.Parse(_page.Text);
+        public int FirstPage => int.TryParse(_page.Text, out int page) && page > 0 ? page : 1;
         public bool MappingConfirmed => Counter != null && _mapping.Checked;
         public string OutputPrefix => _outputPrefix.Text;
     }

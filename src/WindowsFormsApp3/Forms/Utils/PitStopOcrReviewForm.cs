@@ -16,13 +16,17 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             Text = "复核 OCR 裁片";
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(640, 390);
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(12) };
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(640, 415);
+            MinimumSize = new Size(460, 320);
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(12) };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             layout.Controls.Add(new AntdUI.Label
             {
                 Dock = DockStyle.Fill,
@@ -43,13 +47,32 @@ namespace WindowsFormsApp3.Forms.Utils
             _text.Dock = DockStyle.Fill;
             layout.Controls.Add(_text);
 
+            var errorLabel = new AntdUI.Label
+            {
+                Dock = DockStyle.Fill,
+                ForeColor = Color.FromArgb(185, 28, 28),
+                Text = ""
+            };
+            layout.Controls.Add(errorLabel);
+            _text.TextChanged += (_, _) => errorLabel.Text = "";
+
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill };
-            var accept = new AntdUI.Button { Text = "确认识别结果", Width = 128, Height = 34 };
+            var accept = new AntdUI.Button { Text = "确认识别结果", Width = 128, Height = 34, Type = AntdUI.TTypeMini.Primary };
             var cancel = new AntdUI.Button { Text = "取消", Width = 75, Height = 34, DialogResult = DialogResult.Cancel };
             accept.Click += (_, _) =>
             {
-                if (_role.SelectedIndex >= 0 && !string.IsNullOrWhiteSpace(_text.Text))
-                    DialogResult = DialogResult.OK;
+                if (_role.SelectedIndex < 0)
+                {
+                    errorLabel.Text = "请选择裁片归属区域。";
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(_text.Text))
+                {
+                    errorLabel.Text = "识别内容不能为空，请补充核对后的文字。";
+                    _text.Focus();
+                    return;
+                }
+                DialogResult = DialogResult.OK;
             };
             actions.Controls.AddRange(new Control[] { accept, cancel });
             layout.Controls.Add(actions);

@@ -18,6 +18,7 @@ using Xunit;
 
 namespace WindowsFormsApp3.Tests.Forms
 {
+    [Collection("AppSettingsSerial")]
     public class PitStopSerialFloatingFormTests
     {
         [UIFact]
@@ -335,9 +336,11 @@ namespace WindowsFormsApp3.Tests.Forms
             var details = Assert.Single(view.Controls.Find("PitStopDetails", true));
             var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
 
-            Assert.InRange(compact.Width * 96 / view.DeviceDpi, 280, 360);
-            Assert.InRange(compact.Height * 96 / view.DeviceDpi, 75, 130);
-            Assert.InRange(read.Height * 96 / view.DeviceDpi, 20, 25);
+            // 主操作行去掉「选PDF」后保留 4 个宽敞按钮
+            Assert.Empty(view.Controls.Find("PitStopOpen", true));
+            Assert.InRange(compact.Width * 96 / view.DeviceDpi, 360, 410);
+            Assert.InRange(compact.Height * 96 / view.DeviceDpi, 80, 145);
+            Assert.InRange(read.Height * 96 / view.DeviceDpi, 26, 32);
             Assert.Same(read.Parent, capture.Parent);
             Assert.Same(read.Parent, copy.Parent);
 
@@ -345,6 +348,21 @@ namespace WindowsFormsApp3.Tests.Forms
             Assert.Equal("收起", details.Text);
             Assert.Equal(compact.Width, view.ClientSize.Width);
             Assert.True(view.ClientSize.Height > compact.Height);
+
+            // 验证主按钮与详情展开后的所有按钮文字均完整显示不截断
+            foreach (string name in new[]
+            {
+                "PitStopReadAcrobat", "PitStopPasteFirst", "PitStopCopyTemplate", "PitStopCaptureOcr",
+                "PitStopPreviousPage", "PitStopNextPage", "PitStopRegions", "PitStopConfirmJob",
+                "PitStopCopyFirst", "PitStopCopyPo", "PitStopSettings"
+            })
+            {
+                var btn = Assert.IsType<Button>(Assert.Single(view.Controls.Find(name, true)));
+                int textW = TextRenderer.MeasureText(btn.Text, btn.Font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                Assert.True(btn.Width >= textW + 10,
+                    $"Button '{btn.Text}' ({name}) width {btn.Width}px is too narrow for text width {textW}px");
+            }
 
             onClick.Invoke(details, new object[] { EventArgs.Empty });
             Assert.Equal("详情", details.Text);
@@ -496,6 +514,101 @@ namespace WindowsFormsApp3.Tests.Forms
             host.Hide();
             host.Show();
             Assert.True(host.QueryOnUiThread(form => form.IsNativeTopMost()));
+        }
+
+        [StaFact]
+        public void RegionPickerPreservesNormalizedRegionsAcrossResizeAndMove()
+        {
+            using var bmp = new Bitmap(400, 600);
+            var body = new RectangleF(0.1f, 0.1f, 0.8f, 0.35f);
+            var instructions = new RectangleF(0.1f, 0.55f, 0.8f, 0.35f);
+            using var form = new PitStopRegionPickerForm(bmp, body, instructions);
+            var _ = form.Handle;
+            form.Size = new Size(900, 760);
+            form.Location = new Point(40, 40);
+
+            Assert.Equal(body, form.Body);
+            Assert.Equal(instructions, form.Instructions);
+        }
+
+        [StaFact]
+        public void FloatingHostDisposeImmediatelyAfterShowDoesNotThrow()
+        {
+            var host = new PitStopFloatingHost(_ => { });
+            host.Show();
+            host.Dispose();
+            Assert.False(host.IsVisible);
+            Assert.False(host.QueryOnUiThread(form => form.Visible));
+        }
+
+        [UIFact]
+        public async Task PoBadgeIsHiddenWhenPdfHasNoPoAndAppearsWhenPoIsDetected()
+        {
+            string noPoPath = Path.Combine(Path.GetTempPath(), "NoPo-" + Guid.NewGuid().ToString("N") + ".pdf");
+            string withPoPath = Path.Combine(Path.GetTempPath(), "WithPo-" + Guid.NewGuid().ToString("N") + ".pdf");
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { });
+            var badge = Assert.Single(view.Controls.Find("PitStopPoBadge", true));
+            try
+            {
+                view.Show();
+                using (var doc = new PdfDocument(new PdfWriter(noPoPath)))
+                {
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    new PdfCanvas(doc.AddNewPage()).BeginText().SetFontAndSize(font, 12)
+                        .MoveText(60, 600).ShowText("POWER: 3000W  SERIAL: AA0001-AA0010").EndText();
+                }
+                await presenter.OpenPathAsync(noPoPath, 1);
+                Assert.False(badge.Visible);
+
+                using (var doc = new PdfDocument(new PdfWriter(withPoPath)))
+                {
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    var canvas = new PdfCanvas(doc.AddNewPage());
+                    canvas.BeginText().SetFontAndSize(font, 12).MoveText(60, 650).ShowText("PO NO.: 5199272-UK").EndText();
+                    canvas.BeginText().SetFontAndSize(font, 12).MoveText(60, 200).ShowText("SERIAL: AA0001-AA0010").EndText();
+                }
+                await presenter.OpenPathAsync(withPoPath, 1);
+                Assert.True(badge.Visible);
+                Assert.Equal("PO 待核对", badge.Text);
+            }
+            finally
+            {
+                if (File.Exists(noPoPath)) File.Delete(noPoPath);
+                if (File.Exists(withPoPath)) File.Delete(withPoPath);
+            }
+        }
+
+        [UIFact]
+        public async Task DroppingPdfReadsAndOpensFileWhileInvalidPdfDoesNotOpen()
+        {
+            string goodPdf = Path.Combine(Path.GetTempPath(), "DropGood-" + Guid.NewGuid().ToString("N") + ".pdf");
+            string badPdf = Path.Combine(Path.GetTempPath(), "DropBad-" + Guid.NewGuid().ToString("N") + ".pdf");
+            string openedPath = null;
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { }, openDroppedFile: path => openedPath = path);
+            try
+            {
+                using (var doc = new PdfDocument(new PdfWriter(goodPdf)))
+                {
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    new PdfCanvas(doc.AddNewPage()).BeginText().SetFontAndSize(font, 12)
+                        .MoveText(60, 600).ShowText("SERIAL: AA0051-AA0053").EndText();
+                }
+
+                await presenter.OpenDroppedAsync(goodPdf);
+                Assert.Equal(goodPdf, openedPath);
+
+                openedPath = null;
+                File.WriteAllText(badPdf, "not a pdf");
+                await presenter.OpenDroppedAsync(badPdf);
+                Assert.Null(openedPath);
+            }
+            finally
+            {
+                if (File.Exists(goodPdf)) File.Delete(goodPdf);
+                if (File.Exists(badPdf)) File.Delete(badPdf);
+            }
         }
     }
 }

@@ -50,7 +50,7 @@ namespace WindowsFormsApp3.Services
                     lines = Array.Empty<PitStopPdfTextLine>();
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                float scale = userUnit;
+                float scale = userUnit > 0 ? userUnit : 1f;
                 bool rotated = rotation == 90 || rotation == 270;
                 var size = rotated ? new SizeF(crop.GetHeight() * scale, crop.GetWidth() * scale) :
                     new SizeF(crop.GetWidth() * scale, crop.GetHeight() * scale);
@@ -150,7 +150,7 @@ namespace WindowsFormsApp3.Services
                 var transform = info.GetTextMatrix().Multiply(state.GetCtm());
                 double yx = transform.Get(Matrix.I21);
                 double yy = transform.Get(Matrix.I22);
-                double pt = info.GetFontSize() * Math.Sqrt(yx * yx + yy * yy) * userUnit;
+                double pt = Math.Abs(info.GetFontSize()) * Math.Sqrt(yx * yx + yy * yy) * userUnit;
                 return pt >= 0.05 && !double.IsInfinity(pt)
                     ? (float?)Math.Round(pt, 1, MidpointRounding.AwayFromZero)
                     : null;
@@ -218,7 +218,9 @@ namespace WindowsFormsApp3.Services
             {
                 Text = text;
                 Bounds = bounds;
-                Angle = (int)Math.Round(Math.Atan2(direction.Get(Vector.I2), direction.Get(Vector.I1)) * 180 / Math.PI);
+                int angle = (int)Math.Round(Math.Atan2(direction.Get(Vector.I2), direction.Get(Vector.I1)) * 180 / Math.PI);
+                // 180° 倒置文字因浮点 ±0.0 符号差异会在 -180 与 +180 间跳变，统一归一到 180° 避免同行断裂。
+                Angle = angle <= -180 ? 180 : angle;
                 Start = direction.Dot(baseline.GetStartPoint());
                 End = direction.Dot(baseline.GetEndPoint());
                 Cross = direction.Get(Vector.I1) * baseline.GetStartPoint().Get(Vector.I2) -
@@ -261,7 +263,7 @@ namespace WindowsFormsApp3.Services
                     Text += " ";
 
                 Text += next.Text;
-                End = next.End;
+                End = Math.Max(End, next.End);
                 Bounds = RectangleF.Union(Bounds, next.Bounds);
                 MergeSpans(next._spans);
                 return true;

@@ -1,5 +1,7 @@
 using System;
+using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Presenters;
@@ -66,18 +68,23 @@ namespace WindowsFormsApp3.Forms.Utils
             }
             if (form == null || form.IsDisposed || !form.IsHandleCreated)
                 return default;
-            return (T)form.Invoke(new Func<T>(() => form.IsDisposed ? default : selector(form)));
+            try
+            {
+                return (T)form.Invoke(new Func<T>(() => form.IsDisposed ? default : selector(form)));
+            }
+            catch (ObjectDisposedException) { return default; }
+            catch (InvalidOperationException) { return default; }
         }
 
         private void EnsureStarted()
         {
-            ManualResetEventSlim ready = null;
+            TaskCompletionSource<bool> ready = null;
             lock (_sync)
             {
                 if (_disposed || (_uiThread != null && _uiThread.IsAlive && _form != null && !_form.IsDisposed))
                     return;
 
-                ready = new ManualResetEventSlim(false);
+                ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _uiThread = new Thread(() => RunUiLoop(ready))
                 {
                     Name = "PitStopSerialFloatingUI",
@@ -87,23 +94,22 @@ namespace WindowsFormsApp3.Forms.Utils
                 _uiThread.Start();
             }
 
-            try
-            {
-                ready.Wait(TimeSpan.FromSeconds(5));
-            }
-            finally
-            {
-                ready.Dispose();
-            }
+            ready.Task.Wait(TimeSpan.FromSeconds(5));
         }
 
-        private void RunUiLoop(ManualResetEventSlim ready)
+        private void RunUiLoop(TaskCompletionSource<bool> ready)
         {
             _uiThreadId = Thread.CurrentThread.ManagedThreadId;
             PitStopSerialFloatingForm form = null;
             PitStopSerialPresenter presenter = null;
             try
             {
+                if (_disposed)
+                {
+                    ready.TrySetResult(false);
+                    return;
+                }
+
                 form = new PitStopSerialFloatingForm();
                 form.RestorePosition(AppSettings.PitStopSerialOptions);
                 bool HasOwnModal() => form.IsHandleCreated && !PitStopFloatingNative.IsWindowEnabled(form.Handle);
@@ -121,15 +127,21 @@ namespace WindowsFormsApp3.Forms.Utils
                         form.Hide();
                     }
                 };
+                form.FormClosed += (_, _) => Application.ExitThread();
 
                 // 先创建句柄并挂入启动信号，确保消息循环已开始运行后再放行主线程调用。
                 var _ = form.Handle;
                 lock (_sync)
                 {
+                    if (_disposed)
+                    {
+                        ready.TrySetResult(false);
+                        return;
+                    }
                     _form = form;
                     _presenter = presenter;
                 }
-                form.BeginInvoke(new Action(() => ready.Set()));
+                form.BeginInvoke(new Action(() => ready.TrySetResult(true)));
                 form.Show();
                 form.EnsureTopMost();
                 Application.Run();
@@ -137,7 +149,7 @@ namespace WindowsFormsApp3.Forms.Utils
             catch (Exception ex)
             {
                 LogHelper.Error("PitStop 悬浮助手独立界面线程异常退出。", ex);
-                try { ready.Set(); } catch (ObjectDisposedException) { }
+                ready.TrySetResult(false);
             }
             finally
             {
@@ -197,6 +209,23 @@ namespace WindowsFormsApp3.Forms.Utils
                 {
                     form.BeginInvoke(new Action(() =>
                     {
+                        // 先关闭本线程上正在显示的模态弹窗/子弹窗，避免阻塞消息循环退出。
+                        foreach (var owned in form.OwnedForms.ToArray())
+                        {
+                            try
+                            {
+                                if (!owned.IsDisposed)
+                                    owned.Close();
+                            }
+                            catch { }
+                        }
+                        foreach (var open in Application.OpenForms.OfType<Form>().ToArray())
+                        {
+                            if (ReferenceEquals(open, form) || open.IsDisposed || open.InvokeRequired)
+                                continue;
+                            try { open.Close(); }
+                            catch { }
+                        }
                         if (!form.IsDisposed)
                             form.Close();
                         Application.ExitThread();

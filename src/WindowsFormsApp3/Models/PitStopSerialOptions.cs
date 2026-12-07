@@ -17,6 +17,24 @@ namespace WindowsFormsApp3.Models
         public bool AutoFillPreflight { get; set; }
         public bool IncludeDetectedPrefix { get; set; }
 
+        internal PitStopSerialOptions Clone() => new PitStopSerialOptions
+        {
+            Enabled = Enabled,
+            Left = Left,
+            Top = Top,
+            WorkDirectory = WorkDirectory,
+            TailWidth = TailWidth,
+            SmartDiff = SmartDiff,
+            Variable = Variable,
+            ActionName = ActionName,
+            PitStopVersion = PitStopVersion,
+            TargetField = TargetField,
+            ActionVerified = ActionVerified,
+            AutoCopy = AutoCopy,
+            AutoFillPreflight = AutoFillPreflight,
+            IncludeDetectedPrefix = IncludeDetectedPrefix
+        };
+
         internal bool HasSameActionPreset(PitStopSerialOptions other) =>
             (ActionName?.Trim() ?? "") == (other.ActionName?.Trim() ?? "") &&
             (PitStopVersion?.Trim() ?? "") == (other.PitStopVersion?.Trim() ?? "") &&

@@ -21,10 +21,13 @@ namespace WindowsFormsApp3.Forms.Main
 
             _pitStopEnabledItem.Click += (_, _) =>
             {
-                var options = AppSettings.PitStopSerialOptions;
-                options.Enabled = !options.Enabled;
-                AppSettings.PitStopSerialOptions = options;
-                if (options.Enabled)
+                bool enabled = false;
+                AppSettings.UpdatePitStopSerialOptions(options =>
+                {
+                    options.Enabled = !options.Enabled;
+                    enabled = options.Enabled;
+                });
+                if (enabled)
                     ShowPitStopForm();
                 else
                     _pitStopHost?.Hide();
@@ -66,12 +69,7 @@ namespace WindowsFormsApp3.Forms.Main
 
         private void OpenPitStopHelper()
         {
-            var options = AppSettings.PitStopSerialOptions;
-            if (!options.Enabled)
-            {
-                options.Enabled = true;
-                AppSettings.PitStopSerialOptions = options;
-            }
+            AppSettings.UpdatePitStopSerialOptions(options => options.Enabled = true);
             ShowPitStopForm();
         }
 
@@ -94,6 +92,15 @@ namespace WindowsFormsApp3.Forms.Main
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             _pitStopHost?.Dispose();
+            try
+            {
+                // 确保主程序退出前，悬浮窗位置、开关等 5 秒延迟保存项立即落盘。
+                AppSettings.CommitChanges();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"退出时提交应用配置失败: {ex.Message}");
+            }
             base.OnFormClosed(e);
         }
     }

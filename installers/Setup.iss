@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.14
-AppVerName=大诚重命名工具 v2.8.14
+AppVersion=2.8.15
+AppVerName=大诚重命名工具 v2.8.15
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.14 更新内容：全面精修 PDF 合并与拆分界面视觉，新增卡片分层与顶部胶囊分段切换，优化按钮权重、表格文件名左对齐、空态虚线拖拽画布，并修复标签截断与字体不统一问题。
+AppComments=V2.8.15 更新内容：全面审计并修复 PitStop 流水号助手 12 项高危与稳定性缺陷；尺寸/页数/首尾流水号改为后台静默联核与原稿自动备份，通过即时清备份、异常弹方案 A 审核窗支持备份恢复/人工双开/导出异议日志；PO 检出改为无 PO 隐藏、有 PO 自动双区核对；精修 4 按钮宽敞布局、拖入读取并自动打开，升级设置窗口分组卡片与目录浏览。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.14_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.15_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

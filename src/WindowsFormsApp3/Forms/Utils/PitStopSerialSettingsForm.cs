@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 using WindowsFormsApp3.Models;
 
@@ -24,45 +25,191 @@ namespace WindowsFormsApp3.Forms.Utils
             Text = "PitStop 流水号助手设置";
             StartPosition = FormStartPosition.CenterParent;
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(585, 270);
-            MinimumSize = new Size(520, 220);
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            BackColor = Color.FromArgb(245, 247, 250);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
 
-            var outer = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-                Padding = new Padding(12), WrapContents = false, AutoScroll = true };
-            var presetHeader = new FlowLayoutPanel { Width = 540, Height = 42, WrapContents = false };
-            var presetSummary = new AntdUI.Label { Width = 382, Height = 34, AutoEllipsis = true };
-            var editPreset = new AntdUI.Button { Name = "PitStopEditPreset", Text = "编辑动作预设", Width = 138, Height = 34 };
-            presetHeader.Controls.AddRange(new Control[] { presetSummary, editPreset });
-            outer.Controls.Add(presetHeader);
+            const int formWidth = 616;
+            const int cardWidth = 572;
 
-            var preset = CreateSection();
-            _action = AddInput(preset, "动作名称", options.ActionName, "PitStopPresetAction");
-            _version = AddInput(preset, "PitStop 版本", options.PitStopVersion, "PitStopPresetVersion");
-            _field = AddInput(preset, "目标字段", options.TargetField, "PitStopPresetField");
-            _variable = AddInput(preset, "页码占位符", options.Variable, "PitStopPresetVariable");
-            _verified = AddCheck(preset, "已用此动作预设核对首、次、尾码", options.ActionVerified);
-            _verified.Name = "PitStopPresetVerified";
-            outer.Controls.Add(preset);
+            // 顶部页眉
+            var header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 56,
+                BackColor = Color.White,
+                Padding = new Padding(18, 10, 18, 8)
+            };
+            header.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(226, 232, 240)))
+                    e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+            };
+            var titleLabel = new Label
+            {
+                Text = "PitStop 流水号助手设置",
+                Font = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Bounds = new Rectangle(18, 8, 420, 22)
+            };
+            var subTitleLabel = new Label
+            {
+                Text = "管理自动化偏好、PitStop 动作预设与兜底识别参数",
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Bounds = new Rectangle(18, 31, 460, 18)
+            };
+            header.Controls.AddRange(new Control[] { titleLabel, subTitleLabel });
 
-            _includeDetectedPrefix = AddCheck(outer, "新稿默认附带识别到的前缀", options.IncludeDetectedPrefix);
-            _includeDetectedPrefix.Name = "PitStopDefaultPrefix";
-            _autoCopy = AddCheck(outer, "核验号段、页序和动作后自动复制字段", options.AutoCopy);
-            _autoFillPreflight = AddCheck(outer, "在本稿已填写的预检弹窗内同步前缀", options.AutoFillPreflight);
+            // 中部滚动容器
+            var body = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoScroll = true,
+                Padding = new Padding(16, 12, 16, 12),
+                BackColor = Color.FromArgb(245, 247, 250)
+            };
 
-            var advancedButton = new AntdUI.Button { Name = "PitStopAdvancedSettings", Text = "高级设置", Width = 138, Height = 34 };
-            outer.Controls.Add(advancedButton);
-            var advanced = CreateSection();
-            _directory = AddInput(advanced, "联动失败时预选 PDF 的目录", options.WorkDirectory, "PitStopWorkDirectory");
-            _width = AddInput(advanced, "优先位数（3～6）", options.TailWidth.ToString(), "PitStopTailWidth");
-            _smartDiff = AddCheck(advanced, "优先按起止号差异判断计数段（SmartDiff）", options.SmartDiff);
-            outer.Controls.Add(advanced);
+            // 卡片 1：常用自动化偏好
+            var prefCard = CreateCard(cardWidth, 178);
+            prefCard.Controls.Add(CreateCardHeading("常用自动化偏好", 14, 10));
+            _includeDetectedPrefix = AddCheckWithDescription(prefCard, 38, cardWidth - 28,
+                "新稿默认附带识别到的前缀",
+                "读到原稿带有 S/N:、Serial No.: 等前缀时，默认开启附带输出",
+                options.IncludeDetectedPrefix, "PitStopDefaultPrefix");
+            _autoCopy = AddCheckWithDescription(prefCard, 84, cardWidth - 28,
+                "核验号段、页序和动作后自动复制字段",
+                "仅在动作预设已验证且号段无歧义时自动写入剪贴板",
+                options.AutoCopy);
+            _autoFillPreflight = AddCheckWithDescription(prefCard, 130, cardWidth - 28,
+                "在本稿已填写的智能预检弹窗内同步前缀",
+                "在悬浮窗切换前缀开关时，自动同步刷新当前预检变量框",
+                options.AutoFillPreflight);
+            body.Controls.Add(prefCard);
 
-            var save = new AntdUI.Button { Text = "保存", Width = 100, Height = 36 };
-            var cancel = new AntdUI.Button { Text = "取消", Width = 100, Height = 36, DialogResult = DialogResult.Cancel };
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52,
-                FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(12, 4, 12, 4) };
-            buttons.Controls.AddRange(new Control[] { cancel, save });
-            Controls.AddRange(new Control[] { outer, buttons });
+            // 卡片 2：PitStop 动作预设（顶部状态胶囊 + 展开/收起双列网格）
+            var presetCard = CreateCard(cardWidth, 50);
+            presetCard.Controls.Add(CreateCardHeading("PitStop 动作预设", 14, 13));
+            var presetPill = new Label
+            {
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Microsoft YaHei UI", 8f, FontStyle.Bold),
+                Bounds = new Rectangle(148, 12, 170, 22)
+            };
+            var editPreset = new AntdUI.Button
+            {
+                Name = "PitStopEditPreset",
+                Text = "展开编辑",
+                Bounds = new Rectangle(cardWidth - 104, 10, 90, 28)
+            };
+            presetCard.Controls.AddRange(new Control[] { presetPill, editPreset });
+
+            var presetFields = new Panel
+            {
+                Bounds = new Rectangle(14, 46, cardWidth - 28, 168),
+                Visible = false
+            };
+            int halfW = (presetFields.Width - 14) / 2;
+            _action = AddGridInput(presetFields, "动作名称", options.ActionName, "PitStopPresetAction", 0, 0, halfW, "例如：添加对象");
+            _version = AddGridInput(presetFields, "PitStop 版本", options.PitStopVersion, "PitStopPresetVersion", halfW + 14, 0, halfW, "例如：24.03");
+            _field = AddGridInput(presetFields, "目标字段", options.TargetField, "PitStopPresetField", 0, 62, halfW, "例如：文本");
+            _variable = AddGridInput(presetFields, "页码占位符", options.Variable, "PitStopPresetVariable", halfW + 14, 62, halfW, "%Page Number%");
+            _verified = AddCheckWithDescription(presetFields, 124, presetFields.Width,
+                "已用此动作预设核对首、次、尾码",
+                "修改上方任意预设字段后需重新勾选确认，防止误触发自动复制",
+                options.ActionVerified, "PitStopPresetVerified");
+            presetCard.Controls.Add(presetFields);
+            body.Controls.Add(presetCard);
+
+            // 卡片 3：识别规则与兜底目录
+            var advancedCard = CreateCard(cardWidth, 148);
+            advancedCard.Controls.Add(CreateCardHeading("识别规则与兜底目录", 14, 10));
+            advancedCard.Controls.Add(new Label
+            {
+                Text = "Acrobat 联动失败时预选 PDF 的工作目录",
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                Bounds = new Rectangle(14, 34, 420, 18)
+            });
+            _directory = new AntdUI.Input
+            {
+                Name = "PitStopWorkDirectory",
+                Text = options.WorkDirectory ?? "",
+                PlaceholderText = "留空则每次手动定位文件夹",
+                Bounds = new Rectangle(14, 54, cardWidth - 114, 32)
+            };
+            var browseButton = new AntdUI.Button
+            {
+                Name = "PitStopBrowseDirectory",
+                Text = "浏览…",
+                Bounds = new Rectangle(cardWidth - 92, 54, 78, 32)
+            };
+            advancedCard.Controls.AddRange(new Control[] { _directory, browseButton });
+
+            advancedCard.Controls.Add(new Label
+            {
+                Text = "默认递增位数（3～6）",
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                Bounds = new Rectangle(14, 94, 146, 18)
+            });
+            _width = new AntdUI.Input
+            {
+                Name = "PitStopTailWidth",
+                Text = options.TailWidth.ToString(),
+                Bounds = new Rectangle(14, 113, 130, 30)
+            };
+            _smartDiff = new AntdUI.Checkbox
+            {
+                Text = "优先按起止号差异判断计数段（SmartDiff）",
+                Checked = options.SmartDiff,
+                Font = new Font("Microsoft YaHei UI", 8.8f),
+                Bounds = new Rectangle(162, 115, cardWidth - 176, 26)
+            };
+            advancedCard.Controls.AddRange(new Control[] { _width, _smartDiff });
+            body.Controls.Add(advancedCard);
+
+            // 底部固定保存栏
+            var footer = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 54,
+                BackColor = Color.White
+            };
+            footer.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(226, 232, 240)))
+                    e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
+            };
+            var errorLabel = new Label
+            {
+                Name = "PitStopSettingsError",
+                Text = "",
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(185, 28, 28),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(18, 12, 360, 30)
+            };
+            var cancel = new AntdUI.Button
+            {
+                Text = "取消",
+                DialogResult = DialogResult.Cancel,
+                Bounds = new Rectangle(formWidth - 208, 10, 88, 34)
+            };
+            var save = new AntdUI.Button
+            {
+                Text = "保存设置",
+                Type = AntdUI.TTypeMini.Primary,
+                Bounds = new Rectangle(formWidth - 112, 10, 96, 34)
+            };
+            footer.Controls.AddRange(new Control[] { errorLabel, cancel, save });
+
+            Controls.AddRange(new Control[] { body, footer, header });
+            AcceptButton = save;
             CancelButton = cancel;
 
             void UpdatePresetSummary()
@@ -70,8 +217,26 @@ namespace WindowsFormsApp3.Forms.Utils
                 _verified.Enabled = HasCompletePreset;
                 if (!_verified.Enabled && _verified.Checked)
                     _verified.Checked = false;
-                string action = string.IsNullOrWhiteSpace(_action.Text) ? "未设置动作预设" : _action.Text.Trim();
-                presetSummary.Text = _verified.Checked ? $"{action} · 已验证" : $"{action} · 待验证";
+                string action = string.IsNullOrWhiteSpace(_action.Text) ? "未设置" : _action.Text.Trim();
+                bool ok = _verified.Checked && HasCompletePreset;
+                presetPill.Text = ok ? $"{action} · 已验证" : $"{action} · 待验证";
+                presetPill.BackColor = ok ? Color.FromArgb(236, 253, 243) : Color.FromArgb(255, 250, 235);
+                presetPill.ForeColor = ok ? Color.FromArgb(21, 128, 61) : Color.FromArgb(180, 83, 9);
+                int measured = TextRenderer.MeasureText(presetPill.Text, presetPill.Font, Size.Empty, TextFormatFlags.NoPadding).Width + 16;
+                presetPill.Width = Math.Max(90, Math.Min(260, measured));
+            }
+
+            void ResizeToFit()
+            {
+                presetCard.Height = presetFields.Visible ? 222 : 48;
+                int logicalHeight = header.Height + footer.Height + prefCard.Height + presetCard.Height + advancedCard.Height + 60;
+                var workArea = Screen.FromControl(this).WorkingArea;
+                int chromeH = Height - ClientSize.Height;
+                int maxClientH = Math.Max(360, workArea.Height - chromeH - 24);
+                ClientSize = new Size(formWidth, Math.Min((int)Math.Round(logicalHeight * DeviceDpi / 96.0), maxClientH));
+                int clampedTop = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+                int clampedLeft = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+                Location = new Point(clampedLeft, clampedTop);
             }
 
             foreach (var input in new[] { _action, _version, _field, _variable })
@@ -83,49 +248,52 @@ namespace WindowsFormsApp3.Forms.Utils
                 };
             }
             _verified.CheckedChanged += (_, _) => UpdatePresetSummary();
-            UpdatePresetSummary();
-
-            void ResizeSections()
-            {
-                int logicalHeight = 270 + (preset.Visible ? 228 : 0) + (advanced.Visible ? 130 : 0);
-                int limit = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height) - 12;
-                ClientSize = new Size(ClientSize.Width, Math.Min((int)Math.Round(logicalHeight * DeviceDpi / 96.0), limit));
-            }
+            _width.TextChanged += (_, _) => errorLabel.Text = "";
 
             editPreset.Click += (_, _) =>
             {
-                preset.Visible = !preset.Visible;
-                editPreset.Text = preset.Visible ? "收起动作预设" : "编辑动作预设";
-                ResizeSections();
+                presetFields.Visible = !presetFields.Visible;
+                editPreset.Text = presetFields.Visible ? "收起编辑" : "展开编辑";
+                ResizeToFit();
             };
-            advancedButton.Click += (_, _) =>
+
+            browseButton.Click += (_, _) =>
             {
-                advanced.Visible = !advanced.Visible;
-                advancedButton.Text = advanced.Visible ? "收起高级设置" : "高级设置";
-                ResizeSections();
+                using var dialog = new FolderBrowserDialog
+                {
+                    Description = "选择联动失败时预选 PDF 的工作目录",
+                    SelectedPath = Directory.Exists(_directory.Text.Trim()) ? _directory.Text.Trim() : ""
+                };
+                if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                    _directory.Text = dialog.SelectedPath;
             };
+
             save.Click += (_, _) =>
             {
                 if (!int.TryParse(_width.Text, out int width) || width < 3 || width > 6)
                 {
-                    advanced.Visible = true;
-                    advancedButton.Text = "收起高级设置";
-                    ResizeSections();
+                    errorLabel.Text = "默认递增位数请填写 3 到 6 之间的整数。";
                     _width.Focus();
                     return;
                 }
                 DialogResult = DialogResult.OK;
             };
+
+            UpdatePresetSummary();
+            ResizeToFit();
         }
 
         public PitStopSerialOptions ReadOptions(PitStopSerialOptions previous)
         {
+            int tailWidth = int.TryParse(_width.Text, out int parsed) && parsed >= 3 && parsed <= 6
+                ? parsed
+                : (previous.TailWidth >= 3 && previous.TailWidth <= 6 ? previous.TailWidth : 4);
             return new PitStopSerialOptions
             {
                 Enabled = previous.Enabled,
                 Left = previous.Left,
                 Top = previous.Top,
-                TailWidth = int.Parse(_width.Text),
+                TailWidth = tailWidth,
                 WorkDirectory = _directory.Text.Trim(),
                 Variable = _variable.Text,
                 ActionName = _action.Text.Trim(),
@@ -143,27 +311,75 @@ namespace WindowsFormsApp3.Forms.Utils
             !string.IsNullOrWhiteSpace(_version.Text) && !string.IsNullOrWhiteSpace(_field.Text) &&
             !string.IsNullOrWhiteSpace(_variable.Text);
 
-        private static FlowLayoutPanel CreateSection() => new FlowLayoutPanel
+        private static Panel CreateCard(int width, int height)
         {
-            Width = 540, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty, Visible = false
-        };
-
-        private static AntdUI.Input AddInput(Control container, string title, string value, string name)
-        {
-            var row = new FlowLayoutPanel { Width = 540, Height = 43, WrapContents = false };
-            row.Controls.Add(new AntdUI.Label { Text = title, Width = 245, Height = 34 });
-            var input = new AntdUI.Input { Name = name, Text = value ?? "", Width = 275, Height = 36 };
-            row.Controls.Add(input);
-            container.Controls.Add(row);
-            return input;
+            var panel = new Panel
+            {
+                Width = width,
+                Height = height,
+                BackColor = Color.White,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            panel.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(226, 232, 240)))
+                    e.Graphics.DrawRectangle(pen, 0, 0, panel.Width - 1, panel.Height - 1);
+            };
+            return panel;
         }
 
-        private static AntdUI.Checkbox AddCheck(Control container, string title, bool value)
+        private static Label CreateCardHeading(string text, int x, int y) => new Label
         {
-            var check = new AntdUI.Checkbox { Text = title, Checked = value, Width = 530, Height = 24 };
-            container.Controls.Add(check);
+            Text = text,
+            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(15, 23, 42),
+            AutoSize = true,
+            Location = new Point(x, y)
+        };
+
+        private static AntdUI.Checkbox AddCheckWithDescription(Control container, int top, int width,
+            string title, string description, bool value, string name = null)
+        {
+            var check = new AntdUI.Checkbox
+            {
+                Text = title,
+                Checked = value,
+                Font = new Font("Microsoft YaHei UI", 9f),
+                Bounds = new Rectangle(14, top, width, 24)
+            };
+            if (!string.IsNullOrEmpty(name))
+                check.Name = name;
+            var desc = new Label
+            {
+                Text = description,
+                Font = new Font("Microsoft YaHei UI", 8f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Bounds = new Rectangle(34, top + 22, Math.Max(120, width - 20), 18),
+                AutoEllipsis = true
+            };
+            container.Controls.AddRange(new Control[] { check, desc });
             return check;
+        }
+
+        private static AntdUI.Input AddGridInput(Control container, string title, string value, string name,
+            int x, int y, int width, string placeholder)
+        {
+            var label = new Label
+            {
+                Text = title,
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                Bounds = new Rectangle(x, y, width, 18)
+            };
+            var input = new AntdUI.Input
+            {
+                Name = name,
+                Text = value ?? "",
+                PlaceholderText = placeholder,
+                Bounds = new Rectangle(x, y + 20, width, 32)
+            };
+            container.Controls.AddRange(new Control[] { label, input });
+            return input;
         }
     }
 }

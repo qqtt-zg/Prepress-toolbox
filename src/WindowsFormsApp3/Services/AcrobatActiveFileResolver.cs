@@ -208,6 +208,8 @@ namespace WindowsFormsApp3.Services
                 trimmed = trimmed.Substring(4);
             else if (trimmed.StartsWith("//", StringComparison.Ordinal))
                 trimmed = @"\\" + trimmed.Substring(2).Replace('/', '\\');
+            else if (trimmed.Length > 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+                trimmed = trimmed.Replace('/', '\\');
 
             return trimmed;
         }
@@ -331,8 +333,8 @@ namespace WindowsFormsApp3.Services
                     return AcrobatLinkedDocState.Closed;
 
                 if (IsFullPdfPath(linked.NormalizedFilePath) &&
-                    IsFullPdfPath(snapshot.NormalizedFilePath) &&
-                    !string.Equals(snapshot.NormalizedFilePath, linked.NormalizedFilePath, StringComparison.OrdinalIgnoreCase))
+                    (!IsFullPdfPath(snapshot.NormalizedFilePath) ||
+                     !string.Equals(snapshot.NormalizedFilePath, linked.NormalizedFilePath, StringComparison.OrdinalIgnoreCase)))
                     return AcrobatLinkedDocState.SwitchedOrSavedAs;
             }
 

@@ -209,9 +209,11 @@ namespace WindowsFormsApp3.Services
 
             var labels = new List<(string Name, Rect Bounds)>();
             var inputs = new List<(AutomationElement Element, Rect Bounds, bool IsSpinner)>();
+            var spinnerBounds = new List<Rect>();
             try
             {
                 var descendants = scope.FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition);
+                var rawInputs = new List<(AutomationElement Element, Rect Bounds, bool IsSpinner)>();
                 foreach (AutomationElement item in descendants)
                 {
                     token.ThrowIfCancellationRequested();
@@ -231,11 +233,35 @@ namespace WindowsFormsApp3.Services
                         else if (cur.IsEnabled && !cur.IsPassword &&
                             (cur.ControlType == ControlType.Edit || cur.ControlType == ControlType.Spinner))
                         {
-                            inputs.Add((item, rect, cur.ControlType == ControlType.Spinner));
+                            bool isSpinner = cur.ControlType == ControlType.Spinner;
+                            rawInputs.Add((item, rect, isSpinner));
+                            if (isSpinner)
+                                spinnerBounds.Add(rect);
                         }
                     }
                     catch (ElementNotAvailableException) { }
                     catch (COMException) { }
+                }
+
+                // Qt QSpinBox 会同时暴露外层 Spinner 与内部 Edit：若外层支持写值则忽略内部重复 Edit，避免错位匹配。
+                var writableSpinners = new List<Rect>();
+                foreach (var candidate in rawInputs)
+                {
+                    if (!candidate.IsSpinner)
+                        continue;
+                    if (SupportsWritableValue(candidate.Element))
+                    {
+                        inputs.Add(candidate);
+                        writableSpinners.Add(candidate.Bounds);
+                    }
+                }
+                foreach (var candidate in rawInputs)
+                {
+                    if (candidate.IsSpinner)
+                        continue;
+                    bool nestedInWritableSpinner = writableSpinners.Any(box => ContainsBounds(box, candidate.Bounds));
+                    if (!nestedInWritableSpinner)
+                        inputs.Add(candidate);
                 }
             }
             catch (ElementNotAvailableException)
@@ -249,9 +275,10 @@ namespace WindowsFormsApp3.Services
 
             var filled = new List<string>();
             var failed = new List<string>();
-            var usedInputs = new HashSet<AutomationElement>();
+            var usedInputs = new HashSet<int>();
+            var inputRects = inputs.Select(item => item.Bounds).ToList();
 
-            // 按从上到下的行顺序逐一匹配每个变量名右侧紧邻的输入控件。
+            // 按从上到下的行顺序逐一匹配每个变量名右侧紧邻且垂直最对齐的输入控件。
             foreach (var label in labels.OrderBy(item => item.Bounds.Top))
             {
                 token.ThrowIfCancellationRequested();
@@ -259,27 +286,20 @@ namespace WindowsFormsApp3.Services
                 if (string.IsNullOrEmpty(targetValue))
                     continue;
 
-                double labelCenterY = (label.Bounds.Top + label.Bounds.Bottom) / 2.0;
-                var candidate = inputs
-                    .Where(input => !usedInputs.Contains(input.Element))
-                    .Where(input =>
-                    {
-                        double inputCenterY = (input.Bounds.Top + input.Bounds.Bottom) / 2.0;
-                        double tolerance = Math.Max(label.Bounds.Height, input.Bounds.Height) * 0.75;
-                        return Math.Abs(inputCenterY - labelCenterY) <= tolerance &&
-                               input.Bounds.Left >= label.Bounds.Right - 4;
-                    })
-                    .OrderBy(input => input.Bounds.Left)
-                    .FirstOrDefault();
-
-                if (candidate.Element == null)
+                int matchedIndex = FindBestInputIndex(label.Bounds, inputRects, usedInputs);
+                if (matchedIndex < 0)
                     continue;
 
-                usedInputs.Add(candidate.Element);
+                var candidate = inputs[matchedIndex];
+                usedInputs.Add(matchedIndex);
                 string cleanName = NormalizeVariableName(label.Name);
                 if (!IsCurrent())
-                    return new PitStopSmartPreflightFillResult { Status = PitStopSmartPreflightFillStatus.TargetChanged };
-                if (TryWriteInput(candidate.Element, targetValue, candidate.IsSpinner, IsCurrent, token))
+                    return new PitStopSmartPreflightFillResult { Status = PitStopSmartPreflightFillStatus.TargetChanged, DialogHandle = dialogHandle };
+
+                var outcome = TryWriteInput(candidate.Element, targetValue, candidate.IsSpinner, IsCurrent, token);
+                if (outcome == WriteInputOutcome.TargetChanged)
+                    return new PitStopSmartPreflightFillResult { Status = PitStopSmartPreflightFillStatus.TargetChanged, DialogHandle = dialogHandle };
+                if (outcome == WriteInputOutcome.Written)
                     filled.Add(cleanName);
                 else
                     failed.Add(cleanName);
@@ -305,37 +325,136 @@ namespace WindowsFormsApp3.Services
             };
         }
 
-        private static bool TryWriteInput(AutomationElement element, string value, bool isSpinner,
-            Func<bool> isCurrent, CancellationToken token)
+        private enum WriteInputOutcome
+        {
+            Written,
+            Failed,
+            TargetChanged
+        }
+
+        internal static bool MatchesWrittenValue(string observed, string expected, bool isSpinner)
+        {
+            if (observed == null || expected == null)
+                return false;
+            if (string.Equals(observed, expected, StringComparison.Ordinal))
+                return true;
+            if (!isSpinner)
+                return false;
+
+            string trimmed = observed.Trim();
+            if (!trimmed.StartsWith(expected, StringComparison.Ordinal))
+                return false;
+            if (trimmed.Length == expected.Length)
+                return true;
+
+            // Spinner 可能自动附带单位后缀（如 "5 pt"），但后续绝不能紧跟数字或小数点（防止把 "50 pt" 误判为 "5"）。
+            char next = trimmed[expected.Length];
+            return !char.IsDigit(next) && next != '.' && next != ',';
+        }
+
+        internal static int FindBestInputIndex(Rect labelBounds, IReadOnlyList<Rect> inputBounds, HashSet<int> usedIndices)
+        {
+            double labelCenterY = (labelBounds.Top + labelBounds.Bottom) / 2.0;
+            int bestIndex = -1;
+            double bestDistanceY = double.MaxValue;
+            double bestLeft = double.MaxValue;
+
+            for (int i = 0; i < inputBounds.Count; i++)
+            {
+                if (usedIndices != null && usedIndices.Contains(i))
+                    continue;
+                Rect box = inputBounds[i];
+                if (box.Left < labelBounds.Right - 4)
+                    continue;
+
+                double inputCenterY = (box.Top + box.Bottom) / 2.0;
+                double distanceY = Math.Abs(inputCenterY - labelCenterY);
+                bool centerInsideInput = labelCenterY >= box.Top - 2 && labelCenterY <= box.Bottom + 2;
+                double compactTolerance = Math.Min(labelBounds.Height, box.Height) * 0.75 + 4;
+                if (!centerInsideInput && distanceY > compactTolerance)
+                    continue;
+
+                if (bestIndex < 0 ||
+                    distanceY < bestDistanceY - 1.0 ||
+                    (Math.Abs(distanceY - bestDistanceY) <= 1.0 && box.Left < bestLeft))
+                {
+                    bestIndex = i;
+                    bestDistanceY = distanceY;
+                    bestLeft = box.Left;
+                }
+            }
+
+            return bestIndex;
+        }
+
+        private static bool ContainsBounds(Rect outer, Rect inner) =>
+            inner.Left >= outer.Left - 2 && inner.Top >= outer.Top - 2 &&
+            inner.Right <= outer.Right + 2 && inner.Bottom <= outer.Bottom + 2;
+
+        private static bool SupportsWritableValue(AutomationElement element)
         {
             try
             {
-                if (!element.TryGetCurrentPattern(ValuePattern.Pattern, out object pattern))
-                    return false;
-                var vp = (ValuePattern)pattern;
-                if (vp.Current.IsReadOnly)
-                    return false;
-
-                if (!isCurrent())
-                    return false;
-                token.ThrowIfCancellationRequested();
-                vp.SetValue(value);
-                Thread.Sleep(30);
-                string observed = vp.Current.Value ?? "";
-                if (string.Equals(observed, value, StringComparison.Ordinal))
-                    return true;
-                if (isSpinner && observed.StartsWith(value, StringComparison.Ordinal))
-                    return true;
+                if (element.TryGetCurrentPattern(ValuePattern.Pattern, out object vpObj))
+                    return !((ValuePattern)vpObj).Current.IsReadOnly;
+                if (element.TryGetCurrentPattern(RangeValuePattern.Pattern, out object rvpObj))
+                    return !((RangeValuePattern)rvpObj).Current.IsReadOnly;
                 return false;
             }
             catch (ElementNotAvailableException) { return false; }
             catch (COMException) { return false; }
             catch (InvalidOperationException) { return false; }
+        }
+
+        private static WriteInputOutcome TryWriteInput(AutomationElement element, string value, bool isSpinner,
+            Func<bool> isCurrent, CancellationToken token)
+        {
+            try
+            {
+                if (element.TryGetCurrentPattern(ValuePattern.Pattern, out object pattern))
+                {
+                    var vp = (ValuePattern)pattern;
+                    if (vp.Current.IsReadOnly)
+                        return WriteInputOutcome.Failed;
+
+                    if (!isCurrent())
+                        return WriteInputOutcome.TargetChanged;
+                    token.ThrowIfCancellationRequested();
+                    vp.SetValue(value);
+                    Thread.Sleep(30);
+                    string observed = vp.Current.Value ?? "";
+                    return MatchesWrittenValue(observed, value, isSpinner)
+                        ? WriteInputOutcome.Written
+                        : WriteInputOutcome.Failed;
+                }
+
+                if (isSpinner && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double numeric) &&
+                    element.TryGetCurrentPattern(RangeValuePattern.Pattern, out object rangePattern))
+                {
+                    var rvp = (RangeValuePattern)rangePattern;
+                    if (rvp.Current.IsReadOnly)
+                        return WriteInputOutcome.Failed;
+
+                    if (!isCurrent())
+                        return WriteInputOutcome.TargetChanged;
+                    token.ThrowIfCancellationRequested();
+                    rvp.SetValue(numeric);
+                    Thread.Sleep(30);
+                    return Math.Abs(rvp.Current.Value - numeric) < 0.001
+                        ? WriteInputOutcome.Written
+                        : WriteInputOutcome.Failed;
+                }
+
+                return WriteInputOutcome.Failed;
+            }
+            catch (ElementNotAvailableException) { return WriteInputOutcome.TargetChanged; }
+            catch (COMException) { return WriteInputOutcome.Failed; }
+            catch (InvalidOperationException) { return WriteInputOutcome.Failed; }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 LogHelper.Warn($"PitStop 智能预检变量写入异常: {ex.Message}");
-                return false;
+                return WriteInputOutcome.Failed;
             }
         }
 

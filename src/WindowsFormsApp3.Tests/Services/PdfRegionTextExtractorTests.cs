@@ -313,5 +313,51 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal("ArialMT", labelStyle.FontName);
             Assert.Equal(10f, labelStyle.FontSizePt);
         }
+
+        [Fact]
+        public void PopplerLayoutAllowsTinyEdgeOverflowAndOfflineOcrExtractsLastJsonLine()
+        {
+            string xml = @"<flow><page width=""100"" height=""50"">
+                <line xMin=""-0.01"" yMin=""0.0"" xMax=""100.02"" yMax=""10.0"">
+                    <word>S/N:AA0001-AA0010</word>
+                </line>
+            </page></flow>";
+            var expected = new PitStopPdfPageText(1, 1, new System.Drawing.SizeF(100, 50), System.Array.Empty<PitStopPdfTextLine>());
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+            var recovered = PitStopPopplerTextReader.ReadLayout(stream, expected);
+
+            Assert.Single(recovered.Lines);
+            Assert.Equal("S/N:AA0001-AA0010", recovered.Lines[0].Text);
+            Assert.InRange(recovered.Lines[0].Bounds.Left, 0f, 1f);
+            Assert.InRange(recovered.Lines[0].Bounds.Right, 0f, 1f);
+
+            string noisyStdout = "[onnxruntime warning] init ok\n{\"requestNonce\":\"abc\",\"lines\":[{\"text\":\"AA0001\"}]}\n";
+            Assert.Equal("{\"requestNonce\":\"abc\",\"lines\":[{\"text\":\"AA0001\"}]}",
+                PitStopOfflineOcrService.ExtractLastJsonLine(noisyStdout));
+
+            Assert.Throws<System.ArgumentException>(() =>
+                PitStopPdfCropRenderer.PixelArea(new System.Drawing.SizeF(100, 100),
+                    new System.Drawing.RectangleF(1f, 0.2f, 0.00005f, 0.2f), 400));
+        }
+
+        [Fact]
+        public void Keeps180DegreeRotatedTextFragmentsOnTheSameLine()
+        {
+            using (var pdf = new PdfDocument(new PdfWriter(_path)))
+            {
+                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                var page = pdf.AddNewPage(new PageSize(400, 200));
+                var canvas = new PdfCanvas(page);
+                // 两次绘制轻微不同正负零方向向量的 180° 倒置文本片段
+                canvas.BeginText().SetFontAndSize(font, 10f)
+                    .SetTextMatrix(-1f, 0.0001f, -0.0001f, -1f, 300, 100).ShowText("SERIAL: ").EndText();
+                canvas.BeginText().SetFontAndSize(font, 10f)
+                    .SetTextMatrix(-1f, -0.0001f, 0.0001f, -1f, 256, 100).ShowText("AA0051-AA0053").EndText();
+            }
+
+            var pageText = PdfRegionTextExtractor.Read(_path, 1);
+            Assert.Single(pageText.Lines);
+            Assert.Equal("SERIAL: AA0051-AA0053", pageText.Lines[0].Text);
+        }
     }
 }

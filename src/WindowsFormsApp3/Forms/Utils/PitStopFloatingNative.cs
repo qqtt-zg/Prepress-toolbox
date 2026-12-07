@@ -24,14 +24,16 @@ namespace WindowsFormsApp3.Forms.Utils
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        internal static extern bool EnableWindow(IntPtr handle, bool enable);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool IsWindowEnabled(IntPtr handle);
 
-        [DllImport("user32.dll")]
-        internal static extern int GetWindowLong(IntPtr handle, int index);
+        internal static IntPtr GetWindowLongPtrCompat(IntPtr handle, int index) =>
+            IntPtr.Size == 8 ? GetWindowLongPtr64(handle, index) : new IntPtr(GetWindowLong32(handle, index));
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        private static extern int GetWindowLong32(IntPtr handle, int index);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+        private static extern IntPtr GetWindowLongPtr64(IntPtr handle, int index);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

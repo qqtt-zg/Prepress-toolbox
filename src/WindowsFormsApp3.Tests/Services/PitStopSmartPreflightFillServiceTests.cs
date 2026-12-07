@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Windows;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Presenters;
 using WindowsFormsApp3.Services;
@@ -67,6 +69,36 @@ namespace WindowsFormsApp3.Tests.Services
                 FontSizePt = 17
             };
             Assert.Equal(expected, PitStopSerialPresenter.VerifiedProductSerialStyle(style, "AA0051", "AA0053") != null);
+        }
+
+        [Theory]
+        [InlineData("5", "5", true, true)]
+        [InlineData("5 pt", "5", true, true)]
+        [InlineData("5mm", "5", true, true)]
+        [InlineData("50 pt", "5", true, false)]
+        [InlineData("50", "5", true, false)]
+        [InlineData("5.5 pt", "5", true, false)]
+        [InlineData("5 pt", "5", false, false)]
+        public void SpinnerValueVerificationRejectsNumericPrefixMismatches(string observed, string expected,
+            bool isSpinner, bool shouldMatch)
+        {
+            Assert.Equal(shouldMatch, PitStopSmartPreflightFillService.MatchesWrittenValue(observed, expected, isSpinner));
+        }
+
+        [Fact]
+        public void RowInputMatchingPrefersVerticallyAlignedControlWhenUpperRowIsSkipped()
+        {
+            var inputs = new List<Rect>
+            {
+                // 上方一个较高的多行文本框（跳过未填），与下方行同左对齐
+                new Rect(150, 10, 220, 60),
+                // 当前行右侧精确对齐的输入框
+                new Rect(150, 76, 220, 24)
+            };
+            var labelBounds = new Rect(20, 78, 100, 20);
+
+            int matched = PitStopSmartPreflightFillService.FindBestInputIndex(labelBounds, inputs, new HashSet<int>());
+            Assert.Equal(1, matched);
         }
     }
 }
