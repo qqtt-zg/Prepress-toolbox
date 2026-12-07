@@ -44,7 +44,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
     internal sealed class PitStopSerialFloatingForm : Form
     {
-        private const int BaseWidth = 388;
+        private const int BaseWidth = 316;
         private const int DropShadowStyle = 0x00020000;
 
         private readonly Panel _headerPanel;
@@ -275,7 +275,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 }
             };
 
-            Display(null, "切到 Acrobat 点「读当前页」，或直接拖入 PDF 读取并打开。", "", 0, 0);
+            Display(null, "点「读当前页」，或直接拖入 PDF。", "", 0, 0);
         }
 
         protected override bool ShowWithoutActivation => true;
@@ -510,32 +510,34 @@ namespace WindowsFormsApp3.Forms.Utils
         private void Relayout()
         {
             int width = ScalePx(BaseWidth);
-            int padLeft = ScalePx(13);
-            int padRight = ScalePx(11);
-            int padTop = ScalePx(9);
-            int padBottom = ScalePx(10);
-            int gap = ScalePx(7);
+            int padLeft = ScalePx(10);
+            int padRight = ScalePx(8);
+            int padTop = ScalePx(6);
+            int padBottom = ScalePx(7);
+            int gap = ScalePx(5);
             int contentWidth = width - padLeft - padRight;
 
             int y = padTop;
 
-            // 1. 顶部栏
+            // 1. 顶部栏（按实测文本宽度为「待读取」「详情」留足空间，杜绝切字）
             int headerH = ScalePx(22);
             _headerPanel.SetBounds(padLeft, y, contentWidth, headerH);
-            int gripW = ScalePx(12);
-            int pageTagW = ScalePx(42);
+            int gripW = ScalePx(14);
+            int pageTagW = Math.Max(ScalePx(40), TextRenderer.MeasureText(_pageTag.Text ?? "", _uiSmallBoldFont,
+                Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
             int hideW = ScalePx(22);
-            int detailsW = ScalePx(44);
+            int detailsW = Math.Max(ScalePx(36), TextRenderer.MeasureText(_detailsButton.Text ?? "详情", _uiSmallFont,
+                Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
             int hx = 0;
             _gripLabel.SetBounds(hx, 0, gripW, headerH);
             hx += gripW + ScalePx(2);
             _pageTag.SetBounds(hx, ScalePx(2), pageTagW, headerH - ScalePx(4));
             hx += pageTagW + ScalePx(5);
             int detailsX = contentWidth - hideW - detailsW - ScalePx(2);
-            int srcW = Math.Max(ScalePx(60), detailsX - hx - ScalePx(4));
+            int srcW = Math.Max(ScalePx(50), detailsX - hx - ScalePx(4));
             _source.SetBounds(hx, 0, srcW, headerH);
-            _detailsButton.SetBounds(detailsX, ScalePx(1), detailsW, headerH - ScalePx(2));
-            _hideButton.SetBounds(contentWidth - hideW, ScalePx(1), hideW, headerH - ScalePx(2));
+            _detailsButton.SetBounds(detailsX, 0, detailsW, headerH);
+            _hideButton.SetBounds(contentWidth - hideW, 0, hideW, headerH);
             y += headerH + gap;
 
             // 2. PO 胶囊 + 状态说明行（未检出 PO 时隐藏胶囊；若无其他状态文案则整行收起）
@@ -576,11 +578,11 @@ namespace WindowsFormsApp3.Forms.Utils
                 _rangeCard.Visible = false;
             }
 
-            // 4. 舒展主操作按钮行（28px 高、6px 间距，4 个核心按钮清晰好点）
-            int btnH = ScalePx(28);
-            int btnGap = ScalePx(6);
+            // 4. 小巧精致主操作按钮行（24px 高、4px 间距，4 个核心按钮比例均衡）
+            int btnH = ScalePx(24);
+            int btnGap = ScalePx(4);
             _primaryRow.SetBounds(padLeft, y, contentWidth, btnH);
-            int ocrW = Math.Max(ScalePx(56), MeasureButtonMinWidth(_ocrButton));
+            int ocrW = Math.Max(ScalePx(46), MeasureButtonMinWidth(_ocrButton));
             int growW = (contentWidth - ocrW - btnGap * 3) / 3;
             int bx = 0;
             _readButton.SetBounds(bx, 0, growW, btnH);
@@ -592,23 +594,23 @@ namespace WindowsFormsApp3.Forms.Utils
             _ocrButton.SetBounds(bx, 0, ocrW, btnH);
             y += btnH;
 
-            // 5. 详情展开区（27px 高子按钮 + 按文字实测保底宽度，杜绝折行截字）
+            // 5. 详情展开区（23px 小巧子按钮 + 精准无边距绘制，绝不切字）
             if (_detailsExpanded)
             {
-                y += ScalePx(8);
+                y += ScalePx(6);
                 int dy = 0;
                 int previewH = MeasurePreviewHeight(contentWidth);
                 _preview.SetBounds(0, dy, contentWidth, previewH);
-                dy += previewH + ScalePx(7);
+                dy += previewH + ScalePx(5);
 
-                int subBtnH = ScalePx(27);
+                int subBtnH = ScalePx(23);
                 _reviewRow.SetBounds(0, dy, contentWidth, subBtnH);
-                int pageBtnW = Math.Max(ScalePx(52), Math.Max(MeasureButtonMinWidth(_previous), MeasureButtonMinWidth(_next)));
+                int pageBtnW = Math.Max(ScalePx(40), Math.Max(MeasureButtonMinWidth(_previous), MeasureButtonMinWidth(_next)));
                 var regionsBtn = (Button)_reviewRow.Controls[2];
                 var confirmBtn = (Button)_reviewRow.Controls[3];
                 int remainReview = contentWidth - pageBtnW * 2 - btnGap * 3;
                 int confirmMinW = MeasureButtonMinWidth(confirmBtn);
-                int regionsW = Math.Max(MeasureButtonMinWidth(regionsBtn), Math.Min(remainReview - confirmMinW, remainReview / 2 - ScalePx(4)));
+                int regionsW = Math.Max(MeasureButtonMinWidth(regionsBtn), Math.Min(remainReview - confirmMinW, (int)(remainReview * 0.45)));
                 int rx = 0;
                 _previous.SetBounds(rx, 0, pageBtnW, subBtnH);
                 rx += pageBtnW + btnGap;
@@ -617,11 +619,11 @@ namespace WindowsFormsApp3.Forms.Utils
                 regionsBtn.SetBounds(rx, 0, regionsW, subBtnH);
                 rx += regionsW + btnGap;
                 confirmBtn.SetBounds(rx, 0, contentWidth - rx, subBtnH);
-                dy += subBtnH + ScalePx(6);
+                dy += subBtnH + ScalePx(4);
 
                 _extraRow.SetBounds(0, dy, contentWidth, subBtnH);
                 var settingsBtn = (Button)_extraRow.Controls[2];
-                int setW = Math.Max(ScalePx(66), MeasureButtonMinWidth(settingsBtn));
+                int setW = Math.Max(ScalePx(48), MeasureButtonMinWidth(settingsBtn));
                 int remainExtra = contentWidth - setW - btnGap * 2;
                 int copyPoMinW = MeasureButtonMinWidth(_copyPo);
                 int copyFirstW = Math.Max(MeasureButtonMinWidth(_copyFirst), Math.Min(remainExtra - copyPoMinW, (int)(remainExtra * 0.44)));
@@ -647,7 +649,7 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             var measured = TextRenderer.MeasureText(button.Text ?? "", button.Font,
                 Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-            return measured.Width + ScalePx(16);
+            return measured.Width + ScalePx(12);
         }
 
         private int MeasurePreviewHeight(int contentWidth)
@@ -729,7 +731,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private Button CreateActionButton(string text, PitStopHelperCommand command, bool primary = false, bool compact = false)
         {
-            var button = new Button
+            var button = new CrispFlatButton
             {
                 Name = $"PitStop{command}",
                 Text = text,
@@ -782,7 +784,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private Button CreateGhostButton(string name, string text)
         {
-            var button = new Button
+            var button = new CrispFlatButton
             {
                 Name = name,
                 Text = text,
@@ -799,6 +801,57 @@ namespace WindowsFormsApp3.Forms.Utils
             button.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
             button.FlatAppearance.MouseDownBackColor = Color.FromArgb(226, 232, 240);
             return button;
+        }
+
+        /// <summary>
+        /// 消除 WinForms 原生 Button 默认内边距在小尺寸/高 DPI 下切掉汉字边缘的问题，确保所有按钮单行精准居中。
+        /// </summary>
+        private sealed class CrispFlatButton : Button
+        {
+            private bool _hovered;
+            private bool _pressed;
+
+            public CrispFlatButton()
+            {
+                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { _hovered = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnMouseDown(MouseEventArgs mevent)
+            {
+                if (mevent.Button == MouseButtons.Left) { _pressed = true; Invalidate(); }
+                base.OnMouseDown(mevent);
+            }
+            protected override void OnMouseUp(MouseEventArgs mevent) { _pressed = false; Invalidate(); base.OnMouseUp(mevent); }
+
+            protected override void OnPaint(PaintEventArgs pevent)
+            {
+                var g = pevent.Graphics;
+                Color bg = BackColor;
+                if (!Enabled)
+                    bg = Color.FromArgb(248, 250, 252);
+                else if (_pressed && FlatAppearance.MouseDownBackColor != Color.Empty)
+                    bg = FlatAppearance.MouseDownBackColor;
+                else if (_hovered && FlatAppearance.MouseOverBackColor != Color.Empty)
+                    bg = FlatAppearance.MouseOverBackColor;
+
+                using (var brush = new SolidBrush(bg))
+                    g.FillRectangle(brush, ClientRectangle);
+
+                if (FlatAppearance.BorderSize > 0)
+                {
+                    Color border = Enabled
+                        ? (FlatAppearance.BorderColor != Color.Empty ? FlatAppearance.BorderColor : Color.FromArgb(213, 220, 230))
+                        : Color.FromArgb(226, 232, 240);
+                    using (var pen = new Pen(border, 1f))
+                        g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+
+                Color fg = Enabled ? ForeColor : Color.FromArgb(148, 163, 184);
+                TextRenderer.DrawText(g, Text ?? "", Font, ClientRectangle, fg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            }
         }
 
         private void BindDrag(Control control)

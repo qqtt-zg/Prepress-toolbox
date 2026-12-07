@@ -336,11 +336,11 @@ namespace WindowsFormsApp3.Tests.Forms
             var details = Assert.Single(view.Controls.Find("PitStopDetails", true));
             var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
 
-            // 主操作行去掉「选PDF」后保留 4 个宽敞按钮
+            // 主操作行去掉「选PDF」后保持小巧尺寸（316px 宽、24px 高按钮）
             Assert.Empty(view.Controls.Find("PitStopOpen", true));
-            Assert.InRange(compact.Width * 96 / view.DeviceDpi, 360, 410);
-            Assert.InRange(compact.Height * 96 / view.DeviceDpi, 80, 145);
-            Assert.InRange(read.Height * 96 / view.DeviceDpi, 26, 32);
+            Assert.InRange(compact.Width * 96 / view.DeviceDpi, 290, 330);
+            Assert.InRange(compact.Height * 96 / view.DeviceDpi, 72, 120);
+            Assert.InRange(read.Height * 96 / view.DeviceDpi, 22, 26);
             Assert.Same(read.Parent, capture.Parent);
             Assert.Same(read.Parent, copy.Parent);
 
@@ -349,18 +349,19 @@ namespace WindowsFormsApp3.Tests.Forms
             Assert.Equal(compact.Width, view.ClientSize.Width);
             Assert.True(view.ClientSize.Height > compact.Height);
 
-            // 验证主按钮与详情展开后的所有按钮文字均完整显示不截断
+            // 验证顶部「详情」、主按钮与详情展开后的所有按钮文字均完整显示不截断
             foreach (string name in new[]
             {
+                "PitStopDetails",
                 "PitStopReadAcrobat", "PitStopPasteFirst", "PitStopCopyTemplate", "PitStopCaptureOcr",
                 "PitStopPreviousPage", "PitStopNextPage", "PitStopRegions", "PitStopConfirmJob",
                 "PitStopCopyFirst", "PitStopCopyPo", "PitStopSettings"
             })
             {
-                var btn = Assert.IsType<Button>(Assert.Single(view.Controls.Find(name, true)));
+                var btn = Assert.IsAssignableFrom<Button>(Assert.Single(view.Controls.Find(name, true)));
                 int textW = TextRenderer.MeasureText(btn.Text, btn.Font, Size.Empty,
                     TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-                Assert.True(btn.Width >= textW + 10,
+                Assert.True(btn.Width >= textW + 8,
                     $"Button '{btn.Text}' ({name}) width {btn.Width}px is too narrow for text width {textW}px");
             }
 
