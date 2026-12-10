@@ -522,6 +522,33 @@ namespace WindowsFormsApp3.Tests.Services
             var offsetRange = PitStopSerialParserService.ParseSerial("Carton No.: 51-100到100-100", 4, smartDiff: false, orderQuantity: 50);
             Assert.NotNull(offsetRange.Selected);
             Assert.Equal("%Page Number;padding=1;offset=50%-100", offsetRange.Selected.BuildTemplate("%Page Number%", 1, allowPageCountToken: true));
+
+            // 等长不补零箱号（如 1-2到2-2、1-9到9-9、10-50到20-50）：无需文件名张数即可直接自动锁定，不误提示“请确认实际变化位”
+            var twoCartons = PitStopSerialParserService.ParseSerial(
+                "更改内容：\nCarton No.：1-2到2-2\n一式两份，白色贴纸\n尺寸：105*148MM",
+                tailWidth: 4, smartDiff: false, orderQuantity: null);
+            Assert.NotNull(twoCartons.Selected);
+            Assert.True(twoCartons.Selected.IsUnpadded);
+            Assert.Null(twoCartons.Warning);
+            Assert.Equal(2, twoCartons.CopiesPerNumber);
+            Assert.Equal(2, twoCartons.Selected.Count);
+            Assert.Equal(4, twoCartons.OutputPieces);
+            Assert.Equal("%Page Number%-2",
+                twoCartons.Selected.BuildTemplate("%Page Number%", firstPageValue: 1, allowPageCountToken: false));
+
+            var nineCartons = PitStopSerialParserService.ParseSerial("Carton No.：1-9到9-9", 4, smartDiff: false);
+            Assert.NotNull(nineCartons.Selected);
+            Assert.Equal("%Page Number%-%Page Count%", nineCartons.Selected.BuildTemplate("%Page Number%", 1, allowPageCountToken: true));
+
+            var midCartons = PitStopSerialParserService.ParseSerial("Carton No.：10-50到20-50", 4, smartDiff: false);
+            Assert.NotNull(midCartons.Selected);
+            Assert.Equal("%Page Number;padding=1;offset=9%-50", midCartons.Selected.BuildTemplate("%Page Number%", 1, allowPageCountToken: true));
+
+            // 明确带前导零的 001-02到002-02（tailWidth=3）应保留补零位数，不当成不补零
+            var paddedCartons = PitStopSerialParserService.ParseSerial("Carton No.：001-02到002-02", tailWidth: 3, smartDiff: false);
+            Assert.NotNull(paddedCartons.Selected);
+            Assert.False(paddedCartons.Selected.IsUnpadded);
+            Assert.Equal(3, paddedCartons.Selected.Width);
         }
 
         [Fact]
@@ -694,6 +721,69 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal(2, result.CopiesPerNumber);
             Assert.Equal(100, result.OutputPieces);
             Assert.Equal("S.N:", result.DetectedPrefix);
+        }
+
+        [Fact]
+        public void CrossChecksCustOrderNoProductionDateAndLotNoAcrossTableBodyAndInstructions()
+        {
+            string[] anchors = { "更改内容", "修改内容", "编辑内容" };
+
+            PitStopPdfTextLine[] BuildMetroLines(string bodyOrder, string bodyDate, string bodyLot) => new[]
+            {
+                // 左侧表格正文区（含顶部公司/物料信息跨过右侧说明区顶边，还原真实左成品/右说明分栏与同行合并行）
+                new PitStopPdfTextLine("XPO Logistics", new RectangleF(0.21f, 0.14f, 0.12f, 0.02f)),
+                new PitStopPdfTextLine("MPRO_GWL1500R_", new RectangleF(0.06f, 0.39f, 0.16f, 0.02f)),
+                new PitStopPdfTextLine("Sales Unit GTIN (EAN)", new RectangleF(0.06f, 0.47f, 0.11f, 0.01f)),
+                new PitStopPdfTextLine("Cust. Order No.", new RectangleF(0.18f, 0.47f, 0.07f, 0.01f)),
+                new PitStopPdfTextLine("Production Date", new RectangleF(0.27f, 0.47f, 0.08f, 0.01f)),
+                new PitStopPdfTextLine("Best Before Date", new RectangleF(0.38f, 0.47f, 0.08f, 0.01f)),
+                new PitStopPdfTextLine("4337255297227 " + bodyOrder, new RectangleF(0.06f, 0.50f, 0.20f, 0.02f)),
+                new PitStopPdfTextLine(bodyDate, new RectangleF(0.27f, 0.50f, 0.08f, 0.02f)),
+                new PitStopPdfTextLine("N/A", new RectangleF(0.41f, 0.50f, 0.03f, 0.02f)),
+                new PitStopPdfTextLine("Lot No.", new RectangleF(0.42f, 0.65f, 0.03f, 0.01f)),
+                new PitStopPdfTextLine(bodyLot, new RectangleF(0.42f, 0.67f, 0.04f, 0.02f)),
+                // 右侧说明区
+                new PitStopPdfTextLine("更改内容：", new RectangleF(0.55f, 0.38f, 0.13f, 0.03f)),
+                new PitStopPdfTextLine("Cust. Order No.：73843958", new RectangleF(0.55f, 0.43f, 0.33f, 0.03f)),
+                new PitStopPdfTextLine("Production Date：26.12.2026", new RectangleF(0.55f, 0.47f, 0.36f, 0.03f)),
+                new PitStopPdfTextLine("Carton No.：1-2到2-2", new RectangleF(0.55f, 0.52f, 0.27f, 0.03f)),
+                new PitStopPdfTextLine("Lot No.：2BXII", new RectangleF(0.55f, 0.57f, 0.18f, 0.03f)),
+            };
+
+            // 1. 全部一致：Cust. Order No.、Production Date、Lot No. 自动列对齐比对全部通过
+            var consistent = PitStopSerialParserService.AnalyzePo(
+                BuildMetroLines("73843958", "26.12.2026", "2BXII"), RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(consistent.HasDetectedPo);
+            Assert.Equal(PitStopPoStatus.Consistent, consistent.Status);
+            Assert.Equal(new[] { "73843958" }, consistent.BodyValues);
+            Assert.Equal(new[] { "73843958" }, consistent.InstructionValues);
+            Assert.Equal(2, consistent.AdditionalChecks.Count);
+            var dateCheck = Assert.Single(consistent.AdditionalChecks, c => c.FieldName == "生产日期");
+            var lotCheck = Assert.Single(consistent.AdditionalChecks, c => c.FieldName == "批号");
+            Assert.Equal(PitStopPoStatus.Consistent, dateCheck.Status);
+            Assert.Equal(new[] { "26.12.2026" }, dateCheck.BodyValues);
+            Assert.Equal(PitStopPoStatus.Consistent, lotCheck.Status);
+            Assert.Equal(new[] { "2BXII" }, lotCheck.BodyValues);
+
+            // 2. 分别制造三项冲突：都能精准报出对应冲突项
+            var orderMismatch = PitStopSerialParserService.AnalyzePo(
+                BuildMetroLines("73843959", "26.12.2026", "2BXII"), RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.Equal(PitStopPoStatus.Mismatch, orderMismatch.Status);
+
+            var dateMismatch = PitStopSerialParserService.AnalyzePo(
+                BuildMetroLines("73843958", "25.12.2026", "2BXII"), RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.Equal(PitStopPoStatus.Mismatch,
+                Assert.Single(dateMismatch.AdditionalChecks, c => c.FieldName == "生产日期").Status);
+
+            var lotMismatch = PitStopSerialParserService.AnalyzePo(
+                BuildMetroLines("73843958", "26.12.2026", "2BXI"), RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.Equal(PitStopPoStatus.Mismatch,
+                Assert.Single(lotMismatch.AdditionalChecks, c => c.FieldName == "批号").Status);
+
+            // 3. 普通英文词 "a lot of" 不应误触发批号检测
+            var proseOnly = PitStopSerialParserService.ComparePo("Contains a lot of items", "更改内容：S/N: AA0001-AA0010", true);
+            Assert.False(proseOnly.HasDetectedPo);
+            Assert.Empty(proseOnly.AdditionalChecks);
         }
     }
 }

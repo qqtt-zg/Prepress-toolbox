@@ -14,6 +14,16 @@ namespace WindowsFormsApp3.Models
         NotDetected
     }
 
+    public sealed class PitStopInfoFieldCheckResult
+    {
+        public string FieldName { get; internal set; }
+        public PitStopPoStatus Status { get; internal set; }
+        public IReadOnlyList<string> BodyValues { get; internal set; } = Array.Empty<string>();
+        public IReadOnlyList<string> InstructionValues { get; internal set; } = Array.Empty<string>();
+        public bool HasDetected { get; internal set; }
+        public bool IsAutoSplit { get; internal set; }
+    }
+
     public sealed class PitStopPoResult
     {
         public PitStopPoStatus Status { get; internal set; }
@@ -22,6 +32,8 @@ namespace WindowsFormsApp3.Models
         /// <summary>是否在文档或框选区域中实际检出了 PO 标签/值；为 false 时界面隐藏 PO 核对区。</summary>
         public bool HasDetectedPo { get; internal set; }
         public bool IsAutoSplit { get; internal set; }
+        /// <summary>除 PO/订单号之外的额外双区核对结果（如生产日期、批号）。</summary>
+        public IReadOnlyList<PitStopInfoFieldCheckResult> AdditionalChecks { get; internal set; } = Array.Empty<PitStopInfoFieldCheckResult>();
     }
 
     public sealed class PitStopSerialCounter

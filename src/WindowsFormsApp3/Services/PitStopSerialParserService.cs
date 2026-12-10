@@ -13,7 +13,14 @@ namespace WindowsFormsApp3.Services
     {
         private const string Code = @"[A-Z0-9]+(?:[-/][A-Z0-9]+)*";
         private const string RangeSeparator = @"(?:到|至|~|—)";
-        private const string PoLabel = @"(?<![A-Z0-9_])P\.?[ \t]*O\.?[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|号[ \t]*:?|:)";
+        private const string PoLabel =
+            @"(?<![A-Z0-9_])(?:P\.?[ \t]*O\.?[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|号[ \t]*:?|:)|CUST(?:OMER)?\.?[ \t]+ORDER[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|:)|客户订单号[ \t]*:?)";
+        private const string ProdDateLabel =
+            @"(?<![A-Z0-9_])(?:PROD(?:UCTION)?\.?[ \t]+DATE|MFG\.?[ \t]+DATE|MANUFACTUR(?:E|ING)[ \t]+DATE|生产日期|制造日期)(?:[ \t]*:|(?![A-Z0-9_]))[ \t]*";
+        private const string LotLabel =
+            @"(?<![A-Z0-9_])(?:LOT[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|:)|BATCH[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|:)|(?:生产)?批号[ \t]*:?)";
+        private const string KnownTableHeaderStop =
+            @"(?<![A-Z0-9_])(?:P\.?[ \t]*O\.?[ \t]*(?:NO\.?|#|号)?|CUST(?:OMER)?\.?[ \t]+ORDER[ \t]*(?:NO\.?|#)?|客户订单号|PROD(?:UCTION)?\.?[ \t]+DATE|MFG\.?[ \t]+DATE|生产日期|制造日期|BEST[ \t]+BEFORE[ \t]+DATE|LOT[ \t]*(?:NO\.?|#)?|BATCH[ \t]*(?:NO\.?|#)?|(?:生产)?批号)(?![A-Z0-9_])";
         private const string OtherField = @"(?:MODEL[ \t]+(?:NO\.?|NUMBER)|型号|尺寸|日期|数量|[A-Z][A-Z \t\.]{0,30})[ \t]*:";
         private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|(?<!\.)S[/.]N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*";
         // 箱号/件号说明标签（常见于外箱/装箱贴，正文里常与号码分作表格上下两行，因此不默认作为同行前缀拼进流水号）
@@ -21,14 +28,30 @@ namespace WindowsFormsApp3.Services
         private const string SerialLabel =
             @"(?:(?:编辑内容|更改内容|修改内容)[ \t]*:[ \t]*)?(?:(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码|" + CartonFieldLabel + @")[ \t]*:?[ \t]*(?<prefix>" + InlineSerialPrefix + @")?|(?<prefix>" + InlineSerialPrefix + @"))";
         private static readonly Regex Po = Pattern(PoLabel);
-        private static readonly Regex NextField = Pattern(PoLabel + "|" + OtherField);
-        // PO 值截断规则：遇到下一字段、流水号标签或常见分隔标点即止，避免吞掉同行后续说明导致漏检。
+        private static readonly Regex NextField = Pattern(PoLabel + "|" + ProdDateLabel + "|" + LotLabel + "|" + OtherField);
+        // 核对字段值截断规则：遇到下一字段、表头标签、流水号标签或常见分隔标点即止，避免吞掉同行后续说明导致漏检。
         private static readonly Regex PoValueStop = Pattern(
-            PoLabel + "|" + OtherField + "|" + InlineSerialPrefix +
+            PoLabel + "|" + ProdDateLabel + "|" + LotLabel + "|" + KnownTableHeaderStop + "|" + OtherField + "|" + InlineSerialPrefix + "|" + CartonFieldLabel +
             @"|(?:流水号|序列号|更改内容|修改内容|编辑内容|字体|字号|一式)|[,，;；。()（）]");
-        // 真实 PO 号至少包含一位数字，长度 3～25，排除 NONE / N/A / TBD 等纯英文占位词。
+        // 真实 PO / 客户订单号至少包含一位数字，长度 3～25，排除 NONE / N/A / TBD 等纯英文占位词。
         private static readonly Regex PoValue = Pattern(@"^(?=.*[0-9])[A-Z0-9][A-Z0-9 /-]{1,23}[A-Z0-9]$");
-        private static readonly Regex Interference = Pattern("^(?:" + PoLabel + "|" + OtherField + ")");
+        // 生产日期值：允许常见点/杠/斜杠/年月日写法，至少包含两位数字且排除 N/A / NONE / TBD。
+        private static readonly Regex ProdDateValue = Pattern(@"^(?!(?:N/?A|NONE|TBD)$)(?=.*[0-9].*[0-9])[A-Z0-9][A-Z0-9 ./\-年月日]{1,28}[A-Z0-9日]$");
+        // 批号值：兼容数字+字母（如 2BXII、202612A）、纯字母数字混合批号，排除 N/A / NONE / TBD 等占位词。
+        private static readonly Regex LotValue = Pattern(@"^(?!(?:N/?A|NONE|TBD|NA)$)[A-Z0-9][A-Z0-9._/-]{0,22}[A-Z0-9]$");
+        private static readonly Regex WhitespaceToken = new Regex(@"\S+", RegexOptions.Compiled);
+        private static readonly Regex KnownTableHeaderStopRegex = Pattern("^" + KnownTableHeaderStop + "$");
+        private static readonly InfoFieldSpec PoFieldSpec = new InfoFieldSpec(
+            "PO",
+            Po,
+            Po,
+            PoValue);
+        private static readonly InfoFieldSpec[] AdditionalCheckSpecs =
+        {
+            new InfoFieldSpec("生产日期", Pattern(ProdDateLabel), Pattern(ProdDateLabel), ProdDateValue, collapseSpaces: true),
+            new InfoFieldSpec("批号", Pattern(LotLabel), Pattern(LotLabel), LotValue)
+        };
+        private static readonly Regex Interference = Pattern("^(?:" + PoLabel + "|" + ProdDateLabel + "|" + LotLabel + "|" + OtherField + ")");
         private static readonly Regex Serial = Pattern("^" + SerialLabel);
         private static readonly Regex TrailingInlinePrefix = Pattern(@"(?<![A-Z0-9_/-])(" + InlineSerialPrefix + @")$");
         private static readonly Regex PrefixedRange = Pattern(
@@ -391,36 +414,27 @@ namespace WindowsFormsApp3.Services
 
         public static PitStopPoResult ComparePo(string body, string instructions, bool regionsVerified)
         {
-            var left = ReadPo(body);
-            var right = ReadPo(instructions);
-            var result = new PitStopPoResult
+            var left = ReadFieldFromText(body, PoFieldSpec);
+            var right = ReadFieldFromText(instructions, PoFieldSpec);
+            var result = BuildPoResult(left, right, regionsVerified, isAutoSplit: false);
+            var extras = new List<PitStopInfoFieldCheckResult>();
+            foreach (var spec in AdditionalCheckSpecs)
             {
-                BodyValues = left.Values,
-                InstructionValues = right.Values,
-                HasDetectedPo = left.HasLabel || right.HasLabel
-            };
-
-            if (!regionsVerified || left.Ambiguous || right.Ambiguous)
-                return result;
-            if (left.Values.Count == 1 && right.Values.Count == 1)
-            {
-                result.Status = NormalizeWidth(left.Values[0]).ToUpperInvariant() ==
-                    NormalizeWidth(right.Values[0]).ToUpperInvariant()
-                    ? PitStopPoStatus.Consistent : PitStopPoStatus.Mismatch;
+                var lExtra = ReadFieldFromText(body, spec);
+                var rExtra = ReadFieldFromText(instructions, spec);
+                var item = BuildInfoFieldResult(spec.FieldName, lExtra, rExtra, regionsVerified, isAutoSplit: false);
+                if (item.HasDetected)
+                    extras.Add(item);
             }
-            else if (left.Values.Count == 1 || right.Values.Count == 1)
-                result.Status = PitStopPoStatus.SingleSideOnly;
-            else
-                result.Status = PitStopPoStatus.NotDetected;
-
+            result.AdditionalChecks = extras;
             return result;
         }
 
         /// <summary>
-        /// 综合分析页面 PO：
+        /// 综合分析页面 PO / Cust. Order No. / 生产日期 / 批号：
         /// 1. 已手动框选或有人工 OCR 时按双区严格比对；
-        /// 2. 未手动框选时先全页扫描是否存在 PO 标签：全页无 PO 则返回 HasDetectedPo=false 供界面隐藏；
-        /// 3. 全页存在 PO 时，若存在明确的正文/说明分界锚点则自动双区比对，否则保留 HasDetectedPo=true 提醒人工框选。
+        /// 2. 未手动框选时先全页扫描是否存在待核对字段标签：全页均无则隐藏；
+        /// 3. 检出字段时若存在明确的正文/说明分界锚点则自动双区（含表格上下对齐单元格）比对，否则提醒人工框选。
         /// </summary>
         public static PitStopPoResult AnalyzePo(
             IReadOnlyList<PitStopPdfTextLine> lines,
@@ -440,49 +454,165 @@ namespace WindowsFormsApp3.Services
                     !bodyRegion.IntersectsWith(instructionRegion) &&
                     lines.All(line => (!bodyRegion.IntersectsWith(line.Bounds) || bodyRegion.Contains(line.Bounds)) &&
                                       (!instructionRegion.IntersectsWith(line.Bounds) || instructionRegion.Contains(line.Bounds)));
-                string bodyText = ocrBody ?? string.Join("\n", lines.Where(line => bodyRegion.Contains(line.Bounds)).Select(line => line.Text));
-                string instText = ocrInstructions ?? string.Join("\n", lines.Where(line => instructionRegion.Contains(line.Bounds)).Select(line => line.Text));
-                return ComparePo(bodyText, instText, regionsValid);
+                if (ocrBody != null || ocrInstructions != null)
+                {
+                    string bodyText = ocrBody ?? string.Join("\n", lines.Where(line => bodyRegion.Contains(line.Bounds)).Select(line => line.Text));
+                    string instText = ocrInstructions ?? string.Join("\n", lines.Where(line => instructionRegion.Contains(line.Bounds)).Select(line => line.Text));
+                    return ComparePo(bodyText, instText, regionsValid);
+                }
+
+                var selectedBodyLines = lines.Where(line => bodyRegion.Contains(line.Bounds)).ToList();
+                var selectedInstLines = lines.Where(line => instructionRegion.Contains(line.Bounds)).ToList();
+                return CompareRegionLines(selectedBodyLines, selectedInstLines, regionsValid, isAutoSplit: false);
             }
 
-            // 未手动框选：先检查整页是否确实出现任何 PO 标签，避免对无 PO 稿件产生干扰。
-            string fullText = string.Join("\n", lines.Select(line => line.Text));
-            var fullScan = ReadPo(fullText);
-            if (!fullScan.HasLabel)
+            // 未手动框选：先检查整页是否确实出现任何 PO / Cust. Order No. / 生产日期 / 批号 标签，避免干扰无标签稿件。
+            var poFull = ReadFieldFromLines(lines, PoFieldSpec);
+            var additionalFull = AdditionalCheckSpecs
+                .Select(spec => (Spec: spec, Scan: ReadFieldFromLines(lines, spec)))
+                .Where(x => x.Scan.HasLabel)
+                .ToList();
+            if (!poFull.HasLabel && additionalFull.Count == 0)
             {
                 return new PitStopPoResult
                 {
                     Status = PitStopPoStatus.NotDetected,
                     BodyValues = Array.Empty<string>(),
                     InstructionValues = Array.Empty<string>(),
-                    HasDetectedPo = false
+                    HasDetectedPo = false,
+                    AdditionalChecks = Array.Empty<PitStopInfoFieldCheckResult>()
                 };
             }
 
-            // 全页检出了 PO：若存在明确的更改说明分界线（支持上下分栏与左右分栏），自动双区比对。
+            // 全页检出字段：若存在明确的更改说明分界线（支持上下分栏与左右分栏），自动双区比对（兼容表格列上下单元格）。
             var split = ResolveProductRegionSplit(
                 lines.Select(l => (l.Text, l.Bounds)).ToList(),
                 instructionAnchors);
 
             if (split.HasSplit)
             {
-                var bodyLines = lines.Where(line => split.IsProduct(line.Bounds)).Select(line => line.Text);
-                var instLines = lines.Where(line => !split.IsProduct(line.Bounds)).Select(line => line.Text);
-                var compared = ComparePo(string.Join("\n", bodyLines), string.Join("\n", instLines), regionsVerified: true);
-                compared.HasDetectedPo = true;
-                compared.IsAutoSplit = true;
-                return compared;
+                var bodyLines = lines.Where(line => split.IsProduct(line.Bounds)).ToList();
+                var instLines = lines.Where(line => !split.IsProduct(line.Bounds)).ToList();
+                return CompareRegionLines(bodyLines, instLines, regionsVerified: true, isAutoSplit: true);
             }
 
-            // 页面有 PO 但无明确上下分界线：宁可提醒不漏检，要求人工框选核对。
+            // 页面有待核对信息但无明确分界线：宁可提醒不漏检，要求人工框选核对。
             return new PitStopPoResult
             {
-                Status = PitStopPoStatus.NeedsReview,
+                Status = poFull.HasLabel ? PitStopPoStatus.NeedsReview : PitStopPoStatus.NotDetected,
                 BodyValues = Array.Empty<string>(),
-                InstructionValues = fullScan.Values,
-                HasDetectedPo = true,
-                IsAutoSplit = false
+                InstructionValues = poFull.HasLabel ? poFull.Values : Array.Empty<string>(),
+                HasDetectedPo = poFull.HasLabel,
+                IsAutoSplit = false,
+                AdditionalChecks = additionalFull.Select(item => new PitStopInfoFieldCheckResult
+                {
+                    FieldName = item.Spec.FieldName,
+                    Status = PitStopPoStatus.NeedsReview,
+                    BodyValues = Array.Empty<string>(),
+                    InstructionValues = item.Scan.Values,
+                    HasDetected = true,
+                    IsAutoSplit = false
+                }).ToArray()
             };
+        }
+
+        private static PitStopPoResult CompareRegionLines(
+            IReadOnlyList<PitStopPdfTextLine> bodyLines,
+            IReadOnlyList<PitStopPdfTextLine> instLines,
+            bool regionsVerified,
+            bool isAutoSplit)
+        {
+            var leftPo = ReadFieldFromLines(bodyLines, PoFieldSpec);
+            var rightPo = ReadFieldFromLines(instLines, PoFieldSpec);
+            var result = BuildPoResult(leftPo, rightPo, regionsVerified, isAutoSplit);
+
+            var extras = new List<PitStopInfoFieldCheckResult>();
+            foreach (var spec in AdditionalCheckSpecs)
+            {
+                var lExtra = ReadFieldFromLines(bodyLines, spec);
+                var rExtra = ReadFieldFromLines(instLines, spec);
+                var item = BuildInfoFieldResult(spec.FieldName, lExtra, rExtra, regionsVerified, isAutoSplit);
+                if (item.HasDetected)
+                    extras.Add(item);
+            }
+            result.AdditionalChecks = extras;
+            return result;
+        }
+
+        private static PitStopPoResult BuildPoResult(
+            (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) left,
+            (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) right,
+            bool regionsVerified,
+            bool isAutoSplit)
+        {
+            var item = BuildInfoFieldResult("PO", left, right, regionsVerified, isAutoSplit);
+            return new PitStopPoResult
+            {
+                Status = item.Status,
+                BodyValues = item.BodyValues,
+                InstructionValues = item.InstructionValues,
+                HasDetectedPo = item.HasDetected,
+                IsAutoSplit = isAutoSplit
+            };
+        }
+
+        private static PitStopInfoFieldCheckResult BuildInfoFieldResult(
+            string fieldName,
+            (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) left,
+            (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) right,
+            bool regionsVerified,
+            bool isAutoSplit)
+        {
+            var result = new PitStopInfoFieldCheckResult
+            {
+                FieldName = fieldName,
+                BodyValues = left.Values,
+                InstructionValues = right.Values,
+                HasDetected = left.HasLabel || right.HasLabel,
+                IsAutoSplit = isAutoSplit
+            };
+
+            if (!regionsVerified || left.Ambiguous || right.Ambiguous)
+                result.Status = PitStopPoStatus.NeedsReview;
+            else if (left.Values.Count == 1 && right.Values.Count == 1)
+            {
+                result.Status = NormalizeFieldCompare(left.Values[0]) == NormalizeFieldCompare(right.Values[0])
+                    ? PitStopPoStatus.Consistent : PitStopPoStatus.Mismatch;
+            }
+            else if (left.Values.Count == 1 || right.Values.Count == 1)
+                result.Status = PitStopPoStatus.SingleSideOnly;
+            else
+                result.Status = PitStopPoStatus.NotDetected;
+
+            return result;
+        }
+
+        private static string NormalizeFieldCompare(string value) =>
+            CollapseSpaces(NormalizeWidth(value ?? "")).ToUpperInvariant();
+
+        private static string CollapseSpaces(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "";
+            var sb = new StringBuilder(value.Length);
+            bool prevSpace = false;
+            foreach (char c in value.Trim())
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    if (!prevSpace)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                    prevSpace = false;
+                }
+            }
+            return sb.ToString();
         }
 
         public static bool CanAutoCopy(bool enabled, bool sourceVerified, bool pageMappingConfirmed,
@@ -1366,7 +1496,25 @@ namespace WindowsFormsApp3.Services
             return best >= 2 ? best : 0;
         }
 
-        private static (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) ReadPo(string text)
+        private sealed class InfoFieldSpec
+        {
+            public InfoFieldSpec(string fieldName, Regex inlineLabel, Regex headerLabel, Regex valueValidator, bool collapseSpaces = false)
+            {
+                FieldName = fieldName;
+                InlineLabel = inlineLabel;
+                HeaderLabel = headerLabel;
+                ValueValidator = valueValidator;
+                CollapseSpaces = collapseSpaces;
+            }
+
+            public string FieldName { get; }
+            public Regex InlineLabel { get; }
+            public Regex HeaderLabel { get; }
+            public Regex ValueValidator { get; }
+            public bool CollapseSpaces { get; }
+        }
+
+        private static (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) ReadFieldFromText(string text, InfoFieldSpec spec)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             bool malformed = false;
@@ -1375,25 +1523,190 @@ namespace WindowsFormsApp3.Services
             for (int index = 0; index < lines.Length; index++)
             {
                 string line = NormalizeWidth(lines[index]);
-                foreach (Match label in Po.Matches(line))
+                foreach (Match label in spec.InlineLabel.Matches(line))
                 {
                     hasLabel = true;
                     int start = label.Index + label.Length;
                     var field = PoValueStop.Match(line, start);
                     int end = field.Success ? field.Index : line.Length;
                     string actual = lines[index].Substring(start, end - start).Trim();
-                    if (!field.Success && actual.Length == 0 && index + 1 < lines.Length &&
+                    bool explicitColon = label.Value.IndexOf(':') >= 0 || label.Value.IndexOf('号') >= 0 || label.Value.IndexOf('#') >= 0;
+                    if (!field.Success && actual.Length == 0 && explicitColon && index + 1 < lines.Length &&
                         !PoValueStop.IsMatch(NormalizeWidth(lines[index + 1])))
                         actual = lines[index + 1].Trim();
 
-                    string canonical = NormalizeWidth(actual);
-                    if (!PoValue.IsMatch(canonical))
-                        malformed = true;
-                    if (actual.Length > 0 && !values.ContainsKey(canonical.ToUpperInvariant()))
-                        values.Add(canonical.ToUpperInvariant(), actual);
+                    RecordFieldValue(actual, spec, values, ref malformed);
                 }
             }
             return (values.Values.ToArray(), malformed || values.Count > 1, hasLabel);
+        }
+
+        private static (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) ReadFieldFromLines(
+            IReadOnlyList<PitStopPdfTextLine> lines, InfoFieldSpec spec)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            bool malformed = false;
+            bool hasLabel = false;
+            if (lines == null || lines.Count == 0)
+                return (Array.Empty<string>(), false, false);
+
+            for (int index = 0; index < lines.Count; index++)
+            {
+                var currentLine = lines[index];
+                string rawText = currentLine.Text ?? "";
+                string normLine = NormalizeWidth(rawText);
+                foreach (Match label in spec.HeaderLabel.Matches(normLine))
+                {
+                    hasLabel = true;
+                    int start = label.Index + label.Length;
+                    var field = PoValueStop.Match(normLine, start);
+                    int end = field.Success ? field.Index : normLine.Length;
+                    string inlineValue = rawText.Substring(start, end - start).Trim();
+                    if (inlineValue.Length > 0)
+                    {
+                        RecordFieldValue(inlineValue, spec, values, ref malformed);
+                        continue;
+                    }
+
+                    // 同行标签右侧无值时：支持表格型外箱贴按「表头正下方列对齐单元格」取值（如 Cust. Order No. / Production Date / Lot No.）。
+                    if (TryExtractTableCellBelow(lines, index, label, out string cellValue))
+                    {
+                        RecordFieldValue(cellValue, spec, values, ref malformed);
+                        continue;
+                    }
+
+                    // 无表格列单元格时：仅当显式写了冒号（如 "PO NO.:\n..."）且下一行有同列独立文本才回退；否则标为未取到正侧值（支持单侧提醒或待核对）。
+                    bool explicitColon = label.Value.IndexOf(':') >= 0 || label.Value.IndexOf('号') >= 0 || label.Value.IndexOf('#') >= 0;
+                    if (explicitColon && !field.Success && index + 1 < lines.Count &&
+                        !PoValueStop.IsMatch(NormalizeWidth(lines[index + 1].Text)))
+                    {
+                        string nextVal = (lines[index + 1].Text ?? "").Trim();
+                        RecordFieldValue(nextVal, spec, values, ref malformed);
+                    }
+                    else if (explicitColon)
+                    {
+                        malformed = true;
+                    }
+                }
+            }
+            return (values.Values.ToArray(), malformed || values.Count > 1, hasLabel);
+        }
+
+        private static void RecordFieldValue(string rawValue, InfoFieldSpec spec,
+            Dictionary<string, string> values, ref bool malformed)
+        {
+            string actual = spec.CollapseSpaces ? CollapseSpaces(rawValue) : (rawValue ?? "").Trim();
+            string canonical = NormalizeFieldCompare(actual);
+            if (!spec.ValueValidator.IsMatch(canonical))
+                malformed = true;
+            if (actual.Length > 0 && !values.ContainsKey(canonical))
+                values.Add(canonical, actual);
+        }
+
+        private static bool TryExtractTableCellBelow(
+            IReadOnlyList<PitStopPdfTextLine> lines,
+            int headerLineIndex,
+            Match headerMatch,
+            out string cellValue)
+        {
+            cellValue = null;
+            var headerLine = lines[headerLineIndex];
+            string rawHeader = headerLine.Text ?? "";
+            RectangleF hb = headerLine.Bounds;
+            if (hb.IsEmpty || rawHeader.Length == 0)
+                return false;
+
+            // 计算表头词组在该行里的水平范围，兼容多个表头挤在同一行与独立单格表头。
+            float hLeft = hb.Left + (headerMatch.Index / (float)rawHeader.Length) * hb.Width;
+            float hRight = hb.Left + ((headerMatch.Index + headerMatch.Length) / (float)rawHeader.Length) * hb.Width;
+            float hWidth = Math.Max(0.01f, hRight - hLeft);
+            float maxGap = Math.Max(0.065f, hb.Height * 4.5f);
+
+            var candidatesBelow = new List<PitStopPdfTextLine>();
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (i == headerLineIndex)
+                    continue;
+                var cand = lines[i];
+                if (cand.Bounds.IsEmpty || string.IsNullOrWhiteSpace(cand.Text))
+                    continue;
+                if (cand.Bounds.Top < hb.Top + hb.Height * 0.25f)
+                    continue;
+                if (cand.Bounds.Top - hb.Bottom > maxGap)
+                    continue;
+                if (cand.Bounds.Right < hLeft - 0.06f || cand.Bounds.Left > hRight + 0.06f)
+                    continue;
+                candidatesBelow.Add(cand);
+            }
+            if (candidatesBelow.Count == 0)
+                return false;
+
+            candidatesBelow.Sort((a, b) => a.Bounds.Top.CompareTo(b.Bounds.Top));
+            float firstRowTop = candidatesBelow[0].Bounds.Top;
+            float rowBandTolerance = Math.Max(0.014f, hb.Height * 0.85f);
+            var rowLines = candidatesBelow
+                .Where(c => Math.Abs(c.Bounds.Top - firstRowTop) <= rowBandTolerance)
+                .OrderBy(c => c.Bounds.Left)
+                .ToList();
+
+            var alignedTokens = new List<(float Left, string Text)>();
+            foreach (var rowLine in rowLines)
+            {
+                foreach (var token in TokenizeLineHorizontally(rowLine))
+                {
+                    float tCenter = (token.Left + token.Right) * 0.5f;
+                    float overlap = Math.Min(hRight, token.Right) - Math.Max(hLeft, token.Left);
+                    float minW = Math.Max(0.002f, Math.Min(hWidth, token.Right - token.Left));
+                    bool insideColumn = tCenter >= hLeft - 0.015f && tCenter <= hRight + 0.015f;
+                    bool strongOverlap = overlap > 0f && overlap / minW >= 0.40f;
+                    if (!insideColumn && !strongOverlap)
+                        continue;
+                    if (KnownTableHeaderStopRegex.IsMatch(NormalizeWidth(token.Text)))
+                        return false;
+                    alignedTokens.Add((token.Left, token.Text));
+                }
+            }
+
+            if (alignedTokens.Count == 0)
+                return false;
+
+            alignedTokens.Sort((a, b) => a.Left.CompareTo(b.Left));
+            cellValue = string.Join(" ", alignedTokens.Select(t => t.Text)).Trim();
+            return cellValue.Length > 0;
+        }
+
+        private static IEnumerable<(float Left, float Right, string Text)> TokenizeLineHorizontally(PitStopPdfTextLine line)
+        {
+            string raw = line.Text ?? "";
+            RectangleF bounds = line.Bounds;
+            if (raw.Length == 0 || bounds.Width <= 0f)
+                yield break;
+
+            // 若是多 span 行且 span 间文本可对齐，优先按 span 坐标切片，否则按全行宽度线性比例切片。
+            if (line.Spans != null && line.Spans.Count > 1 &&
+                string.Equals(string.Concat(line.Spans.Select(s => s.Text)).Trim(), raw.Trim(), StringComparison.Ordinal))
+            {
+                foreach (var span in line.Spans)
+                {
+                    string st = span.Text ?? "";
+                    if (st.Length == 0 || span.Bounds.Width <= 0f)
+                        continue;
+                    foreach (Match m in WhitespaceToken.Matches(st))
+                    {
+                        float l = span.Bounds.Left + (m.Index / (float)st.Length) * span.Bounds.Width;
+                        float r = span.Bounds.Left + ((m.Index + m.Length) / (float)st.Length) * span.Bounds.Width;
+                        yield return (l, r, m.Value);
+                    }
+                }
+                yield break;
+            }
+
+            foreach (Match m in WhitespaceToken.Matches(raw))
+            {
+                float l = bounds.Left + (m.Index / (float)raw.Length) * bounds.Width;
+                float r = bounds.Left + ((m.Index + m.Length) / (float)raw.Length) * bounds.Width;
+                yield return (l, r, m.Value);
+            }
         }
 
         private static void AddRange(string first, string last, HashSet<(string First, string Last)> ranges,
@@ -1454,14 +1767,24 @@ namespace WindowsFormsApp3.Services
         private static bool IsCode(string value) =>
             value.Length <= 128 && SingleCode.IsMatch(value) && value.Any(IsDigit);
 
+        private static readonly Regex FractionSuffix = Pattern(@"\A[-/][1-9][0-9]*\z");
+
         private static List<PitStopSerialCounter> FindCounters(string first, string last)
         {
             var candidates = new List<PitStopSerialCounter>();
             if (first.Length != last.Length)
             {
                 // 支持不补零自然数递增号段（如箱号 1-100 到 100-100、1/50 到 50/50、A1-100 到 A100-100）
-                if (TryParseUnpaddedCounter(first, last, out var unpadded))
+                if (TryParseUnpaddedCounter(first, last, allowEqualLengthFraction: false, out var unpadded))
                     candidates.Add(unpadded);
+                return candidates;
+            }
+
+            // 等长且不补零的箱号/份数范围（如 1-2 到 2-2、1-9 到 9-9、10-50 到 20-50）：
+            // 后缀为固定总数（-[总数] 或 /[总数]）且起码无前导零时，直接视作不补零自然数递增，避免不足默认 4 位时误报“请确认实际变化位”。
+            if (TryParseUnpaddedCounter(first, last, allowEqualLengthFraction: true, out var equalUnpadded))
+            {
+                candidates.Add(equalUnpadded);
                 return candidates;
             }
 
@@ -1499,10 +1822,15 @@ namespace WindowsFormsApp3.Services
             return candidates;
         }
 
-        private static bool TryParseUnpaddedCounter(string first, string last, out PitStopSerialCounter counter)
+        private static bool TryParseUnpaddedCounter(string first, string last, bool allowEqualLengthFraction,
+            out PitStopSerialCounter counter)
         {
             counter = null;
-            if (string.IsNullOrEmpty(first) || string.IsNullOrEmpty(last) || first.Length >= last.Length)
+            if (string.IsNullOrEmpty(first) || string.IsNullOrEmpty(last))
+                return false;
+            if (!allowEqualLengthFraction && first.Length >= last.Length)
+                return false;
+            if (allowEqualLengthFraction && first.Length != last.Length)
                 return false;
 
             // 先从右侧找共同后缀，并保证后缀不能以数字开头（避免把数字切半）
@@ -1550,6 +1878,9 @@ namespace WindowsFormsApp3.Services
 
             string prefix = first.Substring(0, prefixLen);
             string suffix = first.Substring(firstBodyEnd);
+            // 等长场景仅对明确的箱号/份数分母写法（如 1-2、1-9、10-50、1/5）按不补零处理，避免影响常规等长编码。
+            if (allowEqualLengthFraction && !FractionSuffix.IsMatch(suffix))
+                return false;
             // 变长纯数字范围必须至少带有固定前缀或后缀（如 "-100"、"/100"、"A"），避免把普通两个孤立数字误认作号段
             if (prefix.Length == 0 && suffix.Length == 0)
                 return false;

@@ -24,6 +24,7 @@ namespace WindowsFormsApp3.Forms.Utils
         public int PageNumber { get; set; }
         public int TotalPages { get; set; }
         public PitStopPoStatus PoStatus { get; set; } = PitStopPoStatus.NeedsReview;
+        public string PoBadgeText { get; set; }
         public bool HidePoBadge { get; set; }
         public bool HasDocument { get; set; }
         public bool CanCopyFirst { get; set; }
@@ -585,7 +586,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 _headerCountTag.Text = "";
             }
 
-            ApplyStatusBadge(model.PoStatus, model.HasDocument, _hidePoBadge);
+            ApplyStatusBadge(model.PoStatus, model.HasDocument, _hidePoBadge, model.PoBadgeText);
             _pausedOnOtherTab = false;
             _baseCanPasteFirst = model.CanCopyTemplate;
             _baseStatusColor = _canQuickRelease
@@ -1045,7 +1046,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 Math.Max(work.Top, Math.Min(desired.Y, work.Bottom - Height)));
         }
 
-        private void ApplyStatusBadge(PitStopPoStatus status, bool hasDoc, bool hideBadge)
+        private void ApplyStatusBadge(PitStopPoStatus status, bool hasDoc, bool hideBadge, string customBadgeText = null)
         {
             if (hideBadge)
             {
@@ -1065,27 +1066,27 @@ namespace WindowsFormsApp3.Forms.Utils
             switch (status)
             {
                 case PitStopPoStatus.Consistent:
-                    _poBadge.Text = "PO 一致";
+                    _poBadge.Text = string.IsNullOrWhiteSpace(customBadgeText) ? "PO 一致" : customBadgeText;
                     _poBadge.BackColor = Color.FromArgb(236, 253, 243);
                     _poBadge.ForeColor = Color.FromArgb(21, 128, 61);
                     break;
                 case PitStopPoStatus.Mismatch:
-                    _poBadge.Text = "PO 冲突";
+                    _poBadge.Text = string.IsNullOrWhiteSpace(customBadgeText) ? "PO 冲突" : customBadgeText;
                     _poBadge.BackColor = Color.FromArgb(254, 242, 242);
                     _poBadge.ForeColor = Color.FromArgb(185, 28, 28);
                     break;
                 case PitStopPoStatus.SingleSideOnly:
-                    _poBadge.Text = "单侧 PO";
+                    _poBadge.Text = string.IsNullOrWhiteSpace(customBadgeText) ? "单侧 PO" : customBadgeText;
                     _poBadge.BackColor = Color.FromArgb(255, 250, 235);
                     _poBadge.ForeColor = Color.FromArgb(180, 83, 9);
                     break;
                 case PitStopPoStatus.NotDetected:
-                    _poBadge.Text = "未检出 PO";
+                    _poBadge.Text = string.IsNullOrWhiteSpace(customBadgeText) ? "未检出 PO" : customBadgeText;
                     _poBadge.BackColor = Color.FromArgb(242, 244, 247);
                     _poBadge.ForeColor = Color.FromArgb(51, 65, 85);
                     break;
                 default:
-                    _poBadge.Text = "PO 待核对";
+                    _poBadge.Text = string.IsNullOrWhiteSpace(customBadgeText) ? "PO 待核对" : customBadgeText;
                     _poBadge.BackColor = Color.FromArgb(255, 250, 235);
                     _poBadge.ForeColor = Color.FromArgb(180, 83, 9);
                     break;

@@ -781,9 +781,13 @@ namespace WindowsFormsApp3.Tests.Services
                 // 方案 A 翡翠绿快捷修复横条必须出现，并展示「保留原地 / 移至监控 / 复制到监控」
                 var dupCard = Assert.Single(alertForm.Controls.Find("PitStopAutoDuplicateCard", true));
                 Assert.NotNull(dupCard);
-                Assert.Single(alertForm.Controls.Find("PitStopDupPostKeepLocal", true));
-                Assert.Single(alertForm.Controls.Find("PitStopDupPostMoveMonitor", true));
-                Assert.Single(alertForm.Controls.Find("PitStopDupPostCopyMonitor", true));
+                var keepBtn = Assert.IsType<Button>(Assert.Single(alertForm.Controls.Find("PitStopDupPostKeepLocal", true)));
+                var moveBtn = Assert.IsType<Button>(Assert.Single(alertForm.Controls.Find("PitStopDupPostMoveMonitor", true)));
+                var copyBtn = Assert.IsType<Button>(Assert.Single(alertForm.Controls.Find("PitStopDupPostCopyMonitor", true)));
+                Assert.Equal(Color.FromArgb(21, 128, 61), keepBtn.BackColor);
+                Assert.Equal(Color.White, keepBtn.ForeColor);
+                Assert.Equal(Color.White, moveBtn.BackColor);
+                Assert.Equal(Color.White, copyBtn.BackColor);
                 var runBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alertForm.Controls.Find("PitStopRunAutoDuplicate", true)));
                 Assert.Equal("补成6页并保留原地", runBtn.Text);
 
@@ -917,8 +921,10 @@ namespace WindowsFormsApp3.Tests.Services
                 Assert.False(blockedCopy);
                 var alertCopy = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
                 Assert.NotNull(alertCopy);
-                var copyChoiceBtn = Assert.Single(alertCopy.Controls.Find("PitStopDupPostCopyMonitor", true));
+                var copyChoiceBtn = Assert.IsType<Button>(Assert.Single(alertCopy.Controls.Find("PitStopDupPostCopyMonitor", true)));
                 click.Invoke(copyChoiceBtn, new object[] { EventArgs.Empty });
+                Assert.Equal(Color.FromArgb(21, 128, 61), copyChoiceBtn.BackColor);
+                Assert.Equal(Color.White, copyChoiceBtn.ForeColor);
                 var copyRunBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alertCopy.Controls.Find("PitStopRunAutoDuplicate", true)));
                 Assert.Equal("补成6页并复制到监控", copyRunBtn.Text);
                 click.Invoke(copyRunBtn, new object[] { EventArgs.Empty });

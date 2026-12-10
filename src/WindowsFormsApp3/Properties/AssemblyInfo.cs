@@ -32,5 +32,5 @@ using System.Runtime.InteropServices;
 //      生成号
 //      修订号
 //
-[assembly: AssemblyVersion("2.8.30.0")]
-[assembly: AssemblyFileVersion("2.8.30.0")]
+[assembly: AssemblyVersion("2.8.31.0")]
+[assembly: AssemblyFileVersion("2.8.31.0")]

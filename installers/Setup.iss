@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.30
-AppVerName=大诚重命名工具 v2.8.30
+AppVersion=2.8.31
+AppVerName=大诚重命名工具 v2.8.31
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.30 更新内容：修复原稿成品正文明确印有 S/N: 等流水号前缀但「带前缀输出」开关关闭时，成品删丢前缀（只留裸码）未触发验收拦截的问题；保存与送监控复核现会强制校验正文前缀完整性，若页面仅检出裸码则直接红灯拦截并精准诊断为「缺少前缀」。
+AppComments=V2.8.31 更新内容：1）补双份快捷条「页序 / 补完后」选中按钮改用深森林绿实心白字凸显选中态；2）支持 1-2 到 2-2 等分母固定且无前导零的等长箱号范围自动识别并直接生成模板，消除误报“请确认实际变化位”；3）新增 Cust. Order No.、生产日期、批号两区交叉核对（兼容同行冒号写法与表格列对齐取值，支持多字段冲突红灯告警与摘要展示）。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.30_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.31_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

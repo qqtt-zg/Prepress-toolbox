@@ -807,5 +807,77 @@ namespace WindowsFormsApp3.Tests.Forms
             Assert.Equal("V2026100045", form.ReleasedCounter.LastCode);
             Assert.Equal(45, form.ReleasedCounter.Count);
         }
+
+        [UIFact]
+        public async Task FloatingFormDisplaysThreeFieldCrossCheckMatchAndLotMismatch()
+        {
+            string matchPdf = Path.Combine(Path.GetTempPath(), "pitstop-3check-ok-" + Guid.NewGuid().ToString("N") + ".pdf");
+            string mismatchPdf = Path.Combine(Path.GetTempPath(), "pitstop-3check-bad-" + Guid.NewGuid().ToString("N") + ".pdf");
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions();
+
+            void WriteMetroPdf(string path, string bodyLot)
+            {
+                using var doc = new PdfDocument(new PdfWriter(path));
+                var page = doc.AddNewPage(new iText.Kernel.Geom.PageSize(708, 564));
+                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                var c = new PdfCanvas(page);
+                c.BeginText().SetFontAndSize(font, 10).SetTextMatrix(128, 430).ShowText("XPO Logistics").EndText();
+                c.BeginText().SetFontAndSize(font, 8).SetTextMatrix(128, 294).ShowText("Cust. Order No.").EndText();
+                c.BeginText().SetFontAndSize(font, 8).SetTextMatrix(192, 294).ShowText("Production Date").EndText();
+                c.BeginText().SetFontAndSize(font, 12).SetTextMatrix(128, 274).ShowText("73843958").EndText();
+                c.BeginText().SetFontAndSize(font, 12).SetTextMatrix(192, 274).ShowText("26.12.2026").EndText();
+                c.BeginText().SetFontAndSize(font, 8).SetTextMatrix(296, 194).ShowText("Lot No.").EndText();
+                c.BeginText().SetFontAndSize(font, 12).SetTextMatrix(296, 178).ShowText(bodyLot).EndText();
+
+                string fontPath = new[]
+                {
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "Fonts", "NotoSansSC-Regular.ttf"),
+                    @"C:\Windows\Fonts\simhei.ttf"
+                }.FirstOrDefault(File.Exists);
+                var cjkFont = fontPath != null
+                    ? PdfFontFactory.CreateFont(fontPath, iText.IO.Font.PdfEncodings.IDENTITY_H, PdfFontFactory.EmbeddingStrategy.FORCE_EMBEDDED)
+                    : font;
+                c.BeginText().SetFontAndSize(cjkFont, 12)
+                    .SetTextMatrix(390, 345).ShowText("更改内容：")
+                    .SetTextMatrix(390, 315).ShowText("Cust. Order No.：73843958")
+                    .SetTextMatrix(390, 290).ShowText("Production Date：26.12.2026")
+                    .SetTextMatrix(390, 265).ShowText("Carton No.：1-2到2-2")
+                    .SetTextMatrix(390, 240).ShowText("Lot No.：2BXII")
+                    .EndText();
+            }
+
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+            try
+            {
+                WriteMetroPdf(matchPdf, "2BXII");
+                WriteMetroPdf(mismatchPdf, "2BXI");
+                view.Show();
+
+                await presenter.OpenPathAsync(matchPdf, 1);
+                var badge = Assert.Single(view.Controls.Find("PitStopPoBadge", true));
+                var status = Assert.Single(view.Controls.Find("PitStopStatus", true));
+                var copyPoBtn = Assert.IsAssignableFrom<Button>(Assert.Single(view.Controls.Find("PitStopCopyPo", true)));
+                Assert.True(badge.Visible);
+                Assert.Equal("3项一致", badge.Text);
+                Assert.Contains("73843958", status.Text);
+                Assert.Contains("26.12.2026", status.Text);
+                Assert.Contains("2BXII", status.Text);
+                Assert.True(copyPoBtn.Enabled);
+
+                await presenter.OpenPathAsync(mismatchPdf, 1);
+                Assert.Equal("批号 冲突", badge.Text);
+                Assert.Contains("批号冲突", status.Text);
+                Assert.Contains("2BXI", status.Text);
+                Assert.Contains("2BXII", status.Text);
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+                if (File.Exists(matchPdf)) File.Delete(matchPdf);
+                if (File.Exists(mismatchPdf)) File.Delete(mismatchPdf);
+            }
+        }
     }
 }

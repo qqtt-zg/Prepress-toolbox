@@ -362,40 +362,53 @@ namespace WindowsFormsApp3.Forms.Utils
                     TextAlign = ContentAlignment.MiddleLeft,
                     Bounds = new Rectangle(12, 31, 42, 26)
                 };
-                var patternHost = new Panel
-                {
-                    BackColor = Color.FromArgb(220, 252, 231),
-                    Bounds = new Rectangle(54, 30, 238, 28)
-                };
-                patternHost.Paint += (s, e) =>
-                {
-                    using (var border = new Pen(Color.FromArgb(134, 239, 172)))
-                        e.Graphics.DrawRectangle(border, 0, 0, patternHost.Width - 1, patternHost.Height - 1);
-                };
+                var segBoldFont = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold);
+                var segRegularFont = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Regular);
 
-                dupPatternContinuous = new Button
+                Panel CreateSegmentHost(int x, int y, int w)
                 {
-                    Name = "PitStopDupPatternContinuous",
-                    Text = "112233 同号连出",
-                    FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold),
-                    Cursor = Cursors.Hand,
-                    TabStop = false,
-                    Bounds = new Rectangle(2, 2, 116, 24)
-                };
-                dupPatternContinuous.FlatAppearance.BorderSize = 0;
+                    var host = new Panel
+                    {
+                        BackColor = Color.White,
+                        Bounds = new Rectangle(x, y, w, 28)
+                    };
+                    host.Paint += (s, e) =>
+                    {
+                        using (var border = new Pen(Color.FromArgb(134, 239, 172)))
+                            e.Graphics.DrawRectangle(border, 0, 0, host.Width - 1, host.Height - 1);
+                    };
+                    return host;
+                }
 
-                dupPatternAlternating = new Button
+                Button CreateSegmentButton(string name, string text, int x, int w)
                 {
-                    Name = "PitStopDupPatternAlternating",
-                    Text = "123123 整套循环",
-                    FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Regular),
-                    Cursor = Cursors.Hand,
-                    TabStop = false,
-                    Bounds = new Rectangle(120, 2, 116, 24)
-                };
-                dupPatternAlternating.FlatAppearance.BorderSize = 0;
+                    var btn = new Button
+                    {
+                        Name = name,
+                        Text = text,
+                        FlatStyle = FlatStyle.Flat,
+                        Font = segRegularFont,
+                        Cursor = Cursors.Hand,
+                        TabStop = false,
+                        Bounds = new Rectangle(x, 2, w, 24)
+                    };
+                    btn.FlatAppearance.BorderSize = 0;
+                    return btn;
+                }
+
+                void StyleSegmentButton(Button btn, bool active)
+                {
+                    // 选中态采用深森林绿白字实心块，未选中态保持白底深绿字，保证主次反差一眼可辨
+                    btn.BackColor = active ? Color.FromArgb(21, 128, 61) : Color.White;
+                    btn.ForeColor = active ? Color.White : Color.FromArgb(22, 101, 52);
+                    btn.FlatAppearance.MouseOverBackColor = active ? Color.FromArgb(22, 101, 52) : Color.FromArgb(220, 252, 231);
+                    btn.FlatAppearance.MouseDownBackColor = active ? Color.FromArgb(20, 83, 45) : Color.FromArgb(187, 247, 208);
+                    btn.Font = active ? segBoldFont : segRegularFont;
+                }
+
+                var patternHost = CreateSegmentHost(54, 30, 238);
+                dupPatternContinuous = CreateSegmentButton("PitStopDupPatternContinuous", "112233 同号连出", 2, 116);
+                dupPatternAlternating = CreateSegmentButton("PitStopDupPatternAlternating", "123123 整套循环", 120, 116);
                 patternHost.Controls.AddRange(new Control[] { dupPatternContinuous, dupPatternAlternating });
 
                 var dupPreview = new Label
@@ -419,32 +432,7 @@ namespace WindowsFormsApp3.Forms.Utils
                     TextAlign = ContentAlignment.MiddleLeft,
                     Bounds = new Rectangle(12, 63, 52, 28)
                 };
-                var postActionHost = new Panel
-                {
-                    BackColor = Color.FromArgb(220, 252, 231),
-                    Bounds = new Rectangle(64, 63, 278, 28)
-                };
-                postActionHost.Paint += (s, e) =>
-                {
-                    using (var border = new Pen(Color.FromArgb(134, 239, 172)))
-                        e.Graphics.DrawRectangle(border, 0, 0, postActionHost.Width - 1, postActionHost.Height - 1);
-                };
-
-                Button CreateSegmentButton(string name, string text, int x, int w)
-                {
-                    var btn = new Button
-                    {
-                        Name = name,
-                        Text = text,
-                        FlatStyle = FlatStyle.Flat,
-                        Font = new Font("Microsoft YaHei UI", 8.0f),
-                        Cursor = Cursors.Hand,
-                        TabStop = false,
-                        Bounds = new Rectangle(x, 2, w, 24)
-                    };
-                    btn.FlatAppearance.BorderSize = 0;
-                    return btn;
-                }
+                var postActionHost = CreateSegmentHost(64, 63, 278);
 
                 dupPostKeepLocal = CreateSegmentButton("PitStopDupPostKeepLocal", "保留原地", 2, 84);
                 dupPostMoveMonitor = CreateSegmentButton("PitStopDupPostMoveMonitor", "移至监控", 88, 92);
@@ -483,27 +471,16 @@ namespace WindowsFormsApp3.Forms.Utils
                 void ApplyDupPatternVisuals()
                 {
                     bool isCont = selectedDupPattern == PdfSplitService.PageCopyPattern.ContinuousRepeat;
-                    dupPatternContinuous.BackColor = isCont ? Color.White : Color.Transparent;
-                    dupPatternContinuous.ForeColor = isCont ? Color.FromArgb(21, 128, 61) : Color.FromArgb(22, 101, 52);
-                    dupPatternContinuous.Font = new Font("Microsoft YaHei UI", 8.0f, isCont ? FontStyle.Bold : FontStyle.Regular);
-
-                    dupPatternAlternating.BackColor = !isCont ? Color.White : Color.Transparent;
-                    dupPatternAlternating.ForeColor = !isCont ? Color.FromArgb(21, 128, 61) : Color.FromArgb(22, 101, 52);
-                    dupPatternAlternating.Font = new Font("Microsoft YaHei UI", 8.0f, !isCont ? FontStyle.Bold : FontStyle.Regular);
+                    StyleSegmentButton(dupPatternContinuous, isCont);
+                    StyleSegmentButton(dupPatternAlternating, !isCont);
                     dupPreview.Text = BuildPatternPreview(selectedDupPattern);
                 }
 
                 void ApplyPostActionVisuals()
                 {
-                    void StyleSeg(Button btn, bool active)
-                    {
-                        btn.BackColor = active ? Color.White : Color.Transparent;
-                        btn.ForeColor = active ? Color.FromArgb(21, 128, 61) : Color.FromArgb(22, 101, 52);
-                        btn.Font = new Font("Microsoft YaHei UI", 8.0f, active ? FontStyle.Bold : FontStyle.Regular);
-                    }
-                    StyleSeg(dupPostKeepLocal, selectedPostAction == PitStopDuplicatePostAction.KeepLocal);
-                    StyleSeg(dupPostMoveMonitor, selectedPostAction == PitStopDuplicatePostAction.MoveToMonitor);
-                    StyleSeg(dupPostCopyMonitor, selectedPostAction == PitStopDuplicatePostAction.CopyToMonitor);
+                    StyleSegmentButton(dupPostKeepLocal, selectedPostAction == PitStopDuplicatePostAction.KeepLocal);
+                    StyleSegmentButton(dupPostMoveMonitor, selectedPostAction == PitStopDuplicatePostAction.MoveToMonitor);
+                    StyleSegmentButton(dupPostCopyMonitor, selectedPostAction == PitStopDuplicatePostAction.CopyToMonitor);
 
                     dupRunButton.Text = selectedPostAction switch
                     {

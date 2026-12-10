@@ -622,9 +622,9 @@ namespace WindowsFormsApp3.Presenters
                 string serialWarning = CurrentSerialWarning;
                 if (OutputCounter == null && !string.IsNullOrWhiteSpace(serialWarning))
                     return serialWarning;
-                if (_po?.HasDetectedPo == true && _po.Status == PitStopPoStatus.Mismatch &&
-                    _po.BodyValues?.Count > 0 && _po.InstructionValues?.Count > 0)
-                    return $"PO 冲突：正文 {_po.BodyValues[0]} ≠ 说明 {_po.InstructionValues[0]}";
+                string crossCheckMismatch = SummarizeCrossChecks(_po).PriorityMismatchMessage;
+                if (!string.IsNullOrEmpty(crossCheckMismatch))
+                    return crossCheckMismatch;
                 return null;
             }
         }
@@ -1297,22 +1297,10 @@ namespace WindowsFormsApp3.Presenters
 
             _po = PitStopSerialParserService.AnalyzePo(_page.Lines, _body, _instructions, InstructionAnchors,
                 _ocrBody, _ocrInstructions);
-            bool hasPo = _po.HasDetectedPo;
-            string poMessage = !hasPo ? "" : _po.Status switch
-            {
-                PitStopPoStatus.Consistent => "PO 一致：" + _po.InstructionValues[0],
-                PitStopPoStatus.Mismatch => $"PO 冲突：正文 {_po.BodyValues[0]} ≠ 说明 {_po.InstructionValues[0]}",
-                PitStopPoStatus.SingleSideOnly => _po.BodyValues.Count == 1
-                    ? $"仅正文检出 PO：{_po.BodyValues[0]}，请核对说明区"
-                    : $"仅说明区检出 PO：{_po.InstructionValues[0]}，请核对正文",
-                PitStopPoStatus.NotDetected => "",
-                _ => _po.InstructionValues.Count == 1 && _po.BodyValues.Count == 0
-                    ? $"检出 PO：{_po.InstructionValues[0]}，请点「框选 PO」核对"
-                    : "检出 PO，请点「框选 PO」核对双区"
-            };
-            string poDetails = hasPo
-                ? $"正文 {string.Join(" / ", _po.BodyValues)}　说明 {string.Join(" / ", _po.InstructionValues)}"
-                : "";
+            var crossSummary = SummarizeCrossChecks(_po);
+            bool hasPo = crossSummary.HasAny;
+            string poMessage = crossSummary.StatusMessage;
+            string poDetails = crossSummary.DetailsText;
             var counter = OutputCounter;
             var releaseBases = BuildQuickReleaseOptions(safeWidth, out _);
             bool canQuickRelease = counter == null && !string.IsNullOrWhiteSpace(options.Variable) &&
@@ -1364,7 +1352,8 @@ namespace WindowsFormsApp3.Presenters
                 DetailPreview = detailPreview,
                 PageNumber = _page.PageNumber,
                 TotalPages = _page.TotalPages,
-                PoStatus = _po.Status,
+                PoStatus = crossSummary.EffectiveStatus,
+                PoBadgeText = crossSummary.BadgeText,
                 HidePoBadge = !hasPo,
                 HasDocument = true,
                 CanCopyFirst = _serial.CopyableFirstCode != null,
@@ -2453,8 +2442,9 @@ namespace WindowsFormsApp3.Presenters
             if (!await CheckDiskVersionAsync(token))
                 return;
             RefreshAnalysis();
-            if (!_po.HasDetectedPo)
-                _view.ShowStatus("已选区域未检出 PO。");
+            var regionSummary = SummarizeCrossChecks(_po);
+            if (!regionSummary.HasAny)
+                _view.ShowStatus("已选区域未检出 PO、生产日期或批号。");
             if (_po.Status == PitStopPoStatus.SingleSideOnly &&
                 PitStopOfflineOcrService.IsInstalled && PitStopPdfCropRenderer.IsAvailable)
             {
@@ -2526,6 +2516,7 @@ namespace WindowsFormsApp3.Presenters
             _serial = PitStopSerialParserService.ParseSerial(_ocrSerial, width,
                 Options.SmartDiff, singleCodeReviewed: _ocrSerial != null);
             _po = PitStopSerialParserService.ComparePo(_ocrBody, _ocrInstructions, false);
+            var screenSummary = SummarizeCrossChecks(_po);
             var counter = OutputCounter;
             bool canQuickRelease = counter == null && !string.IsNullOrWhiteSpace(Options.Variable) &&
                 PitStopSerialParserService.BuildReleaseBases(_serial, width).Count > 0;
@@ -2542,12 +2533,15 @@ namespace WindowsFormsApp3.Presenters
             {
                 SourceLabel = "屏幕裁片 · 人工确认",
                 FileName = "屏幕裁片 · 人工确认",
-                StatusMessage = "可手动复制已核对结果。",
+                StatusMessage = string.IsNullOrEmpty(screenSummary.PriorityMismatchMessage)
+                    ? "可手动复制已核对结果。"
+                    : screenSummary.PriorityMismatchMessage,
                 DetailPreview = details,
                 PageNumber = 0,
                 TotalPages = 0,
-                PoStatus = _po.Status,
-                HidePoBadge = !_po.HasDetectedPo,
+                PoStatus = screenSummary.EffectiveStatus,
+                PoBadgeText = screenSummary.BadgeText,
+                HidePoBadge = !screenSummary.HasAny,
                 HasDocument = true,
                 CanCopyFirst = _serial.CopyableFirstCode != null,
                 CanCopyTemplate = counter != null && !string.IsNullOrWhiteSpace(Options.Variable),
@@ -3094,6 +3088,136 @@ namespace WindowsFormsApp3.Presenters
         }
 
         private string AddOutputPrefix(string code) => string.IsNullOrEmpty(code) ? code : EffectiveOutputPrefix + code;
+
+        private sealed class CrossCheckSummary
+        {
+            public bool HasAny { get; set; }
+            public PitStopPoStatus EffectiveStatus { get; set; } = PitStopPoStatus.NotDetected;
+            public string BadgeText { get; set; }
+            public string StatusMessage { get; set; } = "";
+            public string PriorityMismatchMessage { get; set; }
+            public string DetailsText { get; set; } = "";
+        }
+
+        private static string ShortFieldLabel(string fieldName) => fieldName switch
+        {
+            "生产日期" => "日期",
+            _ => fieldName ?? ""
+        };
+
+        private static CrossCheckSummary SummarizeCrossChecks(PitStopPoResult po)
+        {
+            var summary = new CrossCheckSummary();
+            if (po == null)
+                return summary;
+
+            var items = new List<PitStopInfoFieldCheckResult>();
+            if (po.HasDetectedPo)
+            {
+                items.Add(new PitStopInfoFieldCheckResult
+                {
+                    FieldName = "PO",
+                    Status = po.Status,
+                    BodyValues = po.BodyValues ?? Array.Empty<string>(),
+                    InstructionValues = po.InstructionValues ?? Array.Empty<string>(),
+                    HasDetected = true,
+                    IsAutoSplit = po.IsAutoSplit
+                });
+            }
+            if (po.AdditionalChecks != null)
+            {
+                foreach (var check in po.AdditionalChecks)
+                {
+                    if (check?.HasDetected == true)
+                        items.Add(check);
+                }
+            }
+            if (items.Count == 0)
+                return summary;
+
+            summary.HasAny = true;
+            var detailLines = new List<string>(items.Count);
+            foreach (var item in items)
+            {
+                string bodyText = item.BodyValues.Count > 0 ? string.Join(" / ", item.BodyValues) : "未检出";
+                string instText = item.InstructionValues.Count > 0 ? string.Join(" / ", item.InstructionValues) : "未检出";
+                detailLines.Add(items.Count == 1 && item.FieldName == "PO"
+                    ? $"正文 {string.Join(" / ", item.BodyValues)}　说明 {string.Join(" / ", item.InstructionValues)}"
+                    : $"{item.FieldName}：正文 {bodyText}　说明 {instText}");
+            }
+            summary.DetailsText = string.Join("\n", detailLines);
+
+            var mismatches = items.Where(i => i.Status == PitStopPoStatus.Mismatch).ToList();
+            if (mismatches.Count > 0)
+            {
+                summary.EffectiveStatus = PitStopPoStatus.Mismatch;
+                summary.BadgeText = mismatches.Count == 1 ? $"{ShortFieldLabel(mismatches[0].FieldName)} 冲突" : "多项冲突";
+                string msg = string.Join("；", mismatches.Select(m =>
+                    $"{m.FieldName}冲突：正文 {m.BodyValues[0]} ≠ 说明 {m.InstructionValues[0]}"));
+                summary.StatusMessage = msg;
+                summary.PriorityMismatchMessage = msg;
+                return summary;
+            }
+
+            var reviews = items.Where(i => i.Status == PitStopPoStatus.NeedsReview).ToList();
+            if (reviews.Count > 0)
+            {
+                summary.EffectiveStatus = PitStopPoStatus.NeedsReview;
+                if (items.Count == 1 && items[0].FieldName == "PO")
+                {
+                    summary.BadgeText = null;
+                    summary.StatusMessage = items[0].InstructionValues.Count == 1 && items[0].BodyValues.Count == 0
+                        ? $"检出 PO：{items[0].InstructionValues[0]}，请点「框选 PO」核对"
+                        : "检出 PO，请点「框选 PO」核对双区";
+                }
+                else
+                {
+                    summary.BadgeText = reviews.Count == 1 ? $"{ShortFieldLabel(reviews[0].FieldName)}待核对" : "信息待核对";
+                    var first = reviews[0];
+                    summary.StatusMessage = first.InstructionValues.Count == 1 && first.BodyValues.Count == 0
+                        ? $"检出{first.FieldName}：{first.InstructionValues[0]}，请点「框选 PO」核对"
+                        : $"检出{first.FieldName}，请点「框选 PO」核对双区";
+                }
+                return summary;
+            }
+
+            var singles = items.Where(i => i.Status == PitStopPoStatus.SingleSideOnly).ToList();
+            if (singles.Count > 0)
+            {
+                summary.EffectiveStatus = PitStopPoStatus.SingleSideOnly;
+                if (items.Count == 1 && items[0].FieldName == "PO")
+                {
+                    summary.BadgeText = null;
+                    summary.StatusMessage = items[0].BodyValues.Count == 1
+                        ? $"仅正文检出 PO：{items[0].BodyValues[0]}，请核对说明区"
+                        : $"仅说明区检出 PO：{items[0].InstructionValues[0]}，请核对正文";
+                }
+                else
+                {
+                    summary.BadgeText = singles.Count == 1 ? $"单侧{ShortFieldLabel(singles[0].FieldName)}" : "部分单侧";
+                    summary.StatusMessage = string.Join("；", singles.Select(s =>
+                        s.BodyValues.Count == 1
+                            ? $"仅正文检出{s.FieldName}：{s.BodyValues[0]}，请核对说明区"
+                            : $"仅说明区检出{s.FieldName}：{s.InstructionValues[0]}，请核对正文"));
+                }
+                return summary;
+            }
+
+            summary.EffectiveStatus = PitStopPoStatus.Consistent;
+            if (items.Count == 1)
+            {
+                string singleLabel = ShortFieldLabel(items[0].FieldName);
+                summary.BadgeText = items[0].FieldName == "PO" ? null : $"{singleLabel}一致";
+                summary.StatusMessage = $"{items[0].FieldName} 一致：{items[0].InstructionValues[0]}";
+            }
+            else
+            {
+                summary.BadgeText = $"{items.Count}项一致";
+                summary.StatusMessage = "一致：" + string.Join(" · ", items.Select(i =>
+                    $"{ShortFieldLabel(i.FieldName)} {i.InstructionValues[0]}"));
+            }
+            return summary;
+        }
 
         private static string EnsureVerifyPrefix(string code, string activeOutputPrefix, string productBodyPrefix)
         {
