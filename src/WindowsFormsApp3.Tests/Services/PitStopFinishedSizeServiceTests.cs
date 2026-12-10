@@ -345,6 +345,47 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.True(staleRange.FirstPageContainsLast);
         }
 
+        [Fact]
+        public void SerialBoundsVerificationDetectsMissingPrefixSeparately()
+        {
+            // 1. 成品页仅剩裸码、丢掉 S/N: 前缀 -> 精准诊断为“缺少前缀”
+            var missingBoth = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "GWMB10002BXII4666V1" },
+                new[] { "GWMB10002BXII4715V1" },
+                50,
+                "S/N: GWMB10002BXII4666V1",
+                "S/N: GWMB10002BXII4715V1");
+            Assert.False(missingBoth.Matches);
+            Assert.Equal("缺少前缀", missingBoth.Badge);
+            Assert.True(missingBoth.FirstPageMissingPrefix);
+            Assert.True(missingBoth.LastPageMissingPrefix);
+            Assert.Contains("缺少前缀 S/N:", missingBoth.Detail);
+
+            // 2. 仅末页丢失前缀
+            var missingLast = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "S/N:GWMB10002BXII4666V1" },
+                new[] { "GWMB10002BXII4715V1" },
+                50,
+                "S/N: GWMB10002BXII4666V1",
+                "S/N: GWMB10002BXII4715V1");
+            Assert.False(missingLast.Matches);
+            Assert.Equal("缺少前缀", missingLast.Badge);
+            Assert.False(missingLast.FirstPageMissingPrefix);
+            Assert.True(missingLast.LastPageMissingPrefix);
+
+            // 3. 首末反了时不应误判为“仅缺前缀”
+            var swapped = PitStopSavedPdfVerifyService.EvaluatePages(
+                new[] { "GWMB10002BXII4715V1" },
+                new[] { "GWMB10002BXII4666V1" },
+                50,
+                "S/N: GWMB10002BXII4666V1",
+                "S/N: GWMB10002BXII4715V1");
+            Assert.False(swapped.Matches);
+            Assert.NotEqual("缺少前缀", swapped.Badge);
+            Assert.False(swapped.FirstPageMissingPrefix);
+            Assert.False(swapped.LastPageMissingPrefix);
+        }
+
         [UIFact]
         public async Task BackupIsCreatedOnFirstReadRestoredOnErrorAndCleanedImmediatelyWhenAllPass()
         {

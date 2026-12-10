@@ -1282,16 +1282,18 @@ namespace WindowsFormsApp3.Presenters
             _bodySerialCheck = _ocrSerial == null
                 ? PitStopSerialParserService.AnalyzeBodyFirstCode(_page.Lines, _serial, _body, _instructions, InstructionAnchors)
                 : null;
-            if (!_page.IsPopplerFallback)
-            {
-                _serial.DetectedPrefix = PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
+            string productBodyPrefix = PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
                     _serial.CopyableFirstCode, _body, _instructions, InstructionAnchors)
-                    ?? (_bodySerialCheck?.HasMismatch == true
-                        ? PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
-                            _bodySerialCheck.BodyCode, _body, _instructions, InstructionAnchors)
-                        : null)
-                    ?? _serial.DetectedPrefix;
-            }
+                ?? (_bodySerialCheck?.HasMismatch == true
+                    ? PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
+                        _bodySerialCheck.BodyCode, _body, _instructions, InstructionAnchors)
+                    : null)
+                ?? (_confirmedCounter != null
+                    ? PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
+                        _confirmedCounter.FirstCode, _body, _instructions, InstructionAnchors)
+                    : null);
+            if (!_page.IsPopplerFallback && !string.IsNullOrEmpty(productBodyPrefix))
+                _serial.DetectedPrefix = productBodyPrefix;
 
             _po = PitStopSerialParserService.AnalyzePo(_page.Lines, _body, _instructions, InstructionAnchors,
                 _ocrBody, _ocrInstructions);
@@ -1323,12 +1325,14 @@ namespace WindowsFormsApp3.Presenters
                 ? counter.LastCode
                 : AddOutputPrefix(_serial.LastCode);
             // 生成并保存后，原来的更改说明可能已被裁掉。保留此稿已识别的目标页数与预期首尾码。
+            // 若原稿成品正文明确印有前缀（如 S/N:），即使“带前缀输出”开关关闭，成品核对仍需校验该前缀未被误删。
             if (counter != null)
             {
+                string activePrefix = EffectiveOutputPrefix;
                 _detectedPagePlan = (counter.Count, Math.Max(1, _serial.CopiesPerNumber));
                 _detectedSerialBounds = (
-                    effectiveFirstCode ?? counter.FirstCode,
-                    effectiveLastCode ?? counter.LastCode);
+                    EnsureVerifyPrefix(effectiveFirstCode ?? counter.FirstCode, activePrefix, productBodyPrefix),
+                    EnsureVerifyPrefix(effectiveLastCode ?? counter.LastCode, activePrefix, productBodyPrefix));
             }
             string activeSerialWarning = CurrentSerialWarning;
             string statusMessage = counter == null && !string.IsNullOrWhiteSpace(activeSerialWarning)
@@ -3090,6 +3094,18 @@ namespace WindowsFormsApp3.Presenters
         }
 
         private string AddOutputPrefix(string code) => string.IsNullOrEmpty(code) ? code : EffectiveOutputPrefix + code;
+
+        private static string EnsureVerifyPrefix(string code, string activeOutputPrefix, string productBodyPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(code) || !string.IsNullOrEmpty(activeOutputPrefix) || string.IsNullOrEmpty(productBodyPrefix))
+                return code;
+
+            string trimmedCode = code.Trim();
+            string trimmedPrefix = productBodyPrefix.Trim();
+            return trimmedCode.StartsWith(trimmedPrefix, StringComparison.OrdinalIgnoreCase)
+                ? trimmedCode
+                : productBodyPrefix + trimmedCode;
+        }
 
         private async Task<bool> CheckDiskVersionAsync(CancellationToken token)
         {

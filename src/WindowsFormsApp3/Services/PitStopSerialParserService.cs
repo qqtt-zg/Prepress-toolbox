@@ -496,7 +496,7 @@ namespace WindowsFormsApp3.Services
         internal static string FindProductSerialPrefix(IReadOnlyList<PitStopPdfTextLine> lines, string firstCode,
             RectangleF bodyRegion, RectangleF instructionRegion, IEnumerable<string> instructionAnchors)
         {
-            if (lines.Count == 0 || string.IsNullOrWhiteSpace(firstCode))
+            if (lines == null || lines.Count == 0 || string.IsNullOrWhiteSpace(firstCode))
                 return null;
 
             var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
@@ -505,6 +505,20 @@ namespace WindowsFormsApp3.Services
                 return null;
 
             string normalizedCode = NormalizeWidth(firstCode);
+            string detected = MatchProductSerialPrefix(productLines, normalizedCode, instructionRegion);
+            if (!string.IsNullOrEmpty(detected))
+                return detected;
+
+            // 若标签（如 S/N:）与首码被拆成同一水平行的多个文本片段，按行带拼接后再识别一次。
+            var stitchedLines = StitchSameRowLines(productLines);
+            return stitchedLines.Count > 0
+                ? MatchProductSerialPrefix(stitchedLines, normalizedCode, instructionRegion)
+                : null;
+        }
+
+        private static string MatchProductSerialPrefix(IReadOnlyList<PitStopPdfTextLine> productLines,
+            string normalizedCode, RectangleF instructionRegion)
+        {
             string detected = null;
             foreach (var line in productLines)
             {

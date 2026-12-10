@@ -29,6 +29,7 @@ using PdfRectangle = iText.Kernel.Geom.Rectangle;
 
 namespace WindowsFormsApp3.Tests.Services
 {
+    [Collection("AppSettingsSerial")]
     public sealed class PitStopFirstCodeColorServiceTests : IDisposable
     {
         private static readonly string[] DefaultAnchors = { "更改内容", "修改内容", "铭牌尺寸", "流水号由" };
@@ -433,11 +434,11 @@ namespace WindowsFormsApp3.Tests.Services
                     openDroppedFile: p => openedWorkPath = p,
                     saveInAcrobat: p =>
                     {
-                        // 模拟在 Acrobat 里已按预期生成 2 页并保存：第1页 A0001、第2页 A0002
+                        // 模拟在 Acrobat 里已按预期生成 2 页并保存：保留黑字 S/N:，替换流水号为 A0001 / A0002
                         using var writer = new PdfWriter(p);
                         using var pdf = new PdfDocument(writer);
                         var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA_BOLD);
-                        foreach (string code in new[] { "A0001", "A0002" })
+                        foreach (string code in new[] { "S/N: A0001", "S/N: A0002" })
                         {
                             var pg = pdf.AddNewPage(new PageSize(300, 400));
                             var c = new PdfCanvas(pg);
@@ -462,6 +463,114 @@ namespace WindowsFormsApp3.Tests.Services
                 Assert.False(File.Exists(backupFile));
                 Assert.False(File.Exists(openedWorkPath));
                 Assert.Equal(copyMode, File.Exists(pdfPath));
+            }
+            finally
+            {
+                AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = origCopyMode);
+            }
+        }
+
+        [UITheory]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        public async Task Presenter_SendToMonitor_BlocksDroppedProductPrefixEvenWhenPrefixSwitchIsOff(
+            bool productHasPrefix, bool finishedKeepsPrefix)
+        {
+            string tag = $"{productHasPrefix}_{finishedKeepsPrefix}";
+            string sourceDir = Path.Combine(_tempDir, "source_sn_" + tag);
+            string backupDir = Path.Combine(_tempDir, "backup_sn_" + tag);
+            string monitorDir = Path.Combine(_tempDir, "monitor_sn_" + tag);
+            Directory.CreateDirectory(sourceDir);
+            Directory.CreateDirectory(backupDir);
+            Directory.CreateDirectory(monitorDir);
+
+            // 复现 SN测试 源文件：说明区带流水号与尺寸说明，正文视用例决定是否自带 S/N: 前缀
+            string pdfPath = Path.Combine(sourceDir, "SN测试.pdf");
+            CreateLabelWithNotePdf(
+                pdfPath,
+                productLine: productHasPrefix ? "S/N:GWMB10002BXII4666V1" : "GWMB10002BXII4666V1",
+                noteLine: "流水号由S/N:GWMB10002BXII4666V1-GWMB10002BXII4715V1");
+            // 补充一行尺寸说明，使成品尺寸 28x5 mm 与 50 页均走真实核对流程
+            {
+                string extraTemp = Path.Combine(sourceDir, "SN测试_with_size.pdf");
+                using (var reader = new PdfReader(pdfPath))
+                using (var writer = new PdfWriter(extraTemp))
+                using (var pdf = new PdfDocument(reader, writer))
+                {
+                    var fontPath = FindAvailableTrueTypeFont();
+                    var font = fontPath != null
+                        ? PdfFontFactory.CreateFont(fontPath, PdfEncodings.IDENTITY_H, PdfFontFactory.EmbeddingStrategy.PREFER_EMBEDDED)
+                        : PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    var canvas = new PdfCanvas(pdf.GetFirstPage());
+                    canvas.BeginText().SetFontAndSize(font, 11).SetTextMatrix(40, 95)
+                        .ShowText("一式一份，尺寸：28*5MM，白色贴纸，字体Arial").EndText();
+                }
+                File.Delete(pdfPath);
+                File.Move(extraTemp, pdfPath);
+            }
+
+            bool origCopyMode = AppSettings.PitStopSerialOptions.SendToMonitorCopy;
+            AppSettings.UpdatePitStopSerialOptions(o =>
+            {
+                o.AutoTagFirstCodeColor = false;
+                o.IncludeDetectedPrefix = false;
+                o.SendToMonitorCopy = false;
+            });
+
+            try
+            {
+                var alerts = new List<(string Title, string Detail)>();
+                using var view = new PitStopSerialFloatingForm();
+                var backupSvc = new PitStopBackupService(backupDir, Path.Combine(_tempDir, "logs_sn_" + tag));
+                using var presenter = new PitStopSerialPresenter(
+                    view,
+                    saveOptions: _ => { },
+                    backupService: backupSvc,
+                    openDroppedFile: _ => { },
+                    saveInAcrobat: p =>
+                    {
+                        float w = 28f * 72f / 25.4f;
+                        float h = 5f * 72f / 25.4f;
+                        using var writer = new PdfWriter(p);
+                        using var pdf = new PdfDocument(writer);
+                        var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                        for (int n = 4666; n <= 4715; n++)
+                        {
+                            var pg = pdf.AddNewPage(new PageSize(w, h));
+                            pg.SetTrimBox(new PdfRectangle(0, 0, w, h));
+                            string text = (finishedKeepsPrefix ? "S/N:" : "") + $"GWMB10002BXII{n}V1";
+                            new PdfCanvas(pg).BeginText().SetFontAndSize(font, 4.5f).SetTextMatrix(2, 4).ShowText(text).EndText();
+                        }
+                        return new AcrobatDocActionResult { Success = true, DocumentWasOpen = true };
+                    },
+                    closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true }),
+                    getMonitorDirectory: () => monitorDir,
+                    showFinishedSizeAlert: (title, _, detail, expected, manualPages) =>
+                    {
+                        alerts.Add((title, detail));
+                        return (false, expected, manualPages);
+                    });
+
+                await presenter.OpenDroppedAsync(pdfPath);
+                bool sent = await presenter.SendToMonitorAsync();
+
+                bool shouldBlock = productHasPrefix && !finishedKeepsPrefix;
+                string monitorFile = Path.Combine(monitorDir, Path.GetFileName(pdfPath));
+                if (shouldBlock)
+                {
+                    Assert.False(sent);
+                    Assert.Single(alerts);
+                    Assert.Contains("缺少前缀", alerts[0].Title);
+                    Assert.Contains("缺少前缀 S/N:", alerts[0].Detail);
+                    Assert.False(File.Exists(monitorFile));
+                }
+                else
+                {
+                    Assert.Empty(alerts);
+                    Assert.True(sent);
+                    Assert.True(File.Exists(monitorFile));
+                }
             }
             finally
             {

@@ -22,6 +22,10 @@ namespace WindowsFormsApp3.Services
         public bool LastPageFoundLast { get; set; }
         public bool FirstPageContainsLast { get; set; }
         public bool LastPageContainsFirst { get; set; }
+        /// <summary>第 1 页仅检出裸流水号但丢失前缀（如 S/N:）。</summary>
+        public bool FirstPageMissingPrefix { get; set; }
+        /// <summary>末页仅检出裸流水号但丢失前缀（如 S/N:）。</summary>
+        public bool LastPageMissingPrefix { get; set; }
         /// <summary>是否已抽检第 2 页以区分「仅未按一式多份」与「已按一式多份但少码」。</summary>
         public bool CheckedSecondPage { get; set; }
         /// <summary>第 2 页是否同样包含预期首码（true 表示同号连出，已按一式多份生成）。</summary>
@@ -38,6 +42,9 @@ namespace WindowsFormsApp3.Services
     internal static class PitStopSavedPdfVerifyService
     {
         private const int MaxSampleLines = 40;
+        private static readonly Regex LeadingSerialPrefix = new Regex(
+            @"^(?<prefix>(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|(?<!\.)S[/.]N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*)(?<code>.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         internal static async Task<PitStopSerialBoundsCheckResult> VerifySerialBoundsAsync(
             string path, int totalPages, string expectedFirstCode, string expectedLastCode,
@@ -166,6 +173,29 @@ namespace WindowsFormsApp3.Services
                 result.LastPageContainsFirst = ContainsSerialCode(lastPageLines, expectedFirst);
             }
 
+            // 裸码缺失前缀诊断：成品正文原本印有前缀（如 S/N:）但替换动作删掉了前缀，只留裸流水号。
+            string firstPrefix = null;
+            string bareFirst = null;
+            string lastPrefix = null;
+            string bareLast = null;
+            bool hasFirstPrefix = checkFirst && TrySplitSerialPrefix(expectedFirst, out firstPrefix, out bareFirst);
+            bool hasLastPrefix = checkLast && TrySplitSerialPrefix(expectedLast, out lastPrefix, out bareLast);
+            string firstAntiCode = hasLastPrefix ? bareLast : expectedLast;
+            string lastAntiCode = hasFirstPrefix ? bareFirst : expectedFirst;
+
+            if (!result.FirstPageFoundFirst && !noFirstText && hasFirstPrefix && ContainsSerialCode(firstPageLines, bareFirst))
+            {
+                bool mixedWithLast = distinctBounds && totalPages > 1 && ContainsSerialCode(firstPageLines, firstAntiCode);
+                if (!mixedWithLast)
+                    result.FirstPageMissingPrefix = true;
+            }
+            if (!result.LastPageFoundLast && !noLastText && hasLastPrefix && ContainsSerialCode(lastPageLines, bareLast))
+            {
+                bool mixedWithFirst = distinctBounds && totalPages > 1 && ContainsSerialCode(lastPageLines, lastAntiCode);
+                if (!mixedWithFirst)
+                    result.LastPageMissingPrefix = true;
+            }
+
             bool firstOk = result.FirstPageFoundFirst && !result.FirstPageContainsLast;
             bool lastOk = result.LastPageFoundLast && !result.LastPageContainsFirst;
 
@@ -182,28 +212,64 @@ namespace WindowsFormsApp3.Services
             result.Matches = false;
             var details = new List<string>();
             if (!result.FirstPageFoundFirst)
-                details.Add(noFirstText
-                    ? $"第 1 页未读到文字层（可能已转曲），无法确认首码 {expectedFirst}"
-                    : $"第 1 页未检出预期首码 {expectedFirst}");
+            {
+                if (result.FirstPageMissingPrefix)
+                    details.Add($"第 1 页仅检出裸码 {bareFirst}，缺少前缀 {firstPrefix}（预期 {expectedFirst}）");
+                else
+                    details.Add(noFirstText
+                        ? $"第 1 页未读到文字层（可能已转曲），无法确认首码 {expectedFirst}"
+                        : $"第 1 页未检出预期首码 {expectedFirst}");
+            }
             else if (result.FirstPageContainsLast)
                 details.Add($"第 1 页同时出现首码 {expectedFirst} 与尾码 {expectedLast}（疑似残留原稿说明区或起止号异常）");
             else if (checkFirst)
                 details.Add($"第 1 页首码 {expectedFirst} 一致");
 
             if (!result.LastPageFoundLast)
-                details.Add(noLastText
-                    ? $"第 {totalPages} 页未读到文字层（可能已转曲），无法确认尾码 {expectedLast}"
-                    : $"第 {totalPages} 页未检出预期尾码 {expectedLast}");
+            {
+                if (result.LastPageMissingPrefix)
+                    details.Add($"第 {totalPages} 页仅检出裸码 {bareLast}，缺少前缀 {lastPrefix}（预期 {expectedLast}）");
+                else
+                    details.Add(noLastText
+                        ? $"第 {totalPages} 页未读到文字层（可能已转曲），无法确认尾码 {expectedLast}"
+                        : $"第 {totalPages} 页未检出预期尾码 {expectedLast}");
+            }
             else if (result.LastPageContainsFirst)
                 details.Add($"第 {totalPages} 页同时出现尾码 {expectedLast} 与首码 {expectedFirst}（疑似残留原稿说明区或起止号异常）");
             else if (checkLast)
                 details.Add($"第 {totalPages} 页尾码 {expectedLast} 一致");
 
-            result.Badge = (!firstOk && !lastOk) ? "首尾不符"
+            bool onlyMissingPrefix = (firstOk || result.FirstPageMissingPrefix) &&
+                                     (lastOk || result.LastPageMissingPrefix) &&
+                                     (result.FirstPageMissingPrefix || result.LastPageMissingPrefix);
+            result.Badge = onlyMissingPrefix ? "缺少前缀"
+                : (!firstOk && !lastOk) ? "首尾不符"
                 : !firstOk ? "首码不符"
                 : "尾码不符";
             result.Detail = string.Join("\n", details);
             return result;
+        }
+
+        internal static bool TrySplitSerialPrefix(string expected, out string prefix, out string bareCode)
+        {
+            prefix = null;
+            bareCode = null;
+            if (string.IsNullOrWhiteSpace(expected))
+                return false;
+
+            string normalized = NormalizeForMatch(expected);
+            Match match = LeadingSerialPrefix.Match(normalized);
+            if (!match.Success)
+                return false;
+
+            string matchedPrefix = match.Groups["prefix"].Value.Trim();
+            string matchedCode = match.Groups["code"].Value.Trim();
+            if (matchedPrefix.Length == 0 || matchedCode.Length == 0)
+                return false;
+
+            prefix = matchedPrefix;
+            bareCode = matchedCode;
+            return true;
         }
 
         internal static bool ContainsSerialCode(IReadOnlyList<string> pageLines, string expectedCode)
