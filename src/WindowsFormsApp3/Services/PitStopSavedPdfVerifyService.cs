@@ -22,6 +22,10 @@ namespace WindowsFormsApp3.Services
         public bool LastPageFoundLast { get; set; }
         public bool FirstPageContainsLast { get; set; }
         public bool LastPageContainsFirst { get; set; }
+        /// <summary>是否已抽检第 2 页以区分「仅未按一式多份」与「已按一式多份但少码」。</summary>
+        public bool CheckedSecondPage { get; set; }
+        /// <summary>第 2 页是否同样包含预期首码（true 表示同号连出，已按一式多份生成）。</summary>
+        public bool SecondPageContainsFirst { get; set; }
         public bool IsLikelyOutlined { get; set; }
         public bool UsedPopplerFallback { get; set; }
         public IReadOnlyList<string> FirstPageTextSample { get; set; } = Array.Empty<string>();
@@ -37,7 +41,7 @@ namespace WindowsFormsApp3.Services
 
         internal static async Task<PitStopSerialBoundsCheckResult> VerifySerialBoundsAsync(
             string path, int totalPages, string expectedFirstCode, string expectedLastCode,
-            CancellationToken token = default)
+            CancellationToken token = default, bool checkSecondPage = false)
         {
             string expectedFirst = expectedFirstCode?.Trim();
             string expectedLast = expectedLastCode?.Trim();
@@ -75,17 +79,37 @@ namespace WindowsFormsApp3.Services
                 token.ThrowIfCancellationRequested();
             }
 
+            PitStopPdfPageText secondPage = null;
+            if (checkSecondPage && totalPages >= 2 && !string.IsNullOrEmpty(expectedFirst))
+            {
+                if (totalPages == 2)
+                {
+                    secondPage = lastPage;
+                }
+                else
+                {
+                    secondPage = PdfRegionTextExtractor.Read(path, 2, token);
+                    secondPage = await PitStopPopplerTextReader.RecoverAsync(path, secondPage, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                }
+            }
+
             var firstLines = firstPage.Lines.Select(line => line.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToArray();
             var lastLines = lastPage.Lines.Select(line => line.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToArray();
+            IReadOnlyList<string> secondLines = secondPage != null
+                ? secondPage.Lines.Select(line => line.Text).Where(t => !string.IsNullOrWhiteSpace(t)).ToArray()
+                : null;
 
             return EvaluatePages(
                 firstLines, lastLines, totalPages, expectedFirst, expectedLast,
-                usedPopplerFallback: firstPage.IsPopplerFallback || lastPage.IsPopplerFallback);
+                usedPopplerFallback: firstPage.IsPopplerFallback || lastPage.IsPopplerFallback || (secondPage?.IsPopplerFallback ?? false),
+                secondPageLines: secondLines);
         }
 
         internal static PitStopSerialBoundsCheckResult EvaluatePages(
             IReadOnlyList<string> firstPageLines, IReadOnlyList<string> lastPageLines,
-            int totalPages, string expectedFirstCode, string expectedLastCode, bool usedPopplerFallback = false)
+            int totalPages, string expectedFirstCode, string expectedLastCode, bool usedPopplerFallback = false,
+            IReadOnlyList<string> secondPageLines = null)
         {
             string expectedFirst = expectedFirstCode?.Trim();
             string expectedLast = expectedLastCode?.Trim();
@@ -128,6 +152,12 @@ namespace WindowsFormsApp3.Services
 
             result.FirstPageFoundFirst = !checkFirst || ContainsSerialCode(firstPageLines, expectedFirst);
             result.LastPageFoundLast = !checkLast || ContainsSerialCode(lastPageLines, expectedLast);
+
+            if (secondPageLines != null && totalPages >= 2 && checkFirst && secondPageLines.Count > 0)
+            {
+                result.CheckedSecondPage = true;
+                result.SecondPageContainsFirst = ContainsSerialCode(secondPageLines, expectedFirst);
+            }
 
             // 多页且首尾码不同时：第 1 页不应同时出现尾码，末页也不应同时出现首码（防漏删原稿说明区或错码）。
             if (distinctBounds && totalPages > 1)

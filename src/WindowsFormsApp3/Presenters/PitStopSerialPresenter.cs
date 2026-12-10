@@ -474,6 +474,7 @@ namespace WindowsFormsApp3.Presenters
             bool samePage = sameFile && _page?.PageNumber == pageNumber;
             var oldVersion = _fileVersion;
             var existingSerialBounds = sameFile ? _detectedSerialBounds : null;
+            bool checkSecondPageForCopies = sameFile && (_detectedPagePlan?.Copies ?? 1) > 1;
             _view.Display(Path.GetFileName(path), "正在读取指定页…", "", 0, 0, path: path);
 
             string newBackupPath = null;
@@ -495,7 +496,8 @@ namespace WindowsFormsApp3.Presenters
                     if (sameFile && oldVersion != version && existingSerialBounds.HasValue)
                     {
                         serialBounds = await PitStopSavedPdfVerifyService.VerifySerialBoundsAsync(
-                            path, page.TotalPages, existingSerialBounds.Value.First, existingSerialBounds.Value.Last, token)
+                            path, page.TotalPages, existingSerialBounds.Value.First, existingSerialBounds.Value.Last,
+                            token, checkSecondPage: checkSecondPageForCopies)
                             .ConfigureAwait(false);
                     }
 
@@ -1432,6 +1434,7 @@ namespace WindowsFormsApp3.Presenters
             var previous = _savedSizeVersion;
             var pending = _pendingSizeVersion;
             var expectedBounds = _detectedSerialBounds;
+            bool checkSecondPageForCopies = (_detectedPagePlan?.Copies ?? 1) > 1;
             bool checkedAfterRead = _pageCountCheckedAfterRead;
             try
             {
@@ -1451,7 +1454,8 @@ namespace WindowsFormsApp3.Presenters
                     if ((checkedAfterRead || version != previous) && expectedBounds.HasValue)
                     {
                         serialBounds = await PitStopSavedPdfVerifyService.VerifySerialBoundsAsync(
-                            path, saved.TotalPages, expectedBounds.Value.First, expectedBounds.Value.Last)
+                            path, saved.TotalPages, expectedBounds.Value.First, expectedBounds.Value.Last,
+                            checkSecondPage: checkSecondPageForCopies)
                             .ConfigureAwait(false);
                     }
                     return PitStopPdfFileIdentity.Read(path) == version
@@ -1489,7 +1493,7 @@ namespace WindowsFormsApp3.Presenters
 
         private void UpdateFinishedSizeStatus()
         {
-            string pageDetails = GetSavedPageCountDetails(out bool? pagesMatch);
+            string pageDetails = GetSavedPageCountDetails(out bool? pagesMatch, out var pageDiagnosis);
             string sizeDetails = GetFinishedSizeDetails(out string sizeBadge, out bool? sizeMatch);
             string serialDetails = GetSavedSerialBoundsDetails(out string serialBadge, out bool? serialMatch);
 
@@ -1554,7 +1558,7 @@ namespace WindowsFormsApp3.Presenters
 
             TryNotifyFinishedSizeMismatch(label, fullDetails,
                 sizeBadge, sizeDetails, sizeMatch,
-                pageDetails, pagesMatch,
+                pageDetails, pagesMatch, pageDiagnosis,
                 serialBadge, serialDetails, serialMatch);
         }
 
@@ -1582,7 +1586,7 @@ namespace WindowsFormsApp3.Presenters
 
         private void TryNotifyFinishedSizeMismatch(string label, string details,
             string sizeBadge, string sizeDetails, bool? sizeMatch,
-            string pageDetails, bool? pagesMatch,
+            string pageDetails, bool? pagesMatch, PitStopPageCountDiagnosis pageDiagnosis,
             string serialBadge, string serialDetails, bool? serialMatch)
         {
             if (_disposed || _page == null || _finishedSizeAlertOpen || _captureInProgress || _pasteInProgress || _isPaused())
@@ -1597,7 +1601,9 @@ namespace WindowsFormsApp3.Presenters
             _lastAlertedFinishedSignature = signature;
             string fileName = string.IsNullOrWhiteSpace(currentPath) ? "" : Path.GetFileName(currentPath);
             string title = $"PitStop 核对异常 - {label}";
-            string banner = $"检测到已保存 PDF {label}，请核对后再继续！";
+            string banner = pagesMatch == false && !string.IsNullOrWhiteSpace(pageDiagnosis.BannerOverride) && sizeMatch != false
+                ? pageDiagnosis.BannerOverride
+                : $"检测到已保存 PDF {label}，请核对后再继续！";
 
             if (_showFinishedSizeAlert != null)
             {
@@ -1619,7 +1625,7 @@ namespace WindowsFormsApp3.Presenters
                 return;
 
             string pageBadge = pagesMatch == true ? "页数一致"
-                : pagesMatch == false ? "页数不符"
+                : pagesMatch == false ? (pageDiagnosis.Badge ?? "页数不符")
                 : "页数待核";
 
             var context = new PitStopVerificationAlertContext
@@ -1632,6 +1638,15 @@ namespace WindowsFormsApp3.Presenters
                 CombinedSummary = details,
                 ExpectedSize = _targetSize,
                 ManualTargetPages = _manualTargetPages,
+                CanAutoDuplicateCopies = pagesMatch == false && pageDiagnosis.CanAutoDuplicate,
+                AutoDuplicateSourcePages = pageDiagnosis.SourcePages,
+                AutoDuplicateCopies = pageDiagnosis.TargetCopies,
+                AutoDuplicateFirstCodeSample = _detectedSerialBounds?.First,
+                AutoDuplicateLastCodeSample = _detectedSerialBounds?.Last,
+                DuplicateToCopiesAsync = pagesMatch == false && pageDiagnosis.CanAutoDuplicate
+                    ? (Func<PdfSplitService.PageCopyPattern, Task<(bool Success, string Message)>>)(pattern =>
+                        DuplicateSavedPdfToCopiesAsync(currentPath, pattern))
+                    : null,
                 CheckItems = new[]
                 {
                     new PitStopCheckItemResult { Name = "成品尺寸", Badge = sizeBadge, Detail = sizeDetails, Matches = sizeMatch },
@@ -1670,16 +1685,137 @@ namespace WindowsFormsApp3.Presenters
                     _activeFinishedSizeAlert = null;
                 _finishedSizeAlertOpen = false;
                 bool applied = alertForm.DialogResult == DialogResult.OK;
-                bool restored = alertForm.RestoredFromBackup;
+                bool handledByAction = alertForm.RestoredFromBackup || alertForm.DuplicatedToCopies;
                 SizeF? updatedTarget = alertForm.Target;
                 int? updatedPages = alertForm.TargetPages;
                 alertForm.Dispose();
-                if (!restored)
+                if (!handledByAction)
                     ApplyAlertTargetUpdate(page, applied, updatedTarget, updatedPages);
                 if (!_disposed && _view.Visible && !_view.IsDisposed)
                     _view.EnsureTopMost();
             };
             alertForm.Show(_view);
+        }
+
+        /// <summary>
+        /// 号段已齐但仅生成每号 1 页（未按一式 N 份）时，复用 PdfSplitService.CopyPagesWithPattern
+        /// 自动关闭 Acrobat 标签页、补齐份数落盘并复核，不自动重开 Acrobat 且保留助手关联以便直接送监控。
+        /// </summary>
+        internal async Task<(bool Success, string Message)> DuplicateSavedPdfToCopiesAsync(
+            string targetPath, PdfSplitService.PageCopyPattern pattern)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
+                return (false, "目标 PDF 不存在，无法补成一式多份。");
+            if (_restoreBackupInProgress)
+                return (false, "正在处理文件，请稍候…");
+            if (!_detectedPagePlan.HasValue || _detectedPagePlan.Value.Copies <= 1)
+                return (false, "当前稿件非一式多份，无需补份。");
+
+            long codes = _detectedPagePlan.Value.Codes;
+            int copies = _detectedPagePlan.Value.Copies;
+            long expectedTotal = codes * copies;
+            if (codes <= 0 || codes > int.MaxValue)
+                return (false, "号段页数无效，无法自动补份。");
+
+            _restoreBackupInProgress = true;
+            _linkWatchTimer.Stop();
+            StopWorkCopyWatcher();
+            string tempDupPath = null;
+            try
+            {
+                // 1. 先自动关闭 Acrobat 中已打开的当前标签页并等待文件锁释放
+                var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
+                bool syncSourceOriginal = IsUsingTaggedWorkCopy &&
+                    !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
+                    !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase);
+                if (syncSourceOriginal)
+                {
+                    await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
+                }
+
+                // 2. 落盘前再核对一次实际页数确为单份页数，避免重复点击把 100 页再翻倍成 200 页
+                var currentDoc = await Task.Run(() => PitStopFinishedSizeService.ReadSavedDocument(targetPath, 1));
+                if (currentDoc.TotalPages != codes)
+                {
+                    return (false, $"当前 PDF 实际为 {currentDoc.TotalPages} 页（非单份 {codes} 页），已取消自动补份。");
+                }
+
+                // 3. 复用项目内置 PdfSplitService.CopyPagesWithPattern 生成目标份数到同目录临时文件
+                string dir = Path.GetDirectoryName(targetPath) ?? Path.GetTempPath();
+                tempDupPath = Path.Combine(dir, $".pitstop_dup_{Guid.NewGuid():N}.pdf");
+                bool copied = await Task.Run(() => new PdfSplitService().CopyPagesWithPattern(
+                    targetPath, tempDupPath, 1, (int)codes, copies, pattern));
+                if (!copied || !File.Exists(tempDupPath))
+                {
+                    return (false, "生成一式多份 PDF 失败，请检查磁盘空间或文件完整性。");
+                }
+
+                // 4. 覆盖目标文件（并在标色工作副本模式下同步覆盖回原目录原稿）
+                string replaceError = await Task.Run(() =>
+                {
+                    if (!PitStopBackupService.TryCopyFileOverwriteWithRetry(tempDupPath, targetPath, out string err))
+                        return err ?? "目标 PDF 仍被占用，无法写入。";
+                    if (syncSourceOriginal &&
+                        !PitStopBackupService.TryCopyFileOverwriteWithRetry(targetPath, _sourceOriginalPath, out string origErr))
+                        return "工作副本已补齐，但原目录文件正被占用无法同步：" + origErr;
+                    return null;
+                });
+                if (!string.IsNullOrEmpty(replaceError))
+                {
+                    string message = !closeResult.Success && !string.IsNullOrWhiteSpace(closeResult.Message)
+                        ? $"{closeResult.Message}\n{replaceError}"
+                        : replaceError;
+                    return (false, message);
+                }
+
+                // 5. 按用户偏好不自动重开 Acrobat；解除外部关闭自动清屏监控，让助手保持就绪随时可点「保存并移动」
+                _watchExternalFileClose = false;
+                _observedExternalFileOpen = false;
+                _externalFileUnlockedTicks = 0;
+                _link = null;
+                _trackedDocViewHandles = Array.Empty<IntPtr>();
+                if (syncSourceOriginal)
+                {
+                    _workCopySyncedAtLeastOnce = true;
+                    try { _workCopyLastSyncedVersion = PitStopPdfFileIdentity.Read(targetPath); }
+                    catch { }
+                }
+
+                // 6. 立即强制复核新生成的成品（尺寸/页数/首尾码）
+                _pageCountCheckedAfterRead = true;
+                _lastAlertedFinishedSignature = null;
+                await _sizeRefreshTask;
+                await RecheckSavedSizeAsync(force: true);
+
+                string patternLabel = pattern == PdfSplitService.PageCopyPattern.ContinuousRepeat
+                    ? "112233 同号连出"
+                    : "123123 整套循环";
+                string okMsg = _view.LastFinishedSizeMatches == true
+                    ? $"✓ 已按「{patternLabel}」补成一式{copies}份（{expectedTotal} 页，三项核对通过），可直接点「保存并移动」"
+                    : $"已按「{patternLabel}」补成 {expectedTotal} 页，但仍有其他核对项需确认。";
+                if (!_disposed)
+                    _view.ShowStatus(okMsg);
+                return (true, okMsg);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error($"PitStop 一键补成一式多份失败（{targetPath}）。", ex);
+                return (false, "补成一式多份失败：" + ex.Message);
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempDupPath) && File.Exists(tempDupPath))
+                {
+                    try { File.Delete(tempDupPath); } catch { }
+                }
+                _restoreBackupInProgress = false;
+                if (!_disposed && !_view.IsDisposed && _page != null)
+                {
+                    if (IsUsingTaggedWorkCopy && File.Exists(_taggedWorkCopyPath))
+                        StartWorkCopyWatcher(_taggedWorkCopyPath);
+                    UpdateWatchTimerState();
+                }
+            }
         }
 
         internal async Task<(bool Success, string Message)> RestoreFromOriginalBackupAsync(string targetPath)
@@ -1917,9 +2053,52 @@ namespace WindowsFormsApp3.Presenters
         private bool HasPageCountWatchTarget =>
             TargetPageCount.HasValue || (_lastOrderQuantity.HasValue && _lastOrderQuantity.Value > 1);
 
-        private string GetSavedPageCountDetails(out bool? matches)
+        internal enum PitStopPageMismatchKind
+        {
+            None,
+            MissingCopiesOnly,
+            MissingCodes,
+            MissingCodesAndCopies,
+            ExtraPages,
+            GenericMismatch
+        }
+
+        internal readonly struct PitStopPageCountDiagnosis
+        {
+            public PitStopPageMismatchKind Kind { get; }
+            public string Badge { get; }
+            public string BannerOverride { get; }
+            public string DetailNote { get; }
+            public bool CanAutoDuplicate { get; }
+            public long SourcePages { get; }
+            public int TargetCopies { get; }
+
+            public PitStopPageCountDiagnosis(PitStopPageMismatchKind kind, string badge, string bannerOverride,
+                string detailNote, bool canAutoDuplicate = false, long sourcePages = 0, int targetCopies = 1)
+            {
+                Kind = kind;
+                Badge = badge;
+                BannerOverride = bannerOverride;
+                DetailNote = detailNote;
+                CanAutoDuplicate = canAutoDuplicate;
+                SourcePages = sourcePages;
+                TargetCopies = targetCopies;
+            }
+        }
+
+        private string GetSavedPageCountDetails(out bool? matches) =>
+            GetSavedPageCountDetails(out matches, out _);
+
+        internal PitStopPageCountDiagnosis DiagnoseCurrentPageMismatch()
+        {
+            GetSavedPageCountDetails(out _, out var diagnosis);
+            return diagnosis;
+        }
+
+        private string GetSavedPageCountDetails(out bool? matches, out PitStopPageCountDiagnosis diagnosis)
         {
             matches = null;
+            diagnosis = default;
             var target = TargetPageCount;
             var plan = _detectedPagePlan;
             int copies = plan.HasValue ? Math.Max(1, plan.Value.Copies) : 1;
@@ -1948,11 +2127,146 @@ namespace WindowsFormsApp3.Presenters
             matches = false;
             long difference = _savedPdfPages - target.Value;
             string diffText = $"{(difference < 0 ? "少" : "多")} {Math.Abs(difference)} 页";
-            if (!_manualTargetPages.HasValue && plan.HasValue && copies > 1 && _savedPdfPages == plan.Value.Codes)
-            {
-                return detail + $" · {diffText}（当前仅每号 1 页，未按一式{copies}份生成）";
-            }
+            diagnosis = ClassifyPageMismatch(target.Value, _savedPdfPages, _manualTargetPages.HasValue, plan, _savedSerialBounds);
+            if (!string.IsNullOrWhiteSpace(diagnosis.DetailNote))
+                return detail + $" · {diffText}\n{diagnosis.DetailNote}";
             return detail + $" · {diffText}";
+        }
+
+        internal static PitStopPageCountDiagnosis ClassifyPageMismatch(
+            long targetPages,
+            int savedPages,
+            bool isManualTarget,
+            (long Codes, int Copies)? plan,
+            PitStopSerialBoundsCheckResult serialBounds)
+        {
+            if (savedPages > targetPages)
+            {
+                return new PitStopPageCountDiagnosis(
+                    PitStopPageMismatchKind.ExtraPages,
+                    "页数不符",
+                    null,
+                    null);
+            }
+
+            long missingPages = targetPages - savedPages;
+            int copies = plan.HasValue ? Math.Max(1, plan.Value.Copies) : 1;
+            bool hasReadableBounds = serialBounds != null && !serialBounds.IsLikelyOutlined;
+            bool firstAndLastMatch = serialBounds?.Matches == true;
+            bool secondRepeatsFirst = serialBounds?.CheckedSecondPage == true && serialBounds.SecondPageContainsFirst;
+            bool secondDistinctFromFirst = serialBounds?.CheckedSecondPage == true && !serialBounds.SecondPageContainsFirst;
+
+            if (!isManualTarget && plan.HasValue && copies > 1)
+            {
+                long codes = plan.Value.Codes;
+
+                // 情况 A：实存页数恰好等于单份号数（例如 50 号×2 份，实存 50 页）
+                if (savedPages == codes)
+                {
+                    // 仅当首尾码均一致且第 2 页不是首码重复页时，100% 确认为「号齐了，仅未按一式 N 份生成」
+                    if (firstAndLastMatch && !secondRepeatsFirst)
+                    {
+                        string note = codes > 1
+                            ? $"诊断：第 1/2 页不同号且首尾码均一致，当前仅每号 1 页，未按一式{copies}份生成（未少码）"
+                            : $"诊断：首尾码一致，当前仅每号 1 页，未按一式{copies}份生成（未少码）";
+                        return new PitStopPageCountDiagnosis(
+                            PitStopPageMismatchKind.MissingCopiesOnly,
+                            $"未按一式{copies}份",
+                            $"检测到已保存 PDF 号码已齐全，但仅生成每号 1 页（未按一式{copies}份）！",
+                            note,
+                            canAutoDuplicate: true,
+                            sourcePages: codes,
+                            targetCopies: copies);
+                    }
+
+                    // 同样是 50 页，但第 1、2 页同为首码，或末页未到尾码 -> 是少码，绝不能误判成仅漏双份！
+                    if (secondRepeatsFirst)
+                    {
+                        long missingCodes = savedPages % copies == 0 ? codes - (savedPages / copies) : 0;
+                        string badge = missingCodes > 0 ? $"少码（缺{missingCodes}号）" : "少码";
+                        string note = missingCodes > 0
+                            ? $"诊断：第 1、2 页同为首码（已按一式{copies}份生成），但末页未到尾码，约少码 {missingCodes} 号"
+                            : $"诊断：第 1、2 页同为首码（已按一式{copies}份生成），但末页未到预期尾码，存在少码";
+                        return new PitStopPageCountDiagnosis(
+                            PitStopPageMismatchKind.MissingCodes,
+                            badge,
+                            $"检测到已保存 PDF 已按一式{copies}份生成，但号码数量不足（少码）！",
+                            note);
+                    }
+
+                    if (hasReadableBounds && !serialBounds.LastPageFoundLast)
+                    {
+                        return new PitStopPageCountDiagnosis(
+                            PitStopPageMismatchKind.MissingCodes,
+                            "少码",
+                            "检测到已保存 PDF 存在少码/尾码未达预期，请核对后重做！",
+                            "诊断：实际页数虽等于单份号数，但末页未检出预期尾码，疑似少码（非单纯漏做双份）");
+                    }
+
+                    // 文字转曲等无法核实首尾码的场景：保守提示，不开放盲目一键补双份
+                    return new PitStopPageCountDiagnosis(
+                        PitStopPageMismatchKind.GenericMismatch,
+                        "页数不符",
+                        null,
+                        $"诊断：实存页数恰好为单份 {codes} 页，但未能核实首尾码文字，请人工确认是少码还是未按一式{copies}份生成");
+                }
+
+                // 情况 B：一式多份但实存页数不是单份号数（例如 96 页或 48 页）
+                if (secondRepeatsFirst)
+                {
+                    long missingCodes = missingPages % copies == 0 ? missingPages / copies : 0;
+                    string badge = missingCodes > 0 ? $"少码（缺{missingCodes}号）" : "少码";
+                    string note = missingCodes > 0
+                        ? $"诊断：第 1、2 页同为首码（已按一式{copies}份生成），比预期少 {missingCodes} 个号（{missingPages} 页）"
+                        : $"诊断：第 1、2 页同为首码（已按一式{copies}份生成），但总页数少 {missingPages} 页（少码）";
+                    return new PitStopPageCountDiagnosis(
+                        PitStopPageMismatchKind.MissingCodes,
+                        badge,
+                        $"检测到已保存 PDF 已按一式{copies}份生成，但存在少码！",
+                        note);
+                }
+
+                if (secondDistinctFromFirst && savedPages < codes)
+                {
+                    long missingCodes = codes - savedPages;
+                    return new PitStopPageCountDiagnosis(
+                        PitStopPageMismatchKind.MissingCodesAndCopies,
+                        "少码且未双份",
+                        $"检测到已保存 PDF 既少码又未按一式{copies}份生成，请核对后重做！",
+                        $"诊断：第 1、2 页不同号且不足 {codes} 页，既少 {missingCodes} 个号，又未按一式{copies}份生成");
+                }
+
+                if (hasReadableBounds && !serialBounds.LastPageFoundLast)
+                {
+                    return new PitStopPageCountDiagnosis(
+                        PitStopPageMismatchKind.MissingCodes,
+                        "少码",
+                        "检测到已保存 PDF 存在少码，请核对后再继续！",
+                        $"诊断：末页未检出预期尾码，确认少码（少 {missingPages} 页）");
+                }
+
+                return new PitStopPageCountDiagnosis(
+                    PitStopPageMismatchKind.GenericMismatch,
+                    "页数不符",
+                    null,
+                    null);
+            }
+
+            // 情况 C：一式一份或文件名张数核对时页数偏少
+            if (hasReadableBounds && !serialBounds.LastPageFoundLast)
+            {
+                return new PitStopPageCountDiagnosis(
+                    PitStopPageMismatchKind.MissingCodes,
+                    $"少码（少{missingPages}页）",
+                    "检测到已保存 PDF 少码（页数不足），请核对后再继续！",
+                    $"诊断：末页未检出预期尾码，确认少码（少 {missingPages} 页）");
+            }
+
+            return new PitStopPageCountDiagnosis(
+                PitStopPageMismatchKind.GenericMismatch,
+                "页数不符",
+                null,
+                null);
         }
 
         private string GetFinishedSizeDetails(out string label, out bool? matches)

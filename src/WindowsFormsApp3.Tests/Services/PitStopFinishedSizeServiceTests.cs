@@ -247,7 +247,8 @@ namespace WindowsFormsApp3.Tests.Services
                 await presenter.OpenPathAsync(original, 1);
                 type.GetField("_ocrSerial", flags).SetValue(presenter, "SERIAL: AA0001-AA0060\n一式两份");
                 type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
-                string Details() => (string)type.GetMethod("GetSavedPageCountDetails", flags)
+                string Details() => (string)type.GetMethod("GetSavedPageCountDetails", flags, null,
+                    new[] { typeof(bool?).MakeByRefType() }, null)
                     .Invoke(presenter, new object[] { null });
                 Assert.Contains("预期 120 页（60 号 × 2 份）", Details());
 
@@ -271,7 +272,7 @@ namespace WindowsFormsApp3.Tests.Services
                 Assert.Equal("页数不符", view.LastFinishedSizeLabel);
                 Assert.Single(alerts);
                 Assert.Contains("少 60 页", Details());
-                Assert.Contains("每号 1 页", Details());
+                Assert.Contains("未按一式2份", Details());
 
                 await SaveAsync(119);
                 Assert.Equal("页数不符", view.LastFinishedSizeLabel);
@@ -607,6 +608,194 @@ namespace WindowsFormsApp3.Tests.Services
             {
                 view.Hide();
                 try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ClassifyPageMismatchAccuratelyDistinguishesMissingCopiesVsMissingCodes()
+        {
+            // 1. 仅未按一式2份（50页且第2页非重复页、首尾码一致）-> 允许一键补双份
+            var missingCopiesOnly = PitStopSerialPresenter.ClassifyPageMismatch(
+                100, 50, isManualTarget: false, (50, 2),
+                new PitStopSerialBoundsCheckResult
+                {
+                    Matches = true,
+                    FirstPageFoundFirst = true,
+                    LastPageFoundLast = true,
+                    CheckedSecondPage = true,
+                    SecondPageContainsFirst = false
+                });
+            Assert.Equal(PitStopSerialPresenter.PitStopPageMismatchKind.MissingCopiesOnly, missingCopiesOnly.Kind);
+            Assert.Equal("未按一式2份", missingCopiesOnly.Badge);
+            Assert.True(missingCopiesOnly.CanAutoDuplicate);
+
+            // 2. 同样 50 页，但第 1/2 页同号且末页不到尾码 -> 实为少码约 25 号，禁止补双份
+            var missingCodesHalf = PitStopSerialPresenter.ClassifyPageMismatch(
+                100, 50, isManualTarget: false, (50, 2),
+                new PitStopSerialBoundsCheckResult
+                {
+                    Matches = false,
+                    FirstPageFoundFirst = true,
+                    LastPageFoundLast = false,
+                    CheckedSecondPage = true,
+                    SecondPageContainsFirst = true
+                });
+            Assert.Equal(PitStopSerialPresenter.PitStopPageMismatchKind.MissingCodes, missingCodesHalf.Kind);
+            Assert.Equal("少码（缺25号）", missingCodesHalf.Badge);
+            Assert.False(missingCodesHalf.CanAutoDuplicate);
+
+            // 3. 48 页且第 1/2 页不同号、末页不到尾码 -> 既少码又未双份，禁止补双份
+            var bothWrong = PitStopSerialPresenter.ClassifyPageMismatch(
+                100, 48, isManualTarget: false, (50, 2),
+                new PitStopSerialBoundsCheckResult
+                {
+                    Matches = false,
+                    FirstPageFoundFirst = true,
+                    LastPageFoundLast = false,
+                    CheckedSecondPage = true,
+                    SecondPageContainsFirst = false
+                });
+            Assert.Equal(PitStopSerialPresenter.PitStopPageMismatchKind.MissingCodesAndCopies, bothWrong.Kind);
+            Assert.Equal("少码且未双份", bothWrong.Badge);
+            Assert.False(bothWrong.CanAutoDuplicate);
+
+            // 4. 96 页且第 1/2 页同号 -> 已双份但少 2 号（4 页）
+            var missingTwoCodes = PitStopSerialPresenter.ClassifyPageMismatch(
+                100, 96, isManualTarget: false, (50, 2),
+                new PitStopSerialBoundsCheckResult
+                {
+                    Matches = false,
+                    FirstPageFoundFirst = true,
+                    LastPageFoundLast = false,
+                    CheckedSecondPage = true,
+                    SecondPageContainsFirst = true
+                });
+            Assert.Equal(PitStopSerialPresenter.PitStopPageMismatchKind.MissingCodes, missingTwoCodes.Kind);
+            Assert.Equal("少码（缺2号）", missingTwoCodes.Badge);
+            Assert.False(missingTwoCodes.CanAutoDuplicate);
+
+            // 5. 一式一份 48/50 页且末页未到尾码 -> 少码（少2页）
+            var singleMissing = PitStopSerialPresenter.ClassifyPageMismatch(
+                50, 48, isManualTarget: false, (50, 1),
+                new PitStopSerialBoundsCheckResult
+                {
+                    Matches = false,
+                    FirstPageFoundFirst = true,
+                    LastPageFoundLast = false
+                });
+            Assert.Equal(PitStopSerialPresenter.PitStopPageMismatchKind.MissingCodes, singleMissing.Kind);
+            Assert.Equal("少码（少2页）", singleMissing.Badge);
+            Assert.False(singleMissing.CanAutoDuplicate);
+        }
+
+        [UIFact]
+        public async Task SchemeAAlertCardAutoDuplicatesSingleCopyPdfWithoutReopeningAcrobat()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStop-auto-dup-" + Guid.NewGuid().ToString("N"));
+            string backupDir = Path.Combine(tempRoot, "backups");
+            string logDir = Path.Combine(tempRoot, "logs");
+            string pdfPath = Path.Combine(tempRoot, "690 HYS000165 6张 一式两份.pdf");
+            string replacement = Path.Combine(tempRoot, "single-copy-3p.pdf");
+            Directory.CreateDirectory(tempRoot);
+
+            bool reopenCalled = false;
+            bool closeCalled = false;
+            var backupService = new PitStopBackupService(backupDir, logDir);
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                backupService: backupService,
+                openDroppedFile: _ => reopenCalled = true,
+                closeInAcrobat: (_, _) =>
+                {
+                    closeCalled = true;
+                    return Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true });
+                });
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(PitStopSerialPresenter);
+            try
+            {
+                view.Show();
+                WritePage(pdfPath, widthMm: 45, heightMm: 45, pages: 1, serialText: "S.N:25391270462100001-25391270462100003");
+                await presenter.OpenPathAsync(pdfPath, 1);
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+
+                // 模拟保存出一个 3 页（00001 / 00002 / 00003，未按一式两份）的文件
+                WriteNumberedPages(replacement, 49f, 49f, new[]
+                {
+                    "25391270462100001",
+                    "25391270462100002",
+                    "25391270462100003"
+                });
+                File.Replace(replacement, pdfPath, null);
+                await presenter.RecheckSavedSizeAsync();
+                await presenter.RecheckSavedSizeAsync();
+
+                var alertForm = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
+                Assert.NotNull(alertForm);
+                Assert.True(alertForm.Visible);
+                // 方案 A 翡翠绿快捷修复横条必须出现
+                var dupCard = Assert.Single(alertForm.Controls.Find("PitStopAutoDuplicateCard", true));
+                Assert.NotNull(dupCard);
+                var runBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alertForm.Controls.Find("PitStopRunAutoDuplicate", true)));
+                Assert.Contains("3→6页", runBtn.Text);
+
+                // 默认应为 112233 同号连出，测试也支持切换到 123123 再点击或直接用默认 112233
+                var click = typeof(Control).GetMethod("OnClick", flags);
+                click.Invoke(runBtn, new object[] { EventArgs.Empty });
+
+                var deadline = DateTime.UtcNow.AddSeconds(6);
+                while (!alertForm.IsDisposed && DateTime.UtcNow < deadline)
+                {
+                    Application.DoEvents();
+                    await Task.Delay(25);
+                }
+
+                Assert.True(closeCalled);
+                Assert.False(reopenCalled); // 按偏好：补完不重开 Acrobat
+                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
+                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+                // 验证 112233 页序：第1、2页均为 00001，第3、4页均为 00002，第5、6页均为 00003
+                Assert.Contains("25391270462100001", PdfRegionTextExtractor.Read(pdfPath, 1).Lines[0].Text);
+                Assert.Contains("25391270462100001", PdfRegionTextExtractor.Read(pdfPath, 2).Lines[0].Text);
+                Assert.Contains("25391270462100002", PdfRegionTextExtractor.Read(pdfPath, 3).Lines[0].Text);
+                Assert.Contains("25391270462100003", PdfRegionTextExtractor.Read(pdfPath, 6).Lines[0].Text);
+
+                // 再次验证当第 1/2 页同号但少码（比如 3 号×2 份只做了 4 页或 2 页+1 页）时不出现一键补双份横条
+                WriteNumberedPages(replacement, 49f, 49f, new[]
+                {
+                    "25391270462100001",
+                    "25391270462100001",
+                    "25391270462100002"
+                });
+                File.Replace(replacement, pdfPath, null);
+                File.SetLastWriteTimeUtc(pdfPath, DateTime.UtcNow.AddSeconds(3));
+                await presenter.RecheckSavedSizeAsync(force: true);
+                var alert2 = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
+                Assert.NotNull(alert2);
+                Assert.Empty(alert2.Controls.Find("PitStopAutoDuplicateCard", true));
+            }
+            finally
+            {
+                view.Hide();
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        private static void WriteNumberedPages(string path, float widthMm, float heightMm, string[] pageTexts)
+        {
+            float w = widthMm * 72 / 25.4f;
+            float h = heightMm * 72 / 25.4f;
+            using var pdf = new PdfDocument(new PdfWriter(path));
+            var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+            foreach (string text in pageTexts)
+            {
+                var page = pdf.AddNewPage(new PageSize(w, h));
+                page.SetTrimBox(new PdfRectangle(0, 0, w, h));
+                new PdfCanvas(page).BeginText().SetFontAndSize(font, 10).MoveText(10, 20).ShowText(text).EndText();
             }
         }
 
