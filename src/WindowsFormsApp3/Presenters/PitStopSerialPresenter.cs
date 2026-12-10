@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -61,6 +62,7 @@ namespace WindowsFormsApp3.Presenters
         private RectangleF _body;
         private RectangleF _instructions;
         private PitStopSerialExtractResult _serial;
+        private PitStopBodySerialCheckResult _bodySerialCheck;
         private PitStopPoResult _po;
         private PitStopSerialCounter _confirmedCounter;
         private bool _isManuallyReleased;
@@ -74,6 +76,10 @@ namespace WindowsFormsApp3.Presenters
 
         /// <summary>供单元测试替换「按首码确认放行」弹窗。</summary>
         internal Func<PitStopQuickReleaseRequest, PitStopSerialCounter> QuickReleasePrompt { get; set; }
+        /// <summary>供单元测试拦截「保存并移动未完成」强提醒通知（title, message）。</summary>
+        internal Action<string, string> TransferAlertHandler { get; set; }
+        /// <summary>供单元测试等待放行后的自动标色后台任务完成。</summary>
+        internal Task PendingPostReleaseRecolorTask { get; private set; } = Task.CompletedTask;
         private bool _captureInProgress;
         private bool _pasteInProgress;
         private bool _autoFillInProgress;
@@ -82,7 +88,46 @@ namespace WindowsFormsApp3.Presenters
         private string _ocrSerial;
         private string _ocrBody;
         private string _ocrInstructions;
+        private string _sourceOriginalPath;
+        private string _taggedWorkCopyPath;
+        private FileSystemWatcher _workCopyWatcher;
+        private PdfFileStamp? _workCopyLastSyncedVersion;
+        private bool _sendToMonitorInProgress;
+        private bool _syncingWorkCopyToSource;
+        private bool _watchExternalFileClose;
+        private bool _observedExternalFileOpen;
+        private int _externalFileUnlockedTicks;
+        private DateTime _externalFileWatchStartedUtc;
+        private DateTime _externalFileWatchReadyUtc;
+        private bool _checkingExternalClose;
+        private bool _checkingLinkedState;
+        private bool _pausedOnOtherAcrobatTab;
+        private string _cachedOpenCheckPath;
+        private bool? _cachedOpenCheckResult;
+        private DateTime _cachedOpenCheckUtc;
+        private const string OtherTabPausedMessage = "当前已切到其他 PDF，切回原稿可继续操作（或点「读当前页」切换）";
+        private bool _workCopySyncedAtLeastOnce;
+        private bool _firstCodeColorBusy;
+        private bool _firstCodeTagged;
+        private bool? _firstCodeTaggedWithPrefix;
+        private string _firstCodeTaggedText;
+        private PdfFileStamp? _firstCodeTaggedFileVersion;
         private bool _disposed;
+
+        /// <summary>供单元测试替换外部程序（如 Acrobat）文件锁检测逻辑。</summary>
+        internal Func<string, bool> IsExternalFileLocked { get; set; }
+
+        /// <summary>供单元测试替换 MyAcroPlugin 实时快照检测逻辑。</summary>
+        internal Func<string, ExternalDocumentBridgeCheck> CheckExternalBridgeState { get; set; }
+
+        /// <summary>供单元测试替换 Win32 文档视图窗口检测逻辑。</summary>
+        internal Func<string, bool> HasExternalDocumentView { get; set; }
+
+        /// <summary>供单元测试替换 Acrobat COM 后台标签页打开状态查询（true=仍在打开，false=已关闭，null=不可用）。</summary>
+        internal Func<string, bool?> IsDocumentOpenInAcrobatProbe { get; set; }
+
+        /// <summary>供单元测试替换当前 UTC 时钟，验证宽限期与静默期逻辑。</summary>
+        internal Func<DateTime> UtcNowProvider { get; set; }
 
         public PitStopSerialPresenter(PitStopSerialFloatingForm view, Action<PitStopSerialOptions> saveOptions,
             Func<bool> isPaused = null, Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> checkLinkedDocumentState = null,
@@ -97,12 +142,13 @@ namespace WindowsFormsApp3.Presenters
             _saveOptions = saveOptions;
             _isPaused = isPaused ?? (() => false);
             _backupService = backupService ?? new PitStopBackupService();
-            _openDroppedFile = openDroppedFile ?? (path => PitStopBackupService.OpenWithDefaultApp(path, out _));
+            _openDroppedFile = openDroppedFile ?? PitStopAcrobatMonitorTransferService.OpenInAcrobatOrDefault;
             _saveInAcrobat = saveInAcrobat ?? PitStopAcrobatMonitorTransferService.SaveIfOpenInAcrobat;
             _closeInAcrobat = closeInAcrobat ?? PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync;
             _getMonitorDirectory = getMonitorDirectory ?? (() => AppSettings.LastInputDir);
             _hasCustomLinkCloseCheck = checkLinkedDocumentState != null;
-            _checkLinkedDocumentState = checkLinkedDocumentState ?? _resolver.CheckLinkedDocumentState;
+            _checkLinkedDocumentState = checkLinkedDocumentState ??
+                ((linked, views) => _resolver.CheckLinkedDocumentState(linked, views, ProbeDocumentStillOpenInAcrobat));
             _showFinishedSizeAlert = showFinishedSizeAlert;
             _linkWatchTimer = new System.Windows.Forms.Timer { Interval = 500 };
             _linkWatchTimer.Tick += (_, _) => OnWatchTimerTick();
@@ -111,6 +157,7 @@ namespace WindowsFormsApp3.Presenters
             _view.PositionChanged += SavePosition;
             _view.VisibleChanged += ViewVisibilityChanged;
             _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
+            SyncFirstCodeColorView();
         }
 
         private async Task ReadActiveAsync(CancellationToken token)
@@ -121,6 +168,10 @@ namespace WindowsFormsApp3.Presenters
             if (state?.CanReadSavedPage == true)
             {
                 await ReadPdfAsync(state.NormalizedFilePath, state.PageNumber, state, token);
+                if (Options.AutoTagFirstCodeColor && CanRecolorCurrentFirstCode())
+                {
+                    await RecolorFirstCodeAsync(isAuto: true, reopenInAcrobatIfWasOpen: true, token);
+                }
                 if (PitStopSerialParserService.CanAutoCopy(Options.AutoCopy,
                     _ocrSerial == null && !_page.IsPopplerFallback && _fileVersion.FileId != 0, _mappingConfirmed,
                     Options.ActionVerified, _confirmedCounter != null))
@@ -148,14 +199,22 @@ namespace WindowsFormsApp3.Presenters
             _view.VisibleChanged -= ViewVisibilityChanged;
             _linkWatchTimer.Stop();
             _linkWatchTimer.Dispose();
+            StopWorkCopyWatcher();
             CloseActiveFinishedSizeAlert();
             CleanupOriginalBackup();
+            CleanupTaggedWorkCopy();
             _automaticFillWork?.Cancel();
             _work?.Cancel();
             _work?.Dispose();
         }
 
         internal string CurrentBackupPath => _originalBackupPath;
+        internal string CurrentWorkingCopyPath => _taggedWorkCopyPath;
+        internal string CurrentSourceOriginalPath => _sourceOriginalPath;
+        private bool IsUsingTaggedWorkCopy =>
+            !string.IsNullOrEmpty(_taggedWorkCopyPath) &&
+            !string.IsNullOrEmpty(_sourceOriginalPath) &&
+            string.Equals(_path, _taggedWorkCopyPath, StringComparison.OrdinalIgnoreCase);
         internal PitStopSerialBoundsCheckResult LastSerialBoundsCheck => _savedSerialBounds;
 
         private async Task CaptureAsync(CancellationToken token)
@@ -238,6 +297,12 @@ namespace WindowsFormsApp3.Presenters
                     SetSendToMonitorMode(copyMode: command == PitStopHelperCommand.SetTransferCopy);
                 return;
             }
+            if (command == PitStopHelperCommand.ToggleAutoTagColor)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_firstCodeColorBusy)
+                    ToggleAutoTagColor();
+                return;
+            }
 
             // 截屏或填变量进行中屏蔽冲突操作，避免误点其他按钮强行掐断正在执行的操作。
             if (_captureInProgress || _pasteInProgress)
@@ -284,6 +349,9 @@ namespace WindowsFormsApp3.Presenters
                     case PitStopHelperCommand.SendToMonitor:
                         await SendToMonitorAsync(token);
                         break;
+                    case PitStopHelperCommand.RecolorFirstCode:
+                        await RecolorFirstCodeAsync(isAuto: false, reopenInAcrobatIfWasOpen: true, token);
+                        break;
                     default:
                         await CopyAsync(command, token, requireFreshLink: false);
                         break;
@@ -308,8 +376,27 @@ namespace WindowsFormsApp3.Presenters
             bool loaded = await OpenPathAsync(path, 1);
             if (loaded && !_disposed && !string.IsNullOrWhiteSpace(path) && File.Exists(path))
             {
-                // 拖入文件读取并备份成功后，自动用系统默认 PDF 程序（如 Acrobat）打开该文件。
-                _openDroppedFile(path);
+                // 若开启「自动标专色 (PitStop)」，先在备份区生成同名标色副本，原目录文件不动，再打开该标色副本。
+                if (Options.AutoTagFirstCodeColor && CanRecolorCurrentFirstCode())
+                {
+                    var token = BeginWork();
+                    try
+                    {
+                        await RecolorFirstCodeAsync(isAuto: true, reopenInAcrobatIfWasOpen: false, token);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                }
+
+                // 拖入文件读取（及自动标色）完成后，打开当前活动文件（开启标色时为备份区同名标色副本）。
+                string pathToOpen = _path ?? path;
+                if (!_disposed && !string.IsNullOrWhiteSpace(pathToOpen) && File.Exists(pathToOpen))
+                {
+                    _openDroppedFile(pathToOpen);
+                    BeginWatchingExternalFileClose();
+                }
             }
         }
 
@@ -381,7 +468,8 @@ namespace WindowsFormsApp3.Presenters
 
         private async Task ReadPdfAsync(string path, int pageNumber, AcrobatActiveDocState link, CancellationToken token)
         {
-            bool sameFile = string.Equals(_path, path, StringComparison.OrdinalIgnoreCase);
+            bool sameFile = string.Equals(_path, path, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(_taggedWorkCopyPath) && string.Equals(_taggedWorkCopyPath, path, StringComparison.OrdinalIgnoreCase));
             bool samePage = sameFile && _page?.PageNumber == pageNumber;
             var oldVersion = _fileVersion;
             var existingSerialBounds = sameFile ? _detectedSerialBounds : null;
@@ -431,7 +519,19 @@ namespace WindowsFormsApp3.Presenters
             if (!sameFile)
             {
                 CloseActiveFinishedSizeAlert();
+                StopWorkCopyWatcher();
                 CleanupOriginalBackup();
+                CleanupTaggedWorkCopy();
+                _sourceOriginalPath = path;
+                _watchExternalFileClose = false;
+                _observedExternalFileOpen = false;
+                _externalFileUnlockedTicks = 0;
+                _workCopySyncedAtLeastOnce = false;
+                _firstCodeTagged = false;
+                _firstCodeTaggedWithPrefix = null;
+                _firstCodeTaggedText = null;
+                _firstCodeTaggedFileVersion = null;
+                _workCopyLastSyncedVersion = null;
                 _originalBackupPath = newBackupPath;
                 _customOutputPrefix = null;
                 _jobPrefixOverride = null;
@@ -477,7 +577,430 @@ namespace WindowsFormsApp3.Presenters
             _confirmedPreflightDialog = IntPtr.Zero;
             RefreshAnalysis();
             _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
+            SyncFirstCodeColorView();
             UpdateWatchTimerState();
+        }
+
+        private void ToggleAutoTagColor()
+        {
+            bool next = !Options.AutoTagFirstCodeColor;
+            AppSettings.UpdatePitStopSerialOptions(options => options.AutoTagFirstCodeColor = next);
+            SyncFirstCodeColorView();
+            _view.ShowStatus(next
+                ? "已开启：读取或拖入 PDF 后自动将正文首码标为专色 PitStop"
+                : "已关闭自动标色，需要时可点右侧「标色」手动执行");
+        }
+
+        private string PureFirstCodeForColoring =>
+            _confirmedCounter?.FirstCode ?? _serial?.CopyableFirstCode;
+
+        private bool HasUnresolvedBodySerialMismatch =>
+            _confirmedCounter == null && _bodySerialCheck?.HasMismatch == true;
+
+        private string CurrentSerialWarning
+        {
+            get
+            {
+                string bodyWarning = HasUnresolvedBodySerialMismatch ? _bodySerialCheck.BuildWarningMessage() : null;
+                string serialWarning = _serial?.Warning;
+                if (!string.IsNullOrWhiteSpace(bodyWarning) && !string.IsNullOrWhiteSpace(serialWarning))
+                    return $"{bodyWarning}；{serialWarning}";
+                return !string.IsNullOrWhiteSpace(bodyWarning) ? bodyWarning : serialWarning;
+            }
+        }
+
+        /// <summary>
+        /// 当前存在待放行拦截原因或 PO 冲突提示时返回该高优告警文案，避免被自动标色成功提示顶掉。
+        /// </summary>
+        private string CurrentPriorityWarning
+        {
+            get
+            {
+                string serialWarning = CurrentSerialWarning;
+                if (OutputCounter == null && !string.IsNullOrWhiteSpace(serialWarning))
+                    return serialWarning;
+                if (_po?.HasDetectedPo == true && _po.Status == PitStopPoStatus.Mismatch &&
+                    _po.BodyValues?.Count > 0 && _po.InstructionValues?.Count > 0)
+                    return $"PO 冲突：正文 {_po.BodyValues[0]} ≠ 说明 {_po.InstructionValues[0]}";
+                return null;
+            }
+        }
+
+        private bool CanRecolorCurrentFirstCode() =>
+            !_disposed && _page != null && !string.IsNullOrWhiteSpace(_path) &&
+            !string.IsNullOrWhiteSpace(PureFirstCodeForColoring) &&
+            !HasUnresolvedBodySerialMismatch;
+
+        private void SyncFirstCodeColorView()
+        {
+            bool canTag = CanRecolorCurrentFirstCode();
+            string summary = HasUnresolvedBodySerialMismatch
+                ? "流水号存在歧义（正文实印与说明首码不一致），请先点右上角「确认放行」后再标色"
+                : (_firstCodeTagged && !string.IsNullOrWhiteSpace(_firstCodeTaggedText)
+                    ? $"已标色：正文「{_firstCodeTaggedText}」→ 专色 PitStop (C0 M88 Y0 K0)（点击可按当前前缀开关重新标色）"
+                    : null);
+            _view.UpdateFirstCodeColorState(Options.AutoTagFirstCodeColor, _firstCodeTagged, _firstCodeColorBusy, canTag, summary);
+        }
+
+        /// <summary>
+        /// 将当前已读 PDF 成品正文区的首个码改色为固定专色 PitStop（备用显示色 C0 M88 Y0 K0），
+        /// 输出到备份目录中的同名工作副本打开，彻底保护原目录原始文件不被提前改写；
+        /// 若操作员在 Acrobat 中执行保存动作，助手会立刻将最新工作副本覆盖替换回原目录。
+        /// </summary>
+        internal async Task<bool> RecolorFirstCodeAsync(bool isAuto, bool reopenInAcrobatIfWasOpen, CancellationToken token = default)
+        {
+            if (_disposed || _firstCodeColorBusy)
+                return false;
+
+            string pureCode = PureFirstCodeForColoring;
+            if (_page == null || string.IsNullOrWhiteSpace(_path) || string.IsNullOrWhiteSpace(pureCode))
+            {
+                if (!isAuto)
+                    _view.ShowStatus("请先读取包含首码的 PDF 页面。");
+                return false;
+            }
+
+            string currentPath = _path;
+            string sourceOriginal = string.IsNullOrWhiteSpace(_sourceOriginalPath) ? currentPath : _sourceOriginalPath;
+            int targetPageNumber = _page.PageNumber;
+            if (!File.Exists(currentPath))
+            {
+                _view.ShowStatus("当前 PDF 文件已不存在，请重新读取。");
+                return false;
+            }
+
+            string activePrefix = EffectiveOutputPrefix;
+            bool includePrefix = !string.IsNullOrEmpty(activePrefix);
+            bool alreadyOnWorkCopy = IsUsingTaggedWorkCopy;
+
+            // 自动模式下若当前工作副本已按相同前缀状态标过色，直接跳过避免重复关闭重开 Acrobat
+            if (isAuto && alreadyOnWorkCopy && _firstCodeTagged &&
+                _firstCodeTaggedWithPrefix == includePrefix &&
+                _firstCodeTaggedFileVersion.HasValue &&
+                _firstCodeTaggedFileVersion.Value == _fileVersion)
+            {
+                return true;
+            }
+
+            _firstCodeColorBusy = true;
+            _linkWatchTimer.Stop();
+            StopWorkCopyWatcher();
+            SyncFirstCodeColorView();
+
+            bool wasOpenInAcrobat = false;
+            bool closedAcrobat = false;
+            string closedPath = currentPath;
+            try
+            {
+                // 优化切换顺序：
+                // - 首次从原目录切到备份工作副本（!alreadyOnWorkCopy）时，先在后台用共享只读流 + 增量更新生成好工作副本，
+                //   确认成功后再瞬间关闭原标签页并 COM 秒开新副本；若原稿已转曲或标色未命中，完全不打扰/不重开 Acrobat。
+                // - 已在工作副本上点「重标」（alreadyOnWorkCopy）时，需要先关闭工作副本释放写锁，再原地重标并重开。
+                if (reopenInAcrobatIfWasOpen && alreadyOnWorkCopy)
+                {
+                    if (string.IsNullOrWhiteSpace(CurrentPriorityWarning))
+                        _view.ShowStatus("正在重标专色 PitStop…");
+                    var saveResult = await Task.Run(() => _saveInAcrobat(currentPath), token);
+                    token.ThrowIfCancellationRequested();
+                    wasOpenInAcrobat = saveResult.DocumentWasOpen;
+                    if (!saveResult.Success)
+                    {
+                        _view.ShowStatus(saveResult.Message ?? "无法保存 Acrobat 文档，已取消首码标色。");
+                        return false;
+                    }
+
+                    if (wasOpenInAcrobat)
+                    {
+                        var closeResult = await _closeInAcrobat(currentPath, token);
+                        token.ThrowIfCancellationRequested();
+                        if (!closeResult.Success)
+                        {
+                            _view.ShowStatus(closeResult.Message ?? "无法关闭 Acrobat 标签页，已取消首码标色。");
+                            return false;
+                        }
+                        closedAcrobat = true;
+                    }
+                }
+
+                // 2. 确保备份目录里有未标色的原始稿件备份，并确定本次要生成的同名标色工作副本路径
+                var diskBefore = await Task.Run(() => PitStopPdfFileIdentity.Read(currentPath), token);
+                token.ThrowIfCancellationRequested();
+
+                string inputPathForRecolor = null;
+                string workCopyPath = alreadyOnWorkCopy ? _taggedWorkCopyPath : null;
+                await Task.Run(() =>
+                {
+                    if (string.IsNullOrEmpty(_originalBackupPath) || !File.Exists(_originalBackupPath))
+                        _originalBackupPath = _backupService.CreateBackup(sourceOriginal);
+
+                    if (string.IsNullOrEmpty(workCopyPath))
+                        workCopyPath = _backupService.CreateTaggedWorkingCopyPath(sourceOriginal);
+
+                    // 若在工作副本上切换前缀「重标」且操作员尚未在 Acrobat 中手工改存，优先基于纯净原稿备份重标，彻底清除上次残留
+                    bool userHasManualEditOnWorkCopy =
+                        alreadyOnWorkCopy &&
+                        _firstCodeTaggedFileVersion.HasValue &&
+                        diskBefore != _firstCodeTaggedFileVersion.Value;
+
+                    inputPathForRecolor = userHasManualEditOnWorkCopy
+                        ? workCopyPath
+                        : (!string.IsNullOrEmpty(_originalBackupPath) && File.Exists(_originalBackupPath)
+                            ? _originalBackupPath
+                            : sourceOriginal);
+                }, token);
+                token.ThrowIfCancellationRequested();
+
+                // 3. 将专色 PitStop 标色结果以增量模式快速写入备份目录的工作副本（原目录文件丝毫不动！）
+                var body = _body;
+                var instructions = _instructions;
+                string fallbackCanvasCode = _confirmedCounter != null && _bodySerialCheck?.HasMismatch == true
+                    ? _bodySerialCheck.BodyCode
+                    : null;
+                var result = await Task.Run(() => PitStopFirstCodeColorService.RecolorFirstCode(
+                    inputPathForRecolor, targetPageNumber, pureCode, activePrefix, body, instructions,
+                    InstructionAnchors, token, outputPath: workCopyPath, fallbackCanvasCode: fallbackCanvasCode), token);
+                token.ThrowIfCancellationRequested();
+
+                if (result.Status == PitStopFirstCodeColorStatus.Success)
+                {
+                    // 首次切工作副本且原文件正在 Acrobat 中打开：此时新副本已生成就绪，瞬间关旧开新
+                    if (reopenInAcrobatIfWasOpen && !alreadyOnWorkCopy)
+                    {
+                        var saveResult = await Task.Run(() => _saveInAcrobat(currentPath), token);
+                        token.ThrowIfCancellationRequested();
+                        wasOpenInAcrobat = saveResult.DocumentWasOpen;
+                        if (saveResult.Success && wasOpenInAcrobat)
+                        {
+                            var closeResult = await _closeInAcrobat(currentPath, token);
+                            token.ThrowIfCancellationRequested();
+                            if (closeResult.Success)
+                                closedAcrobat = true;
+                        }
+                    }
+
+                    _sourceOriginalPath = sourceOriginal;
+                    _taggedWorkCopyPath = workCopyPath;
+                    _path = workCopyPath;
+
+                    var diskAfter = await Task.Run(() => PitStopPdfFileIdentity.Read(workCopyPath), token);
+                    _fileVersion = diskAfter;
+                    _savedSizeVersion = diskAfter;
+                    _pendingSizeVersion = null;
+                    _firstCodeTagged = true;
+                    _firstCodeTaggedWithPrefix = result.IncludedPrefix;
+                    _firstCodeTaggedText = result.MatchedText;
+                    _firstCodeTaggedFileVersion = diskAfter;
+                    _workCopyLastSyncedVersion = diskAfter;
+
+                    // 4. 启动保存监听器：一旦操作员在 Acrobat 中执行保存动作，立刻将最新文件覆盖替换回原目录
+                    StartWorkCopyWatcher(workCopyPath);
+
+                    // 5. 若刚才关闭了 Acrobat 原文件/旧副本标签页，自动通过 COM 极速打开新的标色工作副本
+                    if (closedAcrobat && !_disposed && File.Exists(workCopyPath))
+                    {
+                        _link = null;
+                        _trackedDocViewHandles = Array.Empty<IntPtr>();
+                        _openDroppedFile(workCopyPath);
+                        BeginWatchingExternalFileClose();
+                        closedAcrobat = false;
+                    }
+                }
+                else
+                {
+                    if (!alreadyOnWorkCopy && !string.IsNullOrEmpty(workCopyPath))
+                        _backupService.DeleteTaggedWorkingCopy(workCopyPath);
+                    if (closedAcrobat && !_disposed && File.Exists(closedPath))
+                    {
+                        _link = null;
+                        _trackedDocViewHandles = Array.Empty<IntPtr>();
+                        _openDroppedFile(closedPath);
+                        BeginWatchingExternalFileClose();
+                        closedAcrobat = false;
+                    }
+                    if (alreadyOnWorkCopy && File.Exists(_taggedWorkCopyPath))
+                        StartWorkCopyWatcher(_taggedWorkCopyPath);
+                }
+
+                // 若当前存在待放行拦截原因或 PO 冲突，保留该高优告警在状态栏完整可见，不被标色成功提示顶掉
+                string priorityWarning = CurrentPriorityWarning;
+                if (!string.IsNullOrWhiteSpace(priorityWarning) &&
+                    (result.Status == PitStopFirstCodeColorStatus.Success || isAuto))
+                {
+                    _view.ShowStatus(priorityWarning);
+                }
+                else
+                {
+                    _view.ShowStatus(result.Message ?? (result.Status == PitStopFirstCodeColorStatus.Success
+                        ? "✓ 已在备份区标专色 PitStop（原目录文件未动）"
+                        : "未完成首码标色。"));
+                }
+                return result.Status == PitStopFirstCodeColorStatus.Success;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                if (closedAcrobat && !_disposed && File.Exists(closedPath))
+                    _openDroppedFile(closedPath);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error("PitStop 首码标色流程异常。", ex);
+                if (closedAcrobat && !_disposed && File.Exists(closedPath))
+                    _openDroppedFile(closedPath);
+                _view.ShowStatus($"首码标色失败：{ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _firstCodeColorBusy = false;
+                if (!_disposed)
+                {
+                    SyncFirstCodeColorView();
+                    UpdateWatchTimerState();
+                }
+            }
+        }
+
+        private void StartWorkCopyWatcher(string workCopyPath)
+        {
+            StopWorkCopyWatcher();
+            if (_disposed || string.IsNullOrWhiteSpace(workCopyPath))
+                return;
+
+            string dir = Path.GetDirectoryName(workCopyPath);
+            string file = Path.GetFileName(workCopyPath);
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(file) || !Directory.Exists(dir))
+                return;
+
+            try
+            {
+                var watcher = new FileSystemWatcher(dir, file)
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    IncludeSubdirectories = false,
+                    EnableRaisingEvents = true
+                };
+                FileSystemEventHandler onChanged = (_, _) => ScheduleWorkCopySaveSync();
+                RenamedEventHandler onRenamed = (_, _) => ScheduleWorkCopySaveSync();
+                watcher.Changed += onChanged;
+                watcher.Created += onChanged;
+                watcher.Renamed += onRenamed;
+                _workCopyWatcher = watcher;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"PitStop 工作副本保存监听启动失败（将由轮询兜底）：{ex.Message}");
+            }
+        }
+
+        private void StopWorkCopyWatcher()
+        {
+            var watcher = _workCopyWatcher;
+            _workCopyWatcher = null;
+            if (watcher == null)
+                return;
+            try
+            {
+                watcher.EnableRaisingEvents = false;
+                watcher.Dispose();
+            }
+            catch { }
+        }
+
+        private void ScheduleWorkCopySaveSync()
+        {
+            if (_disposed || _sendToMonitorInProgress || _firstCodeColorBusy || !IsUsingTaggedWorkCopy)
+                return;
+
+            try
+            {
+                if (_view != null && !_view.IsDisposed && _view.IsHandleCreated)
+                {
+                    _view.BeginInvoke(new Action(() => _ = TrySyncWorkingCopySaveToOriginalAsync(skipDebounce: false)));
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 检测到操作员在 Acrobat 中对备份区标色工作副本执行了保存动作（Ctrl+S 或点击保存），
+        /// 立即将最新保存的文件覆盖替换回原始目录。
+        /// </summary>
+        internal async Task<bool> TrySyncWorkingCopySaveToOriginalAsync(bool skipDebounce = false)
+        {
+            if (_disposed || _sendToMonitorInProgress || _firstCodeColorBusy || _syncingWorkCopyToSource || !IsUsingTaggedWorkCopy)
+                return false;
+
+            string workPath = _taggedWorkCopyPath;
+            string sourcePath = _sourceOriginalPath;
+            if (string.IsNullOrWhiteSpace(workPath) || string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(workPath))
+                return false;
+
+            PdfFileStamp current;
+            try
+            {
+                current = await Task.Run(() => PitStopPdfFileIdentity.Read(workPath));
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (_workCopyLastSyncedVersion.HasValue && current == _workCopyLastSyncedVersion.Value)
+                return false;
+
+            _syncingWorkCopyToSource = true;
+            try
+            {
+                // 等待极短防抖窗口，确保 Acrobat 完整写完 PDF 再同步回原目录
+                if (!skipDebounce)
+                    await Task.Delay(120);
+
+                if (_disposed || _sendToMonitorInProgress || _firstCodeColorBusy ||
+                    !string.Equals(_taggedWorkCopyPath, workPath, StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(workPath))
+                    return false;
+
+                var syncResult = await Task.Run(() =>
+                {
+                    var stable = PitStopPdfFileIdentity.Read(workPath);
+                    bool ok = PitStopBackupService.TryCopyFileOverwriteWithRetry(workPath, sourcePath, out string err);
+                    return (Ok: ok, Error: err, Version: stable);
+                });
+
+                if (_disposed || _sendToMonitorInProgress)
+                    return false;
+
+                if (syncResult.Ok)
+                {
+                    _workCopyLastSyncedVersion = syncResult.Version;
+                    _workCopySyncedAtLeastOnce = true;
+                    _view.ShowStatus("✓ 检测到保存，已将最新文件覆盖替换回原目录");
+                    return true;
+                }
+
+                LogHelper.Warn($"PitStop 工作副本同步回原目录失败（{sourcePath}）：{syncResult.Error}");
+                _view.ShowStatus($"检测到保存，但同步回原目录失败：{syncResult.Error}");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"PitStop 工作副本同步回原目录异常：{ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _syncingWorkCopyToSource = false;
+            }
+        }
+
+        private void CleanupTaggedWorkCopy()
+        {
+            string workCopy = _taggedWorkCopyPath;
+            _taggedWorkCopyPath = null;
+            _workCopyLastSyncedVersion = null;
+            if (!string.IsNullOrEmpty(workCopy))
+                _backupService.DeleteTaggedWorkingCopy(workCopy);
         }
 
         private void SetSendToMonitorMode(bool copyMode)
@@ -492,29 +1015,41 @@ namespace WindowsFormsApp3.Presenters
         /// </summary>
         internal async Task<bool> SendToMonitorAsync(CancellationToken token = default)
         {
+            bool copyMode = Options.SendToMonitorCopy;
+            string verb = copyMode ? "复制" : "移动";
             if (_disposed || _page == null || string.IsNullOrWhiteSpace(_path))
             {
+                string msg = $"当前未关联任何已读 PDF，未执行{verb}。请先读取或拖入 PDF 后再点「保存并{verb}至监控」。";
                 _view.ShowStatus("请先读取或拖入一个 PDF 文件。");
+                NotifyTransferAlert($"文件未{verb}", msg);
                 return false;
             }
 
             string currentPath = _path;
+            string fileName = Path.GetFileName(currentPath);
             if (!File.Exists(currentPath))
             {
                 _view.ShowStatus("当前已读 PDF 已不存在，请重新读取。");
+                NotifyTransferAlert($"文件未{verb}",
+                    $"当前已读 PDF 已不存在或已被移走，未执行{verb}：\n{currentPath}\n\n请重新读取文件后再操作。");
                 return false;
             }
 
-            bool copyMode = Options.SendToMonitorCopy;
-            string verb = copyMode ? "复制" : "移动";
             string monitorDir = ResolveMonitorDirectory();
             if (string.IsNullOrWhiteSpace(monitorDir))
             {
                 _view.ShowStatus("未选择监控路径，已取消送出。");
+                LogHelper.Warn($"[PitStop 送入监控] 未选择监控路径，已取消{verb}：{currentPath}");
                 return false;
             }
 
+            bool usingWorkCopy = IsUsingTaggedWorkCopy;
+            string sourceOriginalToDelete = !copyMode && usingWorkCopy ? _sourceOriginalPath : null;
+            LogHelper.Info($"[PitStop 送入监控] 开始{verb}：{currentPath} -> {monitorDir}（工作副本={usingWorkCopy}，原稿={sourceOriginalToDelete ?? "无"}）");
+
+            _sendToMonitorInProgress = true;
             _linkWatchTimer.Stop();
+            StopWorkCopyWatcher();
             _view.UpdateSendToMonitorState(copyMode, monitorDir, busy: true);
             try
             {
@@ -524,7 +1059,10 @@ namespace WindowsFormsApp3.Presenters
                 token.ThrowIfCancellationRequested();
                 if (!saveResult.Success)
                 {
-                    _view.ShowStatus(saveResult.Message ?? "保存 Acrobat 文档失败。");
+                    string reason = saveResult.Message ?? "保存 Acrobat 文档失败。";
+                    _view.ShowStatus(reason);
+                    NotifyTransferAlert($"文件未{verb}（保存失败）",
+                        $"Acrobat 自动保存未成功，文件尚未{verb}到监控目录！\n\n文件：{fileName}\n原因：{reason}\n\n请先在 Acrobat 中按 Ctrl+S 手动保存，再重新点击「保存并{verb}至监控」。");
                     UpdateWatchTimerState();
                     return false;
                 }
@@ -535,12 +1073,22 @@ namespace WindowsFormsApp3.Presenters
                 await _sizeRefreshTask;
                 token.ThrowIfCancellationRequested();
                 _pageCountCheckedAfterRead = true;
+                // 用户显式点击送出时先关闭可能残留的旧弹窗并重置去重签名，确保最新核对不通过时必定弹出明显提醒
+                CloseActiveFinishedSizeAlert();
+                _lastAlertedFinishedSignature = null;
                 await RecheckSavedSizeAsync(force: true);
                 token.ThrowIfCancellationRequested();
 
                 if (_view.LastFinishedSizeMatches == false)
                 {
-                    _view.ShowStatus($"核对发现「{_view.LastFinishedSizeLabel}」，已拦截送入监控！请先确认。");
+                    string label = string.IsNullOrWhiteSpace(_view.LastFinishedSizeLabel) ? "核对异常" : _view.LastFinishedSizeLabel;
+                    _view.ShowStatus($"核对发现「{label}」，已拦截送入监控！请先确认。");
+                    LogHelper.Warn($"[PitStop 送入监控] 三项核对发现「{label}」，已拦截{verb}：{currentPath}");
+                    if (!_finishedSizeAlertOpen && _showFinishedSizeAlert == null)
+                    {
+                        NotifyTransferAlert($"文件未{verb}（{label}）",
+                            $"三项核对发现「{label}」，已拦截送入监控目录！\n\n文件：{fileName}\n详情：{_view.LastFinishedSizeDescription}\n\n请核对无误后再重新送出。");
+                    }
                     UpdateWatchTimerState();
                     return false;
                 }
@@ -551,7 +1099,10 @@ namespace WindowsFormsApp3.Presenters
                 token.ThrowIfCancellationRequested();
                 if (!closeResult.Success)
                 {
-                    _view.ShowStatus(closeResult.Message ?? "未能关闭 Acrobat 标签页。");
+                    string reason = closeResult.Message ?? "未能关闭 Acrobat 标签页。";
+                    _view.ShowStatus(reason);
+                    NotifyTransferAlert($"文件未{verb}（关闭标签页失败）",
+                        $"未能关闭 Acrobat 中的标签页或文件仍被占用，文件尚未{verb}到监控目录！\n\n文件：{fileName}\n原因：{reason}\n\n请手动关闭该 PDF 标签页后重试。");
                     UpdateWatchTimerState();
                     return false;
                 }
@@ -564,40 +1115,118 @@ namespace WindowsFormsApp3.Presenters
                 token.ThrowIfCancellationRequested();
                 if (!transferResult.Success)
                 {
-                    _view.ShowStatus(transferResult.Message ?? $"{verb}到监控路径失败。");
+                    string reason = transferResult.Message ?? $"{verb}到监控路径失败。";
+                    _view.ShowStatus(reason);
+                    NotifyTransferAlert($"文件未{verb}（送入监控失败）",
+                        $"文件未能{verb}到监控目录！\n\n文件：{fileName}\n监控目录：{monitorDir}\n原因：{reason}\n\n请检查监控目录权限或文件占用后重试。");
                     UpdateWatchTimerState();
                     return false;
                 }
 
-                // 5. 送出成功：清理原稿备份并重置已读状态（Acrobat 标签页已关闭，防止继续轮询旧路径）
+                // 5. 送出成功：移动模式下同时删除原始目录中的原始文件，并清理备份目录的原始备份与标色工作副本
+                string sourceDeleteError = null;
+                if (!string.IsNullOrEmpty(sourceOriginalToDelete) && File.Exists(sourceOriginalToDelete))
+                {
+                    bool sameAsTarget = !string.IsNullOrWhiteSpace(transferResult.TargetPath) &&
+                        string.Equals(Path.GetFullPath(sourceOriginalToDelete),
+                            Path.GetFullPath(transferResult.TargetPath), StringComparison.OrdinalIgnoreCase);
+                    if (!sameAsTarget)
+                    {
+                        sourceDeleteError = TryDeleteFileWithRetry(sourceOriginalToDelete);
+                        if (!string.IsNullOrEmpty(sourceDeleteError))
+                        {
+                            LogHelper.Warn($"PitStop 送入监控后清理原目录原始文件失败（{sourceOriginalToDelete}）：{sourceDeleteError}");
+                        }
+                    }
+                }
+
                 string doneMsg = transferResult.AlreadyInTargetDir
                     ? $"✓ 已保存关闭（文件已在监控目录）：{Path.GetFileName(currentPath)}"
-                    : $"✓ 已保存关闭并{verb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
+                    : !string.IsNullOrEmpty(sourceDeleteError)
+                        ? $"⚠ 已送入监控，但原目录旧文件未删：{Path.GetFileName(transferResult.TargetPath)}"
+                        : $"✓ 已保存关闭并{verb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
 
                 ClearDocument();
                 _view.Display(null, doneMsg, transferResult.TargetPath ?? "", 0, 0);
                 _view.UpdateSendToMonitorState(copyMode, monitorDir, busy: false);
+
+                if (!string.IsNullOrEmpty(sourceDeleteError))
+                {
+                    NotifyTransferAlert("已送入监控，但原目录旧文件未移走",
+                        $"成品已成功送入监控目录：\n{transferResult.TargetPath}\n\n但原目录旧文件正被占用，未能自动移除：\n{sourceOriginalToDelete}\n原因：{sourceDeleteError}\n\n请勿重复送入，稍后手动删除原目录旧文件即可。");
+                }
+                else if (!string.IsNullOrEmpty(transferResult.SourceDeleteWarning) && !usingWorkCopy)
+                {
+                    NotifyTransferAlert("已送入监控，但原文件未移走",
+                        $"成品已成功送入监控目录：\n{transferResult.TargetPath}\n\n但原路径旧文件未能自动删除：\n{currentPath}\n原因：{transferResult.SourceDeleteWarning}\n\n请勿重复送入，稍后手动清理原文件即可。");
+                }
+
                 return true;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                LogHelper.Warn($"[PitStop 送入监控] 操作被取消，文件未{verb}：{currentPath}");
                 UpdateWatchTimerState();
                 return false;
             }
             catch (Exception ex)
             {
-                LogHelper.Error("PitStop 保存关闭并送入监控路径失败。", ex);
+                LogHelper.Error($"PitStop 保存关闭并送入监控路径失败（{currentPath}）。", ex);
                 _view.ShowStatus($"送入监控失败：{ex.Message}");
+                NotifyTransferAlert($"文件未{verb}（发生异常）",
+                    $"送入监控过程发生异常，文件可能尚未{verb}！\n\n文件：{fileName}\n原因：{ex.Message}\n\n请核对原目录与监控目录文件状态。");
                 UpdateWatchTimerState();
                 return false;
             }
             finally
             {
+                _sendToMonitorInProgress = false;
                 if (!_disposed && !_view.IsDisposed)
                 {
+                    if (IsUsingTaggedWorkCopy && File.Exists(_taggedWorkCopyPath))
+                        StartWorkCopyWatcher(_taggedWorkCopyPath);
                     _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory(), busy: false);
                 }
             }
+        }
+
+        private void NotifyTransferAlert(string title, string message)
+        {
+            LogHelper.Warn($"[PitStop 送入监控提醒] {title} | {message.Replace("\r", " ").Replace("\n", " ")}");
+            if (TransferAlertHandler != null)
+            {
+                TransferAlertHandler(title, message);
+                return;
+            }
+            if (_disposed || _view == null || _view.IsDisposed || !_view.Visible || !_view.IsHandleCreated)
+                return;
+
+            MessageBox.Show(_view, message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _view.EnsureTopMost();
+        }
+
+        private static string TryDeleteFileWithRetry(string path, int maxAttempts = 3, int delayMs = 200)
+        {
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                        return null;
+                    File.Delete(path);
+                    return null;
+                }
+                catch (Exception ex) when (attempt < maxAttempts &&
+                    (ex is IOException || ex is UnauthorizedAccessException))
+                {
+                    Thread.Sleep(delayMs);
+                }
+                catch (Exception ex)
+                {
+                    return ex.Message;
+                }
+            }
+            return null;
         }
 
         private string ResolveMonitorDirectory()
@@ -613,9 +1242,10 @@ namespace WindowsFormsApp3.Presenters
                 UseDescriptionForTitle = true
             })
             {
-                if (!string.IsNullOrWhiteSpace(_path))
+                string preferredDirPath = !string.IsNullOrWhiteSpace(_sourceOriginalPath) ? _sourceOriginalPath : _path;
+                if (!string.IsNullOrWhiteSpace(preferredDirPath))
                 {
-                    dialog.SelectedPath = Path.GetDirectoryName(_path);
+                    dialog.SelectedPath = Path.GetDirectoryName(preferredDirPath);
                 }
                 if (dialog.ShowDialog(_view) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
                 {
@@ -646,10 +1276,18 @@ namespace WindowsFormsApp3.Presenters
             int safeWidth = options.TailWidth >= 3 && options.TailWidth <= 6 ? options.TailWidth : 4;
             _serial = PitStopSerialParserService.ParseSerial(pageText, safeWidth,
                 options.SmartDiff, quantityHint, singleCodeReviewed: _ocrSerial != null);
+            _bodySerialCheck = _ocrSerial == null
+                ? PitStopSerialParserService.AnalyzeBodyFirstCode(_page.Lines, _serial, _body, _instructions, InstructionAnchors)
+                : null;
             if (!_page.IsPopplerFallback)
             {
                 _serial.DetectedPrefix = PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
-                    _serial.CopyableFirstCode, _body, _instructions, InstructionAnchors) ?? _serial.DetectedPrefix;
+                    _serial.CopyableFirstCode, _body, _instructions, InstructionAnchors)
+                    ?? (_bodySerialCheck?.HasMismatch == true
+                        ? PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
+                            _bodySerialCheck.BodyCode, _body, _instructions, InstructionAnchors)
+                        : null)
+                    ?? _serial.DetectedPrefix;
             }
 
             _po = PitStopSerialParserService.AnalyzePo(_page.Lines, _body, _instructions, InstructionAnchors,
@@ -671,8 +1309,9 @@ namespace WindowsFormsApp3.Presenters
                 ? $"正文 {string.Join(" / ", _po.BodyValues)}　说明 {string.Join(" / ", _po.InstructionValues)}"
                 : "";
             var counter = OutputCounter;
+            var releaseBases = BuildQuickReleaseOptions(safeWidth, out _);
             bool canQuickRelease = counter == null && !string.IsNullOrWhiteSpace(options.Variable) &&
-                PitStopSerialParserService.BuildReleaseBases(_serial, safeWidth).Count > 0;
+                releaseBases.Count > 0;
             bool isManuallyReleased = _isManuallyReleased && _confirmedCounter != null && counter != null;
             string effectiveFirstCode = _confirmedCounter != null && counter != null
                 ? counter.FirstCode
@@ -688,12 +1327,14 @@ namespace WindowsFormsApp3.Presenters
                     effectiveFirstCode ?? counter.FirstCode,
                     effectiveLastCode ?? counter.LastCode);
             }
-            string statusMessage = counter == null && !string.IsNullOrWhiteSpace(_serial.Warning)
-                ? _serial.Warning
+            string activeSerialWarning = CurrentSerialWarning;
+            string statusMessage = counter == null && !string.IsNullOrWhiteSpace(activeSerialWarning)
+                ? activeSerialWarning
                 : poMessage;
-            string preview = counter == null ? (_serial.Warning ?? "") :
-                $"{counter.Count} 号 × {_serial.CopiesPerNumber} 份 · {counter.Width} 位 · Offset {counter.GetOffset(_startPage):+0;-0;0}\n" +
-                counter.BuildTemplate(options.Variable, _startPage);
+            string widthLabel = counter != null && counter.IsUnpadded ? "不补零" : $"{counter?.Width} 位";
+            string preview = counter == null ? (activeSerialWarning ?? "") :
+                $"{counter.Count} 号 × {_serial.CopiesPerNumber} 份 · {widthLabel} · Offset {counter.GetOffset(_startPage):+0;-0;0}\n" +
+                counter.BuildTemplate(options.Variable, _startPage, AllowPageCountToken);
             string detailPreview = string.IsNullOrEmpty(poDetails) ? preview : poDetails + "\n" + preview;
             string fileName = Path.GetFileName(_path);
             string source = (_link == null ? "磁盘指定" : "Acrobat 联动") +
@@ -736,6 +1377,7 @@ namespace WindowsFormsApp3.Presenters
                 StartPage = _startPage,
                 ProductStyle = productStyle
             });
+            SyncFirstCodeColorView();
             UpdateFinishedSizeStatus();
         }
 
@@ -777,7 +1419,7 @@ namespace WindowsFormsApp3.Presenters
 
         internal Task RecheckSavedSizeAsync(bool force = false)
         {
-            if (_disposed || _page == null || (!_targetSize.HasValue && !TargetPageCount.HasValue && !HasExpectedSerialBounds && !force) ||
+            if (_disposed || _page == null || (!_targetSize.HasValue && !HasPageCountWatchTarget && !HasExpectedSerialBounds && !force) ||
                 !_sizeRefreshTask.IsCompleted)
                 return _sizeRefreshTask;
             _sizeRefreshTask = ReadSavedSizeAsync(_page, _path, force);
@@ -1151,20 +1793,41 @@ namespace WindowsFormsApp3.Presenters
             }
         }
 
-        private long? TargetPageCount => (long?)_manualTargetPages ?? _detectedPagePlan?.Codes;
+        private long? TargetPageCount
+        {
+            get
+            {
+                if (_manualTargetPages.HasValue)
+                    return _manualTargetPages.Value;
+                if (_detectedPagePlan.HasValue)
+                {
+                    var plan = _detectedPagePlan.Value;
+                    return plan.Codes * Math.Max(1, plan.Copies);
+                }
+                // 未识别到流水号范围（如直接打开已编码多页稿件）时，若文件名含订单张数且当前为多页 PDF，按文件名数量核对页数；
+                // 单页静态稿件不触发误报。
+                if (_lastOrderQuantity.HasValue && _lastOrderQuantity.Value > 1 && _savedPdfPages > 1)
+                    return _lastOrderQuantity.Value;
+                return null;
+            }
+        }
+
+        private bool HasPageCountWatchTarget =>
+            TargetPageCount.HasValue || (_lastOrderQuantity.HasValue && _lastOrderQuantity.Value > 1);
 
         private string GetSavedPageCountDetails(out bool? matches)
         {
             matches = null;
             var target = TargetPageCount;
-            var plan = _detectedPagePlan.GetValueOrDefault();
-            long? repeatedTarget = !_manualTargetPages.HasValue && plan.Copies > 1
-                ? plan.Codes * plan.Copies
-                : (long?)null;
+            var plan = _detectedPagePlan;
+            int copies = plan.HasValue ? Math.Max(1, plan.Value.Copies) : 1;
+            string sourceNote = _manualTargetPages.HasValue
+                ? "手动"
+                : plan.HasValue
+                    ? (copies > 1 ? $"{plan.Value.Codes} 号 × {copies} 份" : "流水号个数")
+                    : "文件名数量";
             string expected = target.HasValue
-                ? repeatedTarget.HasValue
-                    ? $"允许 {target} 或 {repeatedTarget} 页（{plan.Codes} 号 × {plan.Copies} 份）"
-                    : $"预期 {target} 页（{(_manualTargetPages.HasValue ? "手动" : "流水号个数")}）"
+                ? $"预期 {target} 页（{sourceNote}）"
                 : "未设置目标页数";
             if (_savedSizeReadFailed || _pendingSizeVersion.HasValue)
                 return $"页数  {expected} · 待读取保存版本";
@@ -1172,22 +1835,22 @@ namespace WindowsFormsApp3.Presenters
             string detail = $"页数  {expected} · 已保存 {_savedPdfPages} 页";
             if (!target.HasValue)
                 return detail;
-            if (_savedPdfPages == target || _savedPdfPages == repeatedTarget)
+            if (_savedPdfPages == target.Value)
             {
                 matches = true;
-                if (repeatedTarget.HasValue)
-                    return detail + $" · 一致（每号 {(_savedPdfPages == target ? 1 : plan.Copies)} 页）";
                 return detail + " · 一致";
             }
             if (!_pageCountCheckedAfterRead && !_manualTargetPages.HasValue)
                 return detail + " · 生成并保存后复核";
 
             matches = false;
-            if (repeatedTarget.HasValue)
-                return detail + " · 不符合这两种页数";
-
             long difference = _savedPdfPages - target.Value;
-            return detail + $" · {(difference < 0 ? "少" : "多")} {Math.Abs(difference)} 页";
+            string diffText = $"{(difference < 0 ? "少" : "多")} {Math.Abs(difference)} 页";
+            if (!_manualTargetPages.HasValue && plan.HasValue && copies > 1 && _savedPdfPages == plan.Value.Codes)
+            {
+                return detail + $" · {diffText}（当前仅每号 1 页，未按一式{copies}份生成）";
+            }
+            return detail + $" · {diffText}";
         }
 
         private string GetFinishedSizeDetails(out string label, out bool? matches)
@@ -1241,11 +1904,24 @@ namespace WindowsFormsApp3.Presenters
                 token.ThrowIfCancellationRequested();
                 if (!await CheckDiskVersionAsync(token))
                     return;
-                float anchor = _page.Lines.Where(line => InstructionAnchors.Any(keyword => line.Text.Contains(keyword)))
-                    .Select(line => line.Bounds.Top).DefaultIfEmpty(0).Min();
-                var body = _body.IsEmpty && anchor > 0.15f ? new RectangleF(0, 0, 1, anchor) : _body;
-                var instructions = _instructions.IsEmpty && anchor > 0.15f
-                    ? new RectangleF(0, anchor, 1, 1 - anchor) : _instructions;
+                var split = PitStopSerialParserService.ResolveProductRegionSplit(
+                    _page.Lines.Select(line => (line.Text, line.Bounds)).ToList(), InstructionAnchors);
+                RectangleF defaultBody = split.Mode switch
+                {
+                    PitStopSerialParserService.ProductSplitMode.LeftProductRightInstruction => new RectangleF(0, 0, split.Boundary, 1),
+                    PitStopSerialParserService.ProductSplitMode.RightProductLeftInstruction => new RectangleF(split.Boundary, 0, 1 - split.Boundary, 1),
+                    PitStopSerialParserService.ProductSplitMode.TopProductBottomInstruction => new RectangleF(0, 0, 1, split.Boundary),
+                    _ => RectangleF.Empty
+                };
+                RectangleF defaultInstructions = split.Mode switch
+                {
+                    PitStopSerialParserService.ProductSplitMode.LeftProductRightInstruction => new RectangleF(split.Boundary, 0, 1 - split.Boundary, 1),
+                    PitStopSerialParserService.ProductSplitMode.RightProductLeftInstruction => new RectangleF(0, 0, split.Boundary, 1),
+                    PitStopSerialParserService.ProductSplitMode.TopProductBottomInstruction => new RectangleF(0, split.Boundary, 1, 1 - split.Boundary),
+                    _ => RectangleF.Empty
+                };
+                var body = _body.IsEmpty ? defaultBody : _body;
+                var instructions = _instructions.IsEmpty ? defaultInstructions : _instructions;
                 using (var form = new PitStopRegionPickerForm(preview, body, instructions))
                 {
                     if (form.ShowDialog(_view) != DialogResult.OK)
@@ -1346,7 +2022,7 @@ namespace WindowsFormsApp3.Presenters
                 ? counter.LastCode
                 : AddOutputPrefix(_serial.LastCode);
             string details = counter == null ? _ocrSerial ?? _ocrBody ?? _ocrInstructions :
-                counter.BuildTemplate(Options.Variable, _startPage);
+                counter.BuildTemplate(Options.Variable, _startPage, AllowPageCountToken);
             _view.Display(new PitStopFloatingDisplayModel
             {
                 SourceLabel = "屏幕裁片 · 人工确认",
@@ -1390,25 +2066,79 @@ namespace WindowsFormsApp3.Presenters
             }
         }
 
+        private IReadOnlyList<PitStopSerialCounter> BuildQuickReleaseOptions(int safeWidth, out IReadOnlyList<string> labels)
+        {
+            labels = null;
+            var rawBases = PitStopSerialParserService.BuildReleaseBases(_serial, safeWidth);
+            if (_bodySerialCheck?.HasMismatch != true)
+                return rawBases;
+
+            var refCounter = _serial?.Selected ?? rawBases.FirstOrDefault();
+            var bodyCounter = PitStopSerialParserService.BuildCounterFromBodyCode(
+                _bodySerialCheck.BodyCode, refCounter, safeWidth);
+            if (bodyCounter == null)
+                return rawBases;
+
+            var ordered = new List<PitStopSerialCounter>();
+            var labelList = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            string outputPrefix = EffectiveOutputPrefix;
+
+            void AddOption(PitStopSerialCounter item, string label)
+            {
+                if (item == null)
+                    return;
+                string key = $"{item.Prefix}\u0001{item.Suffix}\u0001{item.Width}\u0001{item.Start}";
+                if (seen.Add(key))
+                {
+                    ordered.Add(item);
+                    labelList.Add(label);
+                }
+            }
+
+            string FormatHighlighted(PitStopSerialCounter item)
+            {
+                string num = item.IsUnpadded
+                    ? item.Start.ToString(CultureInfo.InvariantCulture)
+                    : item.Start.ToString(CultureInfo.InvariantCulture).PadLeft(item.Width, '0');
+                return $"{outputPrefix}{item.Prefix}[{num}]{item.Suffix}";
+            }
+
+            if (refCounter != null)
+            {
+                AddOption(refCounter, $"说明区 · {refCounter.FirstCode.Length}位 · {FormatHighlighted(refCounter)}");
+            }
+            AddOption(bodyCounter, $"正文实印 · {bodyCounter.FirstCode.Length}位 · {FormatHighlighted(bodyCounter)}");
+            foreach (var item in rawBases)
+            {
+                AddOption(item, $"说明区 · {item.Width}位变化 · {FormatHighlighted(item)}");
+            }
+
+            labels = labelList;
+            return ordered;
+        }
+
         private void QuickRelease()
         {
             if (_serial == null)
                 return;
 
+            bool wasBodySerialMismatch = HasUnresolvedBodySerialMismatch;
             int safeWidth = Options.TailWidth >= 3 && Options.TailWidth <= 6 ? Options.TailWidth : 4;
-            var bases = PitStopSerialParserService.BuildReleaseBases(_serial, safeWidth);
+            var bases = BuildQuickReleaseOptions(safeWidth, out var baseLabels);
             if (bases.Count == 0)
                 return;
 
             var request = new PitStopQuickReleaseRequest
             {
                 Bases = bases,
+                BaseLabels = baseLabels,
                 ActiveOutputPrefix = EffectiveOutputPrefix,
                 CopiesPerNumber = Math.Max(1, _serial.CopiesPerNumber),
                 OrderQuantity = _lastOrderQuantity,
                 Variable = Options.Variable,
                 StartPage = _startPage,
-                Reason = _serial.Warning
+                Reason = CurrentSerialWarning
             };
 
             PitStopSerialCounter released;
@@ -1438,17 +2168,51 @@ namespace WindowsFormsApp3.Presenters
 
             string displayLast = OutputCounter?.LastCode ?? released.LastCode;
             _view.ShowStatus($"已按首码放行 {released.Count} 号（止码 {displayLast}）。");
+
+            // 若因上下首码歧义暂缓了自动标色，确认放行后立刻补标画布上的正文占位码为专色 PitStop
+            if (wasBodySerialMismatch && _page != null && Options.AutoTagFirstCodeColor &&
+                !_firstCodeTagged && CanRecolorCurrentFirstCode())
+            {
+                PendingPostReleaseRecolorTask = RecolorAfterQuickReleaseAsync(released.Count, displayLast);
+            }
+        }
+
+        private async Task RecolorAfterQuickReleaseAsync(long releasedCount, string displayLast)
+        {
+            var token = BeginWork();
+            try
+            {
+                bool ok = await RecolorFirstCodeAsync(isAuto: true, reopenInAcrobatIfWasOpen: true, token);
+                if (ok && !_disposed && string.IsNullOrWhiteSpace(CurrentPriorityWarning))
+                {
+                    string taggedText = _firstCodeTaggedText ?? PureFirstCodeForColoring;
+                    _view.ShowStatus($"✓ 已放行 {releasedCount} 号（止码 {displayLast}），已将正文「{taggedText}」标为专色 {PitStopFirstCodeColorService.SpotColorName}");
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                LogHelper.Error("PitStop 放行后自动标色失败。", ex);
+            }
         }
 
         private void ConfirmJob()
         {
             if (_serial == null)
                 return;
+            int safeWidth = Options.TailWidth >= 3 && Options.TailWidth <= 6 ? Options.TailWidth : 4;
             var seed = new List<PitStopSerialCounter>();
             if (_confirmedCounter != null)
                 seed.Add(_confirmedCounter);
             if (_serial.Selected != null)
                 seed.Add(_serial.Selected);
+            if (_bodySerialCheck?.HasMismatch == true)
+            {
+                var bodyCounter = PitStopSerialParserService.BuildCounterFromBodyCode(
+                    _bodySerialCheck.BodyCode, _serial.Selected, safeWidth);
+                if (bodyCounter != null)
+                    seed.Add(bodyCounter);
+            }
             var choices = seed.Concat(_serial.Suggestions).Concat(_serial.Candidates).Distinct().ToArray();
             using (var form = new PitStopJobConfirmationForm(choices, _confirmedCounter ?? _serial.Selected,
                 _startPage, _mappingConfirmed, EffectiveOutputPrefix, DetectedPrefix))
@@ -1460,7 +2224,7 @@ namespace WindowsFormsApp3.Presenters
                 }
                 _view.EnsureTopMost();
                 _confirmedCounter = form.Counter;
-                _isManuallyReleased = _confirmedCounter != null && _serial.Selected == null;
+                _isManuallyReleased = _confirmedCounter != null && (_serial.Selected == null || _bodySerialCheck?.HasMismatch == true);
                 _startPage = form.FirstPage;
                 _mappingConfirmed = form.MappingConfirmed;
                 _confirmedPreflightDialog = IntPtr.Zero;
@@ -1538,7 +2302,11 @@ namespace WindowsFormsApp3.Presenters
             {
                 _customOutputPrefix = null;
                 if (!string.IsNullOrEmpty(DetectedPrefix))
+                {
                     _jobPrefixOverride = false;
+                    _jobDefaultPrefix = false;
+                    AppSettings.UpdatePitStopSerialOptions(options => options.IncludeDetectedPrefix = false);
+                }
                 return;
             }
 
@@ -1547,6 +2315,8 @@ namespace WindowsFormsApp3.Presenters
             {
                 _customOutputPrefix = null;
                 _jobPrefixOverride = true;
+                _jobDefaultPrefix = true;
+                AppSettings.UpdatePitStopSerialOptions(options => options.IncludeDetectedPrefix = true);
                 return;
             }
 
@@ -1562,11 +2332,18 @@ namespace WindowsFormsApp3.Presenters
             {
                 _customOutputPrefix = null;
                 if (!string.IsNullOrEmpty(DetectedPrefix))
+                {
                     _jobPrefixOverride = false;
+                    _jobDefaultPrefix = false;
+                    AppSettings.UpdatePitStopSerialOptions(options => options.IncludeDetectedPrefix = false);
+                }
             }
             else if (!string.IsNullOrEmpty(DetectedPrefix))
             {
-                _jobPrefixOverride = !IsDetectedPrefixActive;
+                bool nextEnabled = !IsDetectedPrefixActive;
+                _jobPrefixOverride = nextEnabled;
+                _jobDefaultPrefix = nextEnabled;
+                AppSettings.UpdatePitStopSerialOptions(options => options.IncludeDetectedPrefix = nextEnabled);
             }
             else
             {
@@ -1577,6 +2354,13 @@ namespace WindowsFormsApp3.Presenters
                 RefreshScreenAnalysis();
             else
                 RefreshAnalysis();
+            SyncFirstCodeColorView();
+            if (_page != null && _firstCodeTagged && _firstCodeTaggedWithPrefix != SerialPrefixEnabled)
+            {
+                _view.ShowStatus(SerialPrefixEnabled
+                    ? "前缀已开启，点「重标」可连同前缀一起标为专色 PitStop"
+                    : "前缀已关闭，点「重标」可仅将首码标为专色 PitStop（保留前缀原色）");
+            }
             _ = SyncConfirmedPreflightPrefixAsync();
         }
 
@@ -1584,6 +2368,11 @@ namespace WindowsFormsApp3.Presenters
         {
             if (!EnsureLinkedDocumentOpen())
                 return;
+            if (_pausedOnOtherAcrobatTab)
+            {
+                _view.SetOtherTabPaused(true, OtherTabPausedMessage);
+                return;
+            }
             if (_autoFillInProgress)
             {
                 _view.ShowStatus("正在结束上一次自动填写，请稍后再填变量。");
@@ -1768,22 +2557,24 @@ namespace WindowsFormsApp3.Presenters
 
         private string OutputFirstCode => AddOutputPrefix(_serial?.CopyableFirstCode);
 
+        private bool AllowPageCountToken => (_serial?.CopiesPerNumber ?? 1) <= 1;
+
         private string OutputTemplate => string.IsNullOrWhiteSpace(Options.Variable)
             ? null
-            : OutputCounter?.BuildTemplate(Options.Variable, _startPage);
+            : OutputCounter?.BuildTemplate(Options.Variable, _startPage, AllowPageCountToken);
 
         private PitStopSerialCounter OutputCounter
         {
             get
             {
-                var counter = _confirmedCounter ?? _serial?.Selected;
+                var counter = _confirmedCounter ?? (HasUnresolvedBodySerialMismatch ? null : _serial?.Selected);
                 string prefix = EffectiveOutputPrefix;
                 if (counter == null || string.IsNullOrEmpty(prefix))
                     return counter;
 
-                // 只给最终输出加前缀，保留识别到的号段、编号宽度和页码偏移。
+                // 只给最终输出加前缀，保留识别到的号段、编号宽度、不补零标记和页码偏移。
                 return new PitStopSerialCounter(prefix + counter.Prefix,
-                    counter.Suffix, counter.Width, counter.Start, counter.End);
+                    counter.Suffix, counter.Width, counter.Start, counter.End, counter.IsUnpadded);
             }
         }
 
@@ -1835,16 +2626,22 @@ namespace WindowsFormsApp3.Presenters
             }, token);
         }
 
-        private PitStopSmartPreflightValues BuildSmartPreflightValues()
+        internal PitStopSmartPreflightValues BuildSmartPreflightValues()
         {
             var counter = OutputCounter;
             string template = OutputTemplate;
             if (counter == null || string.IsNullOrWhiteSpace(template))
                 return null;
 
-            var productStyle = VerifiedProductSerialStyle(_productStyle, _serial?.FirstCode, _serial?.LastCode);
+            var productStyle = VerifiedProductSerialStyle(_productStyle, _serial?.FirstCode, _serial?.LastCode, counter.FirstCode);
             string fontSizePt = productStyle?.FontSizePt.HasValue == true
-                ? productStyle.FontSizePt.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)
+                ? productStyle.FontSizePt.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+            string finishedWidthMm = _targetSize.HasValue
+                ? _targetSize.Value.Width.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+            string finishedHeightMm = _targetSize.HasValue
+                ? _targetSize.Value.Height.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
                 : null;
             return new PitStopSmartPreflightValues
             {
@@ -1856,31 +2653,280 @@ namespace WindowsFormsApp3.Presenters
                 Width = counter.Width,
                 Offset = counter.GetOffset(_startPage),
                 FontSizePt = fontSizePt,
-                FontName = productStyle?.FontName
+                FontName = productStyle?.FontName,
+                FinishedWidthMm = finishedWidthMm,
+                FinishedHeightMm = finishedHeightMm
             };
         }
 
         internal static PitStopSerialStyleInfo VerifiedProductSerialStyle(PitStopSerialStyleInfo style, string firstCode,
-            string lastCode) =>
-            style?.IsFromProductArea == true && !style.IsOutlinedOrMissing && !string.IsNullOrWhiteSpace(style.MatchedText) &&
-            (string.Equals(style.MatchedText, firstCode, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(style.MatchedText, lastCode, StringComparison.OrdinalIgnoreCase)) ? style : null;
+            string lastCode, string activeFirstCode = null)
+        {
+            if (style?.IsFromProductArea != true || style.IsOutlinedOrMissing || string.IsNullOrWhiteSpace(style.MatchedText))
+                return null;
+
+            string matched = style.MatchedText.Trim();
+            foreach (string candidate in new[] { firstCode, lastCode, activeFirstCode })
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                    continue;
+                string clean = candidate.Trim();
+                if (string.Equals(matched, clean, StringComparison.OrdinalIgnoreCase) ||
+                    matched.IndexOf(clean, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    clean.IndexOf(matched, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return style;
+                }
+            }
+            return null;
+        }
 
         private void UpdateWatchTimerState()
         {
             if (_disposed)
                 return;
             bool shouldWatch = _link != null ||
-                (_page != null && (_targetSize.HasValue || TargetPageCount.HasValue || HasExpectedSerialBounds));
+                IsUsingTaggedWorkCopy ||
+                _watchExternalFileClose ||
+                (_page != null && (_targetSize.HasValue || HasPageCountWatchTarget || HasExpectedSerialBounds));
             if (shouldWatch)
                 _linkWatchTimer.Start();
             else
                 _linkWatchTimer.Stop();
         }
 
-        private void OnWatchTimerTick()
+        private DateTime NowUtc => (UtcNowProvider ?? (() => DateTime.UtcNow))();
+
+        private void BeginWatchingExternalFileClose()
         {
-            if (!EnsureLinkedDocumentOpen())
+            if (_disposed)
+                return;
+            DateTime now = NowUtc;
+            _watchExternalFileClose = true;
+            _observedExternalFileOpen = false;
+            _externalFileUnlockedTicks = 0;
+            _externalFileWatchStartedUtc = now;
+            // 前 2 秒不抢磁盘文件写锁、不做磁盘复核，避免拖慢大文件打开；
+            // 但零抢锁的 MyAcroPlugin.api 实时快照立即开始观察，确保秒关也能抓到打开/关闭。
+            _externalFileWatchReadyUtc = now.AddSeconds(2.0);
+            UpdateWatchTimerState();
+        }
+
+        private bool? ProbeDocumentStillOpenInAcrobat(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+
+            if (IsDocumentOpenInAcrobatProbe != null)
+                return IsDocumentOpenInAcrobatProbe(path);
+
+            // 单元测试注入了自定义检测但未注入 COM 探针时，避免误连宿主机真实 Acrobat 进程
+            if (_hasCustomLinkCloseCheck || CheckExternalBridgeState != null ||
+                IsExternalFileLocked != null || HasExternalDocumentView != null)
+                return null;
+
+            DateTime now = NowUtc;
+            if (string.Equals(_cachedOpenCheckPath, path, StringComparison.OrdinalIgnoreCase) &&
+                now - _cachedOpenCheckUtc < TimeSpan.FromSeconds(2.0))
+            {
+                return _cachedOpenCheckResult;
+            }
+
+            bool? open = PitStopAcrobatMonitorTransferService.IsDocumentOpenInAcrobat(path);
+            _cachedOpenCheckPath = path;
+            _cachedOpenCheckResult = open;
+            _cachedOpenCheckUtc = now;
+            return open;
+        }
+
+        private void ApplyOtherTabPaused(bool paused)
+        {
+            if (_disposed || _view.IsDisposed)
+                return;
+            _pausedOnOtherAcrobatTab = paused;
+            _view.SetOtherTabPaused(paused, OtherTabPausedMessage);
+        }
+
+        private (bool? IsOpen, bool OnOtherTab) EvaluateExternalDocumentOpen(string path, bool allowFileLockCheck)
+        {
+            // 测试若仅注入了 IsExternalFileLocked 且未注入桥接/视图检测，沿用直接文件锁判定以兼容旧测试。
+            if (IsExternalFileLocked != null && CheckExternalBridgeState == null && HasExternalDocumentView == null && IsDocumentOpenInAcrobatProbe == null)
+                return (IsExternalFileLocked(path), false);
+
+            var bridgeChecker = CheckExternalBridgeState ?? _resolver.CheckExternalDocumentState;
+            var viewChecker = HasExternalDocumentView ?? _resolver.HasAnyAcrobatDocumentView;
+            var lockChecker = IsExternalFileLocked ?? DefaultIsFileLockedByAnotherProcess;
+
+            var bridge = bridgeChecker(path);
+            switch (bridge.State)
+            {
+                case ExternalDocumentBridgeState.OpenActive:
+                    return (true, false);
+
+                case ExternalDocumentBridgeState.NoActiveDoc:
+                    // 只要文件本身仍被 Acrobat 独占锁定，说明文档绝未关闭（避免快照延迟或弹窗瞬间误清当前稿）
+                    if (allowFileLockCheck && lockChecker(path))
+                        return (true, false);
+                    // 插件明确回报 Acrobat 中已无任何打开文档：若刚打开尚在 2 秒启动期内且还没见过它打开，暂不误判；
+                    // 一旦曾经观察到打开，或已超过启动期且无文件锁，立即判定已关闭。
+                    return ((!_observedExternalFileOpen && !allowFileLockCheck) ? (bool?)null : false, false);
+
+                case ExternalDocumentBridgeState.OtherDocActive:
+                    string targetName = Path.GetFileName(path);
+                    string activeName = string.IsNullOrWhiteSpace(bridge.ActiveFilePath)
+                        ? null
+                        : Path.GetFileName(bridge.ActiveFilePath);
+                    bool sameNameAsActive = !string.IsNullOrEmpty(targetName) &&
+                        string.Equals(targetName, activeName, StringComparison.OrdinalIgnoreCase);
+
+                    if (!allowFileLockCheck)
+                    {
+                        if (!_observedExternalFileOpen || sameNameAsActive)
+                            return (null, false);
+                        // 2 秒静默期内已见过工作副本打开、且当前已切到不同名 PDF：先查 COM / 视图窗口确认是否仍在后台开着
+                        bool? comOpenEarly = ProbeDocumentStillOpenInAcrobat(path);
+                        if (comOpenEarly.HasValue)
+                            return (comOpenEarly.Value, comOpenEarly.Value);
+                        bool viewOpenEarly = viewChecker(path);
+                        return (viewOpenEarly, viewOpenEarly);
+                    }
+
+                    // Acrobat 切到了另一份不同的 PDF：
+                    // 1) 若工作副本本身仍被独占锁定，说明还在后台标签页开着 -> 保留信息并切走暂挂防串稿；
+                    // 2) 通过 Acrobat COM 打开列表精准确认原文件是否仍在后台标签页（兼容小文件不加锁及新版 Acrobat UI）；
+                    // 3) 若 COM 不可用，同名时无锁即视为已关，不同名时回退查视图窗口。
+                    if (lockChecker(path))
+                        return (true, true);
+                    bool? comOpen = ProbeDocumentStillOpenInAcrobat(path);
+                    if (comOpen.HasValue)
+                        return (comOpen.Value, comOpen.Value);
+                    if (sameNameAsActive)
+                        return (false, false);
+                    bool viewOpen = viewChecker(path);
+                    return (viewOpen, viewOpen);
+
+                case ExternalDocumentBridgeState.NoAcrobatProcess:
+                    if (!allowFileLockCheck)
+                        return (_observedExternalFileOpen ? (bool?)false : null, false);
+                    return (lockChecker(path), false);
+
+                default:
+                    // 未安装 MyAcroPlugin.api 时的无 COM 回退：先查 Win32 视图窗口，静默期后再查文件写锁。
+                    if (viewChecker(path))
+                        return (true, false);
+                    if (!allowFileLockCheck)
+                        return (null, false);
+                    return (lockChecker(path), false);
+            }
+        }
+
+        private static bool DefaultIsFileLockedByAnotherProcess(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                return false;
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    return false;
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// 同步检测外部打开文件是否仍在 Acrobat 中打开（供单元测试直接驱动）。
+        /// </summary>
+        internal bool CheckExternalFileStillOpen()
+        {
+            if (_disposed || _link != null || !_watchExternalFileClose || string.IsNullOrWhiteSpace(_path) ||
+                _captureInProgress || _pasteInProgress || _firstCodeColorBusy || _sendToMonitorInProgress || _syncingWorkCopyToSource)
+                return true;
+
+            DateTime now = NowUtc;
+            bool allowFileLockCheck = IsExternalFileLocked != null || now >= _externalFileWatchReadyUtc;
+            bool pastGracePeriod = now >= _externalFileWatchStartedUtc.AddSeconds(6.0);
+            var check = EvaluateExternalDocumentOpen(_path, allowFileLockCheck);
+            return ApplyExternalOpenCheckResult(check.IsOpen, check.OnOtherTab, pastGracePeriod);
+        }
+
+        private async Task<bool> CheckExternalFileStillOpenAsync()
+        {
+            if (_disposed || _link != null || !_watchExternalFileClose || string.IsNullOrWhiteSpace(_path) ||
+                _checkingExternalClose || _captureInProgress || _pasteInProgress || _firstCodeColorBusy ||
+                _sendToMonitorInProgress || _syncingWorkCopyToSource)
+                return true;
+
+            DateTime now = NowUtc;
+            bool allowFileLockCheck = now >= _externalFileWatchReadyUtc;
+            bool pastGracePeriod = now >= _externalFileWatchStartedUtc.AddSeconds(6.0);
+            string pathToCheck = _path;
+            _checkingExternalClose = true;
+            try
+            {
+                var check = await Task.Run(() => EvaluateExternalDocumentOpen(pathToCheck, allowFileLockCheck));
+                if (_disposed || !string.Equals(_path, pathToCheck, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                return ApplyExternalOpenCheckResult(check.IsOpen, check.OnOtherTab, pastGracePeriod);
+            }
+            finally
+            {
+                _checkingExternalClose = false;
+            }
+        }
+
+        private bool ApplyExternalOpenCheckResult(bool? isOpen, bool onOtherTab, bool pastGracePeriod)
+        {
+            if (!isOpen.HasValue)
+                return true;
+
+            if (isOpen.Value)
+            {
+                _observedExternalFileOpen = true;
+                _externalFileUnlockedTicks = 0;
+                ApplyOtherTabPaused(onOtherTab);
+                return true;
+            }
+
+            // 尚未观察到文件打开过时，在 6 秒宽限期内继续等待 Acrobat 加载；
+            // 超过宽限期仍确认未打开（例如用户在打开后瞬间关闭），不再永久死等。
+            if (!_observedExternalFileOpen && !pastGracePeriod)
+                return true;
+
+            _externalFileUnlockedTicks++;
+            // 连续两次（约 1 秒）确认文件已关闭，避免 Acrobat Ctrl+S 写盘瞬间短暂释放句柄造成误判
+            if (_externalFileUnlockedTicks < 2)
+                return true;
+
+            bool hadSynced = _workCopySyncedAtLeastOnce;
+            ClearDocument();
+            string msg = hadSynced
+                ? "当前 PDF 已关闭（已保存修改已同步回原目录），旧数据已清空。"
+                : "当前 PDF 已关闭，旧数据已清空。请切到新稿再读。";
+            _view.Display(null, msg, "", 0, 0);
+            return false;
+        }
+
+        private async void OnWatchTimerTick()
+        {
+            if (_disposed || _firstCodeColorBusy || _sendToMonitorInProgress)
+                return;
+            if (!await EnsureLinkedDocumentOpenAsync())
+                return;
+
+            bool inOpenQuietWindow = _watchExternalFileClose && NowUtc < _externalFileWatchReadyUtc;
+            if (!inOpenQuietWindow && IsUsingTaggedWorkCopy)
+                await TrySyncWorkingCopySaveToOriginalAsync(skipDebounce: true);
+            if (_disposed || _firstCodeColorBusy || _sendToMonitorInProgress)
+                return;
+            if (!await CheckExternalFileStillOpenAsync())
+                return;
+            if (inOpenQuietWindow)
                 return;
             if (_view.CanCheckFinishedSize)
             {
@@ -1972,8 +3018,43 @@ namespace WindowsFormsApp3.Presenters
                 return true;
 
             var state = _checkLinkedDocumentState(_link, _trackedDocViewHandles);
-            if (state == AcrobatLinkedDocState.Active)
+            return ApplyLinkedDocumentState(state);
+        }
+
+        private async Task<bool> EnsureLinkedDocumentOpenAsync()
+        {
+            if (_disposed || _link == null || _checkingLinkedState || _captureInProgress || _pasteInProgress)
                 return true;
+
+            var linked = _link;
+            var views = _trackedDocViewHandles;
+            _checkingLinkedState = true;
+            try
+            {
+                var state = await Task.Run(() => _checkLinkedDocumentState(linked, views));
+                if (_disposed || !ReferenceEquals(_link, linked))
+                    return true;
+                return ApplyLinkedDocumentState(state);
+            }
+            finally
+            {
+                _checkingLinkedState = false;
+            }
+        }
+
+        private bool ApplyLinkedDocumentState(AcrobatLinkedDocState state)
+        {
+            if (state == AcrobatLinkedDocState.Active)
+            {
+                ApplyOtherTabPaused(false);
+                return true;
+            }
+
+            if (state == AcrobatLinkedDocState.BackgroundTab)
+            {
+                ApplyOtherTabPaused(true);
+                return true;
+            }
 
             ClearDocument();
             string message = state == AcrobatLinkedDocState.SwitchedOrSavedAs
@@ -1987,12 +3068,22 @@ namespace WindowsFormsApp3.Presenters
         {
             _automaticFillWork?.Cancel();
             _linkWatchTimer.Stop();
+            StopWorkCopyWatcher();
             _path = null;
+            _sourceOriginalPath = null;
+            _watchExternalFileClose = false;
+            _observedExternalFileOpen = false;
+            _externalFileUnlockedTicks = 0;
+            _pausedOnOtherAcrobatTab = false;
+            _cachedOpenCheckPath = null;
+            _cachedOpenCheckResult = null;
+            _workCopySyncedAtLeastOnce = false;
             _page = null;
             _link = null;
             _trackedDocViewHandles = Array.Empty<IntPtr>();
             _confirmedPreflightDialog = IntPtr.Zero;
             _serial = null;
+            _bodySerialCheck = null;
             _po = null;
             _productStyle = null;
             _targetSize = null;
@@ -2009,15 +3100,23 @@ namespace WindowsFormsApp3.Presenters
             _lastAlertedFinishedSignature = null;
             CloseActiveFinishedSizeAlert();
             CleanupOriginalBackup();
+            CleanupTaggedWorkCopy();
+            _firstCodeTagged = false;
+            _firstCodeTaggedWithPrefix = null;
+            _firstCodeTaggedText = null;
+            _firstCodeTaggedFileVersion = null;
             _customOutputPrefix = null;
             _jobPrefixOverride = null;
             _jobDefaultPrefix = false;
             ResetConfirmations();
+            if (!_disposed)
+                SyncFirstCodeColorView();
         }
 
         private void ResetConfirmations()
         {
             _body = _instructions = RectangleF.Empty;
+            _bodySerialCheck = null;
             _confirmedCounter = null;
             _isManuallyReleased = false;
             _lastOrderQuantity = null;

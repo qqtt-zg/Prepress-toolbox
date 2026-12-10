@@ -28,6 +28,13 @@ namespace WindowsFormsApp3.Tests.Services
         [InlineData("页数:", "45")]
         [InlineData("张数", "90")]
         [InlineData("字号", "5")]
+        [InlineData("文本大小", "5")]
+        [InlineData("文本大小：", "5")]
+        [InlineData("成品宽度", "80 mm")]
+        [InlineData("成品宽度:", "80 mm")]
+        [InlineData("成品宽", "80 mm")]
+        [InlineData("成品高度", "50.5 mm")]
+        [InlineData("成品高", "50.5 mm")]
         [InlineData("尺寸", null)]
         [InlineData("字体", "ArialMT")]
         [InlineData("首码", "S/N.:GCP10402BXII3683V1")]
@@ -47,7 +54,9 @@ namespace WindowsFormsApp3.Tests.Services
                 Width = 4,
                 Offset = 3682,
                 FontSizePt = "5",
-                FontName = "ArialMT"
+                FontName = "ArialMT",
+                FinishedWidthMm = "80",
+                FinishedHeightMm = "50.5"
             };
 
             Assert.Equal(expected, PitStopSmartPreflightFillService.ResolveValueForVariable(label, values));
@@ -99,6 +108,64 @@ namespace WindowsFormsApp3.Tests.Services
 
             int matched = PitStopSmartPreflightFillService.FindBestInputIndex(labelBounds, inputs, new HashSet<int>());
             Assert.Equal(1, matched);
+        }
+
+        [Theory]
+        [InlineData("80 mm", "80", "mm", true, true)]
+        [InlineData("80.00 mm", "80", "mm", true, true)]
+        [InlineData("80mm", "80", "mm", true, true)]
+        [InlineData("80", "80", "mm", true, false)]
+        [InlineData("80", "80", "mm", false, true)]
+        [InlineData("80 mm", "80", "mm", false, true)]
+        [InlineData("80 pt", "80", "mm", false, false)]
+        [InlineData("800 mm", "80", "mm", true, false)]
+        [InlineData("80.5 mm", "80", "mm", true, false)]
+        [InlineData("5", "5", null, false, true)]
+        [InlineData("5.00", "5", null, false, true)]
+        [InlineData("5 pt", "5", null, false, true)]
+        [InlineData("50", "5", null, false, false)]
+        [InlineData("5.5", "5", null, false, false)]
+        public void NumericValueVerificationHandlesUnitsAndFormatting(string observed, string expectedNumeric,
+            string expectedUnit, bool requireUnit, bool shouldMatch)
+        {
+            Assert.Equal(shouldMatch,
+                PitStopSmartPreflightFillService.MatchesWrittenNumericValue(observed, expectedNumeric, expectedUnit, requireUnit));
+        }
+
+        [Fact]
+        public void BuildWriteCandidatesAdaptsToUnitSuffixAndExistingFieldFormat()
+        {
+            var lengthCandidates = PitStopSmartPreflightFillService.BuildWriteCandidates("0 mm", "80 mm", true, "80", "mm");
+            Assert.Equal(2, lengthCandidates.Count);
+            Assert.Equal(("80 mm", true), lengthCandidates[0]);
+            Assert.Equal(("80", false), lengthCandidates[1]);
+
+            var plainFontSize = PitStopSmartPreflightFillService.BuildWriteCandidates("0", "6.5", true, "6.5", null);
+            Assert.Single(plainFontSize);
+            Assert.Equal(("6.5", false), plainFontSize[0]);
+
+            var ptFontSize = PitStopSmartPreflightFillService.BuildWriteCandidates("0 pt", "6.5", true, "6.5", null);
+            Assert.Equal(2, ptFontSize.Count);
+            Assert.Equal(("6.5 pt", false), ptFontSize[0]);
+            Assert.Equal(("6.5", false), ptFontSize[1]);
+        }
+
+        [Fact]
+        public void TryComputePtCompensatedInput_DetectsPtToMmConversionAndReturnsExactPoints()
+        {
+            // 复现用户实测截图：目标 65 mm / 40 mm 被 PitStop 按 pt 解析并显示为 22.9306 mm / 14.1111 mm
+            string ptFor65 = PitStopSmartPreflightFillService.TryComputePtCompensatedInput("22.9306 mm", "65", "mm");
+            string ptFor40 = PitStopSmartPreflightFillService.TryComputePtCompensatedInput("14.1111 mm", "40", "mm");
+
+            Assert.NotNull(ptFor65);
+            Assert.NotNull(ptFor40);
+            Assert.InRange(double.Parse(ptFor65, System.Globalization.CultureInfo.InvariantCulture), 184.24, 184.26);
+            Assert.InRange(double.Parse(ptFor40, System.Globalization.CultureInfo.InvariantCulture), 113.38, 113.40);
+
+            // 已经精确显示 65 mm 时不触发二次换算
+            Assert.Null(PitStopSmartPreflightFillService.TryComputePtCompensatedInput("65 mm", "65", "mm"));
+            // 非 mm 长度变量不触发
+            Assert.Null(PitStopSmartPreflightFillService.TryComputePtCompensatedInput("22.9306 pt", "65", null));
         }
     }
 }

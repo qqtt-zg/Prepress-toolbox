@@ -472,5 +472,228 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Contains(ambBases, b => b.Suffix == "" && b.Start == 10);
             Assert.Contains(ambBases, b => b.Suffix == "0" && b.Start == 1);
         }
+
+        [Fact]
+        public void ParsesUnpaddedCartonRangeAndFormatsPageCountTemplate()
+        {
+            string metroCartonText = string.Join("\n", new[]
+            {
+                "METRO / makro",
+                "Art. No.: 4337231789463",
+                "Schlüterstraße 5, 40235 Düsseldorf / 2665-601",
+                "Carton Size: 51*43*25 cm",
+                "Origin   Qty   Carton No.",
+                "China    1     1-100",
+                "更改内容：",
+                "Production Date：13.12.2026",
+                "Carton No.：1-100到100-100",
+                "Lot No.：2BXII",
+                "一式一份，白色贴纸",
+                "尺寸：74*105MM"
+            });
+
+            foreach (bool smartDiff in new[] { false, true })
+            {
+                var parsed = PitStopSerialParserService.ParseSerial(metroCartonText, tailWidth: 4,
+                    smartDiff: smartDiff, orderQuantity: 100);
+                Assert.NotNull(parsed.Selected);
+                Assert.Equal("1-100", parsed.FirstCode);
+                Assert.Equal("100-100", parsed.LastCode);
+                Assert.Equal("1-100", parsed.CopyableFirstCode);
+                Assert.True(string.IsNullOrEmpty(parsed.DetectedPrefix));
+                Assert.True(parsed.Selected.IsUnpadded);
+                Assert.Equal(100, parsed.Selected.Count);
+                Assert.Equal("1-100", parsed.Selected.FirstCode);
+                Assert.Equal("2-100", parsed.Selected.SecondCode);
+                Assert.Equal("100-100", parsed.Selected.LastCode);
+                Assert.Equal("%Page Number%-%Page Count%",
+                    parsed.Selected.BuildTemplate("%Page Number;padding=4;offset=12%", firstPageValue: 1, allowPageCountToken: true));
+                Assert.Equal("%Page Number%-100",
+                    parsed.Selected.BuildTemplate("%Page Number%", firstPageValue: 1, allowPageCountToken: false));
+            }
+
+            // 斜杠写法（1/50至50/50）同样输出 %Page Number%/%Page Count%
+            var slash = PitStopSerialParserService.ParseSerial("CTN No.: 1/50至50/50", 4, smartDiff: false, orderQuantity: 50);
+            Assert.NotNull(slash.Selected);
+            Assert.True(slash.Selected.IsUnpadded);
+            Assert.Equal("%Page Number%/%Page Count%", slash.Selected.BuildTemplate("%Page Number%", 1, allowPageCountToken: true));
+
+            // 非 1 起步（51-100到100-100）：分母 100 ≠ 页数 50，保留固定后缀 -100 并带 offset=50
+            var offsetRange = PitStopSerialParserService.ParseSerial("Carton No.: 51-100到100-100", 4, smartDiff: false, orderQuantity: 50);
+            Assert.NotNull(offsetRange.Selected);
+            Assert.Equal("%Page Number;padding=1;offset=50%-100", offsetRange.Selected.BuildTemplate("%Page Number%", 1, allowPageCountToken: true));
+        }
+
+        [Fact]
+        public void DetectsLeftProductRightInstructionSplitAndExtractsStyle()
+        {
+            string[] anchors = { "更改内容", "修改内容", "铭牌尺寸", "贴纸尺寸", "条码尺寸", "流水号编辑", "流水号由", "编辑内容" };
+            var lines = new[]
+            {
+                new PitStopPdfTextLine("METRO PROFESSIONAL", new RectangleF(0.06f, 0.22f, 0.24f, 0.03f),
+                    new[] { new PitStopPdfTextSpan("METRO PROFESSIONAL", new RectangleF(0.06f, 0.22f, 0.24f, 0.03f), "Helvetica-Bold", 10f) }),
+                new PitStopPdfTextLine("Carton No.", new RectangleF(0.20f, 0.66f, 0.10f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("Carton No.", new RectangleF(0.20f, 0.66f, 0.10f, 0.02f), "Helvetica", 6f) }),
+                new PitStopPdfTextLine("China 1 1-100", new RectangleF(0.06f, 0.71f, 0.24f, 0.03f),
+                    new[]
+                    {
+                        new PitStopPdfTextSpan("China ", new RectangleF(0.06f, 0.71f, 0.08f, 0.03f), "Helvetica", 8f),
+                        new PitStopPdfTextSpan("1 ", new RectangleF(0.15f, 0.71f, 0.04f, 0.03f), "Helvetica", 8f),
+                        new PitStopPdfTextSpan("1-100", new RectangleF(0.21f, 0.71f, 0.09f, 0.03f), "Helvetica-Bold", 9f)
+                    }),
+                new PitStopPdfTextLine("更改内容：", new RectangleF(0.40f, 0.38f, 0.12f, 0.03f),
+                    new[] { new PitStopPdfTextSpan("更改内容：", new RectangleF(0.40f, 0.38f, 0.12f, 0.03f), "SimHei", 12f) }),
+                new PitStopPdfTextLine("Carton No.：1-100到100-100", new RectangleF(0.40f, 0.48f, 0.30f, 0.03f),
+                    new[] { new PitStopPdfTextSpan("Carton No.：1-100到100-100", new RectangleF(0.40f, 0.48f, 0.30f, 0.03f), "SimHei", 12f) })
+            };
+
+            var split = PitStopSerialParserService.ResolveProductRegionSplit(
+                lines.Select(l => (l.Text, l.Bounds)).ToList(), anchors);
+            Assert.Equal(PitStopSerialParserService.ProductSplitMode.LeftProductRightInstruction, split.Mode);
+
+            var serial = PitStopSerialParserService.ParseSerial("Carton No.：1-100到100-100", 4, smartDiff: false, orderQuantity: 100);
+            var style = PitStopSerialParserService.FindProductSerialStyle(lines, serial, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.NotNull(style);
+            Assert.True(style.IsFromProductArea);
+            Assert.False(style.IsOutlinedOrMissing);
+            Assert.Equal("1-100", style.MatchedText);
+            Assert.Equal("Helvetica-Bold", style.FontName);
+            Assert.Equal(9f, style.FontSizePt);
+        }
+
+        [Fact]
+        public void AnalyzeBodyFirstCode_DetectsZeroPaddingMismatchAndBuildsBodyCounter()
+        {
+            string[] anchors = { "更改内容", "修改内容", "铭牌尺寸", "贴纸尺寸", "条码尺寸", "流水号编辑", "流水号由", "编辑内容" };
+            var lines = new[]
+            {
+                new PitStopPdfTextLine("10.2026", new RectangleF(0.45f, 0.31f, 0.08f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("10.2026", new RectangleF(0.45f, 0.31f, 0.08f, 0.02f), "Arial-Black", 6.2f) }),
+                new PitStopPdfTextLine("V2026100001", new RectangleF(0.45f, 0.34f, 0.12f, 0.02f),
+                    new[] { new PitStopPdfTextSpan("V2026100001", new RectangleF(0.45f, 0.34f, 0.12f, 0.02f), "Arial-Black", 6.2f) }),
+                new PitStopPdfTextLine("编辑内容：V20261000001-V20261000045", new RectangleF(0.19f, 0.56f, 0.57f, 0.04f),
+                    new[] { new PitStopPdfTextSpan("编辑内容：V20261000001-V20261000045", new RectangleF(0.19f, 0.56f, 0.57f, 0.04f), "SimHei", 16f) }),
+                new PitStopPdfTextLine("一式一份，尺寸：84*50MM，亚银过塑", new RectangleF(0.19f, 0.62f, 0.55f, 0.04f),
+                    new[] { new PitStopPdfTextSpan("一式一份，尺寸：84*50MM，亚银过塑", new RectangleF(0.19f, 0.62f, 0.55f, 0.04f), "SimHei", 16f) })
+            };
+
+            var serial = PitStopSerialParserService.ParseSerial(
+                string.Join("\n", lines.Select(l => l.Text)), 4, smartDiff: false, orderQuantity: null);
+            Assert.NotNull(serial.Selected);
+            Assert.Equal("V20261000001", serial.Selected.FirstCode);
+            Assert.Equal(45, serial.Selected.Count);
+
+            var check = PitStopSerialParserService.AnalyzeBodyFirstCode(lines, serial, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.Equal(PitStopBodySerialStatus.Mismatch, check.Status);
+            Assert.True(check.HasMismatch);
+            Assert.Equal("V2026100001", check.BodyCode);
+            Assert.Equal("V20261000001", check.InstructionCode);
+            string warning = check.BuildWarningMessage();
+            Assert.Contains("流水号歧义", warning);
+            Assert.Contains("11位", warning);
+            Assert.Contains("12位", warning);
+
+            var bodyCounter = PitStopSerialParserService.BuildCounterFromBodyCode(check.BodyCode, serial.Selected, 4);
+            Assert.NotNull(bodyCounter);
+            Assert.Equal("V2026100001", bodyCounter.FirstCode);
+            Assert.Equal("V2026100045", bodyCounter.LastCode);
+            Assert.Equal(45, bodyCounter.Count);
+            Assert.Equal("V202610%Page Number;padding=4;offset=0%",
+                bodyCounter.BuildTemplate("%Page Number%", firstPageValue: 1));
+        }
+
+        [Fact]
+        public void AnalyzeBodyFirstCode_ConsistentOnExactMatchAndNoFalsePositiveOnModelOrOutlined()
+        {
+            string[] anchors = { "更改内容", "修改内容", "铭牌尺寸", "贴纸尺寸", "条码尺寸", "流水号编辑", "流水号由", "编辑内容" };
+
+            // 1. 完全一致时不报歧义
+            var exactLines = new[]
+            {
+                new PitStopPdfTextLine("V20261000001", new RectangleF(0.45f, 0.34f, 0.12f, 0.02f), new PitStopPdfTextSpan[0]),
+                new PitStopPdfTextLine("编辑内容：V20261000001-V20261000045", new RectangleF(0.19f, 0.56f, 0.57f, 0.04f), new PitStopPdfTextSpan[0])
+            };
+            var serial = PitStopSerialParserService.ParseSerial("编辑内容：V20261000001-V20261000045", 4);
+            var exactCheck = PitStopSerialParserService.AnalyzeBodyFirstCode(exactLines, serial, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.Equal(PitStopBodySerialStatus.Consistent, exactCheck.Status);
+            Assert.False(exactCheck.HasMismatch);
+
+            // 2. 正文流水号已转曲、仅剩型号/电气参数/日期时不误报歧义
+            var outlinedLines = new[]
+            {
+                new PitStopPdfTextLine("KS-20", new RectangleF(0.45f, 0.22f, 0.08f, 0.02f), new PitStopPdfTextSpan[0]),
+                new PitStopPdfTextLine("220 V", new RectangleF(0.45f, 0.28f, 0.08f, 0.02f), new PitStopPdfTextSpan[0]),
+                new PitStopPdfTextLine("10.2026", new RectangleF(0.45f, 0.31f, 0.08f, 0.02f), new PitStopPdfTextSpan[0]),
+                new PitStopPdfTextLine("编辑内容：V20261000001-V20261000045", new RectangleF(0.19f, 0.56f, 0.57f, 0.04f), new PitStopPdfTextSpan[0])
+            };
+            var outlinedCheck = PitStopSerialParserService.AnalyzeBodyFirstCode(outlinedLines, serial, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.Equal(PitStopBodySerialStatus.NotFound, outlinedCheck.Status);
+            Assert.False(outlinedCheck.HasMismatch);
+        }
+
+        [Fact]
+        public void ParseSerial_IgnoresTemperatureDecimalAndExplicitPhysicalUnitRanges()
+        {
+            // 复现真实稿件：慢煮机铭牌包含 "Temp. Range: 00.0~95.0℃ SN: VA58SVGVA2427010001" 与下方说明范围
+            string nameplateText = string.Join("\n", new[]
+            {
+                "Sous vide",
+                "Model: SVGVA24 Power: 0.7KW",
+                "Volts: 220-240V Capacity: 24L",
+                "Current: 3A Hertz: 50Hz",
+                "Temp. Range: 00.0~95.0℃ SN: VA58SVGVA2427010001",
+                "尺寸：80*50MM",
+                "亚银过塑，一式一份",
+                "更改内容：SN:VA58SVGVA2427010001 到SN:VA58SVGVA2427010036"
+            });
+
+            var result = PitStopSerialParserService.ParseSerial(nameplateText, 4, smartDiff: false, orderQuantity: 36);
+            Assert.Null(result.Warning);
+            Assert.NotNull(result.Selected);
+            Assert.Equal("VA58SVGVA2427010001", result.Selected.FirstCode);
+            Assert.Equal("VA58SVGVA2427010036", result.Selected.LastCode);
+            Assert.Equal(36, result.Selected.Count);
+
+            // 即使没有 "Temp. Range:" 前缀，单独一行的小数范围与带物理单位的波浪号/至范围也绝不能误判为流水号范围
+            string standaloneMeasurements = string.Join("\n", new[]
+            {
+                "00.0~95.0℃",
+                "0~95℃",
+                "10~50 °C",
+                "220~240V",
+                "0.5-1.5A",
+                "0.5~2.5",
+                "更改内容：SN:VA58SVGVA2427010001 到SN:VA58SVGVA2427010036"
+            });
+
+            var standaloneResult = PitStopSerialParserService.ParseSerial(standaloneMeasurements, 4, smartDiff: false, orderQuantity: 36);
+            Assert.Null(standaloneResult.Warning);
+            Assert.NotNull(standaloneResult.Selected);
+            Assert.Equal("VA58SVGVA2427010001", standaloneResult.Selected.FirstCode);
+            Assert.Equal("VA58SVGVA2427010036", standaloneResult.Selected.LastCode);
+            Assert.Equal(36, standaloneResult.Selected.Count);
+        }
+
+        [Fact]
+        public void DotSeparatedSnPrefixIsRecognizedAsSerialRangeNotInterference()
+        {
+            string text = string.Join("\n", new[]
+            {
+                "25391270462100001",
+                "亚银过塑，底色保留，尺寸：45*45MM，一式两份",
+                "更改内容：",
+                "S.N:25391270462100001-25391270462100050"
+            });
+
+            var result = PitStopSerialParserService.ParseSerial(text, tailWidth: 4, smartDiff: false, orderQuantity: 100);
+            Assert.Null(result.Warning);
+            Assert.NotNull(result.Selected);
+            Assert.Equal("25391270462100001", result.Selected.FirstCode);
+            Assert.Equal("25391270462100050", result.Selected.LastCode);
+            Assert.Equal(50, result.Selected.Count);
+            Assert.Equal(2, result.CopiesPerNumber);
+            Assert.Equal(100, result.OutputPieces);
+            Assert.Equal("S.N:", result.DetectedPrefix);
+        }
     }
 }

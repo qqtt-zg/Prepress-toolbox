@@ -315,6 +315,13 @@ namespace WindowsFormsApp3.Tests.Services
                 // 7. 关闭所有文档 -> 判定为 Closed
                 WriteSnapshot(seq: 16, hasActiveDoc: false, filePath: "");
                 Assert.Equal(AcrobatLinkedDocState.Closed, resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>()));
+
+                // 8. 切到另一份 PDF 但原稿仍在 Acrobat 后台标签页打开 -> 判定为 BackgroundTab（不清空，仅防串稿暂挂）
+                WriteSnapshot(seq: 17, hasActiveDoc: true, filePath: @"D:\原稿\281 另一款.pdf");
+                Assert.Equal(AcrobatLinkedDocState.BackgroundTab,
+                    resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>(), _ => true));
+                Assert.Equal(AcrobatLinkedDocState.SwitchedOrSavedAs,
+                    resolver.CheckLinkedDocumentState(linked, Array.Empty<IntPtr>(), _ => false));
             }
             finally
             {

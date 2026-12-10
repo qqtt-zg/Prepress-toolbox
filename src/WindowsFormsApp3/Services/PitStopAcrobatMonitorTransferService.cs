@@ -21,6 +21,8 @@ namespace WindowsFormsApp3.Services
         public bool AlreadyInTargetDir { get; set; }
         public string TargetPath { get; set; }
         public string Message { get; set; }
+        /// <summary>目标文件已安全送入监控目录，但删除临时源文件失败时的补充提示。</summary>
+        public string SourceDeleteWarning { get; set; }
     }
 
     /// <summary>
@@ -33,6 +35,139 @@ namespace WindowsFormsApp3.Services
         private const int PdDocNeedsSaveFlag = 1;
 
         /// <summary>
+        /// 当 Adobe Acrobat 已在运行时，直接通过官方 COM（AcroExch.AVDoc.Open）在当前实例中秒开目标 PDF，
+        /// 跳过 Windows ShellExecute 拉起临时进程转发造成的 2~5 秒卡顿；未运行或 COM 不可用时回退默认程序打开。
+        /// </summary>
+        public static void OpenInAcrobatOrDefault(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return;
+
+            if (!IsAcrobatProcessRunning())
+            {
+                PitStopBackupService.OpenWithDefaultApp(filePath, out _);
+                return;
+            }
+
+            // 放到后台 STA 线程发起 COM 打开，绝不阻塞工具箱/悬浮窗 UI 线程
+            var thread = new Thread(() =>
+            {
+                if (!TryOpenInRunningAcrobatOnSta(filePath))
+                {
+                    PitStopBackupService.OpenWithDefaultApp(filePath, out _);
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "PitStopAcrobatComOpen"
+            };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+        }
+
+        private static bool TryOpenInRunningAcrobatOnSta(string filePath)
+        {
+            object appObj = null;
+            object existingAvDoc = null;
+            object existingPdDoc = null;
+            object newAvDoc = null;
+            try
+            {
+                appObj = TryAttachRunningAcrobatApp();
+                if (appObj == null)
+                    return false;
+
+                dynamic app = appObj;
+                if (TryFindOpenAvDoc(appObj, filePath, out existingAvDoc, out existingPdDoc))
+                {
+                    try
+                    {
+                        app.Show();
+                        ((dynamic)existingAvDoc).BringToFront();
+                    }
+                    catch { }
+                    return true;
+                }
+
+                Type avDocType = Type.GetTypeFromProgID("AcroExch.AVDoc");
+                if (avDocType == null)
+                    return false;
+
+                newAvDoc = Activator.CreateInstance(avDocType);
+                if (newAvDoc == null)
+                    return false;
+
+                dynamic avDoc = newAvDoc;
+                bool opened = (bool)avDoc.Open(filePath, "");
+                if (opened)
+                {
+                    try
+                    {
+                        app.Show();
+                        avDoc.BringToFront();
+                    }
+                    catch { }
+                }
+                return opened;
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"Acrobat COM 直接打开 PDF 失败，回退默认程序打开：{ex.Message}");
+                return false;
+            }
+            finally
+            {
+                ReleaseComQuietly(existingPdDoc);
+                ReleaseComQuietly(existingAvDoc);
+                ReleaseComQuietly(newAvDoc);
+                ReleaseComQuietly(appObj);
+            }
+        }
+
+        /// <summary>
+        /// 免抢锁查询指定 PDF 当前是否仍在 Acrobat 标签页中打开。
+        /// 返回 true=仍在打开，false=Acrobat 已关闭该文档或进程未运行，null=COM 不可用（可回退文件锁检测）。
+        /// </summary>
+        public static bool? IsDocumentOpenInAcrobat(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+                return false;
+            if (!IsAcrobatProcessRunning())
+                return false;
+
+            try
+            {
+                return RunOnStaThread<bool?>(() =>
+                {
+                    object appObj = null;
+                    object avDocObj = null;
+                    object pdDocObj = null;
+                    try
+                    {
+                        appObj = TryAttachRunningAcrobatApp();
+                        if (appObj == null)
+                            return null;
+                        return TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                    finally
+                    {
+                        ReleaseComQuietly(pdDocObj);
+                        ReleaseComQuietly(avDocObj);
+                        ReleaseComQuietly(appObj);
+                    }
+                }, timeoutMs: 1500, timedOutFallback: null);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
         /// 通过 Acrobat COM 查找并保存指定路径的文档。
         /// 仅在 Acrobat 未运行或文件已关闭未占用时跳过保存；若文件仍在 Acrobat 中打开但自动保存失败，
         /// 会明确返回失败而不是静默跳过，避免后续核对误读到磁盘上的未保存原稿。
@@ -42,7 +177,13 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
-            return RunOnStaThread(() => SaveIfOpenInAcrobatOnSta(filePath));
+            return RunOnStaThread(() => SaveIfOpenInAcrobatOnSta(filePath), timeoutMs: 12000,
+                timedOutFallback: new AcrobatDocActionResult
+                {
+                    Success = false,
+                    DocumentWasOpen = true,
+                    Message = "连接 Acrobat 超时（可能正有弹窗未关闭），请关闭 Acrobat 弹窗或手动 Ctrl+S 保存后重试。"
+                });
         }
 
         private static AcrobatDocActionResult SaveIfOpenInAcrobatOnSta(string filePath)
@@ -193,16 +334,23 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
-            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath)), cancellationToken)
+            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath), timeoutMs: 10000,
+                    timedOutFallback: new AcrobatDocActionResult
+                    {
+                        Success = false,
+                        DocumentWasOpen = true,
+                        Message = "关闭 Acrobat 标签页超时（可能正有弹窗未关闭），请手动关闭后重试。"
+                    }), cancellationToken)
                 .ConfigureAwait(false);
             if (!closeStep.Success)
                 return closeStep;
 
-            // 等待 Acrobat 彻底释放文件锁（最多等待 3 秒）
-            bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(3), cancellationToken)
+            // 等待 Acrobat 彻底释放文件锁（最多等待 5 秒，降低大文件关闭瞬间句柄未松手导致移动失败的概率）
+            bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(5), cancellationToken)
                 .ConfigureAwait(false);
             if (!unlocked)
             {
+                LogHelper.Warn($"关闭 Acrobat 标签页后文件在 5 秒内仍被占用：{filePath}");
                 return new AcrobatDocActionResult
                 {
                     Success = false,
@@ -317,6 +465,7 @@ namespace WindowsFormsApp3.Services
 
                 string fileName = Path.GetFileName(sourcePath);
                 string targetPath = GetUniqueTargetPath(monitorDirectory, fileName);
+                string sourceDeleteWarning = null;
 
                 if (copyMode)
                 {
@@ -324,7 +473,7 @@ namespace WindowsFormsApp3.Services
                     string stagingPath = Path.Combine(monitorDirectory, $".{Guid.NewGuid():N}.tmp");
                     try
                     {
-                        File.Copy(sourcePath, stagingPath, overwrite: true);
+                        RetryIoAction(() => File.Copy(sourcePath, stagingPath, overwrite: true));
                         File.Move(stagingPath, targetPath);
                     }
                     catch
@@ -342,7 +491,7 @@ namespace WindowsFormsApp3.Services
 
                     if (sameRoot)
                     {
-                        File.Move(sourcePath, targetPath);
+                        RetryIoAction(() => File.Move(sourcePath, targetPath));
                     }
                     else
                     {
@@ -350,22 +499,44 @@ namespace WindowsFormsApp3.Services
                         string stagingPath = Path.Combine(monitorDirectory, $".{Guid.NewGuid():N}.tmp");
                         try
                         {
-                            File.Copy(sourcePath, stagingPath, overwrite: true);
+                            RetryIoAction(() => File.Copy(sourcePath, stagingPath, overwrite: true));
                             File.Move(stagingPath, targetPath);
-                            File.Delete(sourcePath);
                         }
                         catch
                         {
                             TryDeleteQuietly(stagingPath);
                             throw;
                         }
+
+                        // 目标文件已安全落盘到监控目录；删除临时源文件偶发被占用时短重试，避免误报“移动失败”导致重复送出。
+                        try
+                        {
+                            RetryIoAction(() => File.Delete(sourcePath));
+                        }
+                        catch (Exception delEx)
+                        {
+                            sourceDeleteWarning = delEx.Message;
+                            LogHelper.Warn($"文件已移入监控目录（{targetPath}），但删除源文件失败（{sourcePath}）：{delEx.Message}");
+                        }
                     }
                 }
 
+                if (!File.Exists(targetPath))
+                {
+                    LogHelper.Error($"送入监控后未在目标目录检测到文件：{targetPath}");
+                    return new MonitorTransferResult
+                    {
+                        Success = false,
+                        Message = "执行完成后未在监控路径中检测到目标文件，请检查监控目录状态。"
+                    };
+                }
+
+                LogHelper.Info($"PitStop 送入监控成功：{(copyMode ? "复制" : "移动")} {sourcePath} -> {targetPath}");
                 return new MonitorTransferResult
                 {
                     Success = true,
                     TargetPath = targetPath,
+                    SourceDeleteWarning = sourceDeleteWarning,
                     Message = copyMode
                         ? $"已复制到监控路径：{Path.GetFileName(targetPath)}"
                         : $"已移动到监控路径：{Path.GetFileName(targetPath)}"
@@ -485,8 +656,8 @@ namespace WindowsFormsApp3.Services
             }
         }
 
-        /// <summary>确保 Acrobat OLE COM 调用在 STA 线程上执行，避免 MTA 线程池调用异常或卡死。</summary>
-        private static T RunOnStaThread<T>(Func<T> action)
+        /// <summary>确保 Acrobat OLE COM 调用在 STA 线程上执行，并带超时保护，避免 Acrobat 弹窗或卡顿时永久挂死。</summary>
+        private static T RunOnStaThread<T>(Func<T> action, int timeoutMs = 10000, T timedOutFallback = default)
         {
             if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
                 return action();
@@ -510,7 +681,11 @@ namespace WindowsFormsApp3.Services
             };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
-            thread.Join();
+            if (!thread.Join(timeoutMs))
+            {
+                LogHelper.Warn($"Acrobat COM STA 调用超时（>{timeoutMs}ms），已跳过本次等待避免阻塞。");
+                return timedOutFallback;
+            }
 
             if (captured != null)
                 throw new InvalidOperationException(captured.Message, captured);
@@ -797,6 +972,23 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(dir))
                 return string.Empty;
             return NormalizeFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        private static void RetryIoAction(Action action, int maxAttempts = 3, int delayMs = 200)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    action();
+                    return;
+                }
+                catch (Exception ex) when (attempt < maxAttempts &&
+                    (ex is IOException || ex is UnauthorizedAccessException))
+                {
+                    Thread.Sleep(delayMs);
+                }
+            }
         }
 
         private static void TryDeleteQuietly(string path)

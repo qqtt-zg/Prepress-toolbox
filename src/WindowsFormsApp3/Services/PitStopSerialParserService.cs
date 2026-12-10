@@ -11,13 +11,15 @@ namespace WindowsFormsApp3.Services
 {
     public static class PitStopSerialParserService
     {
-        private const string Code = @"[A-Z0-9]+(?:-[A-Z0-9]+)*";
+        private const string Code = @"[A-Z0-9]+(?:[-/][A-Z0-9]+)*";
         private const string RangeSeparator = @"(?:到|至|~|—)";
         private const string PoLabel = @"(?<![A-Z0-9_])P\.?[ \t]*O\.?[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|号[ \t]*:?|:)";
-        private const string OtherField = @"(?:MODEL[ \t]+(?:NO\.?|NUMBER)|型号|尺寸|日期|数量|[A-Z][A-Z \t]{0,30})[ \t]*:";
-        private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S/N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*";
+        private const string OtherField = @"(?:MODEL[ \t]+(?:NO\.?|NUMBER)|型号|尺寸|日期|数量|[A-Z][A-Z \t\.]{0,30})[ \t]*:";
+        private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|(?<!\.)S[/.]N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*";
+        // 箱号/件号说明标签（常见于外箱/装箱贴，正文里常与号码分作表格上下两行，因此不默认作为同行前缀拼进流水号）
+        private const string CartonFieldLabel = @"(?:(?:CARTON|CTN|BOX)[ \t]*(?:NO\.?|NUMBER|#)?|箱号|件号)[ \t]*:?[ \t]*";
         private const string SerialLabel =
-            @"(?:(?:编辑内容|更改内容|修改内容)[ \t]*:[ \t]*)?(?:(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码)[ \t]*:?[ \t]*(?<prefix>" + InlineSerialPrefix + @")?|(?<prefix>" + InlineSerialPrefix + @"))";
+            @"(?:(?:编辑内容|更改内容|修改内容)[ \t]*:[ \t]*)?(?:(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码|" + CartonFieldLabel + @")[ \t]*:?[ \t]*(?<prefix>" + InlineSerialPrefix + @")?|(?<prefix>" + InlineSerialPrefix + @"))";
         private static readonly Regex Po = Pattern(PoLabel);
         private static readonly Regex NextField = Pattern(PoLabel + "|" + OtherField);
         // PO 值截断规则：遇到下一字段、流水号标签或常见分隔标点即止，避免吞掉同行后续说明导致漏检。
@@ -35,12 +37,13 @@ namespace WindowsFormsApp3.Services
             @")(?<last>" + Code + @")(?![A-Z0-9_/-])");
         private static readonly Regex ExplicitRange = Pattern(@"(?<![A-Z0-9_/-])(" + Code + @")[ \t]*" + RangeSeparator + @"[ \t]*(" + Code + @")(?![A-Z0-9_/-])");
         private static readonly Regex DashedRange = Pattern(@"(?<![A-Z0-9_/-])" + Code + @"(?:[ \t]*-[ \t]+" + Code + @"|[ \t]+-[ \t]*" + Code + @")?(?![A-Z0-9_/-])");
-        private static readonly Regex MeasurementUnitAfter = Pattern(@"^[ \t]*(?:(?:V~?|VAC|VDC|HZ|W|KW|A|MA|MM|CM|KG|G|L|ML)\b|(?:℃|°C|°F)(?![A-Z0-9]))");
-        private static readonly Regex EmbeddedSerialAnchor = Pattern(@"(?<![A-Z0-9_/-])(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码|" + InlineSerialPrefix + ")");
+        private static readonly Regex MeasurementUnitAfter = Pattern(@"^[ \t]*(?:\.[0-9]+[ \t]*)?(?:(?:V~?|VAC|VDC|HZ|W|KW|A|MA|MM|CM|KG|G|L|ML|BAR|MPA|KPA|PSI|RPM)\b|(?:℃|℉|°[ \t]*[CF])(?![A-Z0-9]))");
+        private static readonly Regex NumberWithMeasurementUnit = Pattern(@"^[0-9]+(?:V|VAC|VDC|HZ|W|KW|A|MA|MM|CM|KG|G|L|ML|BAR|MPA|KPA|PSI|RPM)$");
+        private static readonly Regex EmbeddedSerialAnchor = Pattern(@"(?<![A-Z0-9_/-])(?:流水号(?:范围|由)?|序列号(?:范围|由)?|起始码|" + CartonFieldLabel + "|" + InlineSerialPrefix + ")");
         private static readonly Regex SingleCode = Pattern("^" + Code + "$");
         private static readonly Regex SerialFragment = Pattern(@"\A" + Code +
             @"(?:-|[ \t]*" + RangeSeparator + @"[ \t]*(?:" + Code + @"-?)?)?\z");
-        private static readonly Regex Date = Pattern(@"^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$");
+        private static readonly Regex Date = Pattern(@"^(?:[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{4})$");
         private static readonly Regex Copies = Pattern(@"一式[ \t]*(?:两|二|2)[ \t]*份");
 
         internal static bool CanJoinSplitSerial(string left, string right)
@@ -107,8 +110,16 @@ namespace WindowsFormsApp3.Services
                 string line = remaining.ToString();
                 foreach (Match match in ExplicitRange.Matches(line))
                 {
+                    // 排除铭牌中的小数范围（如 "00.0~95.0℃"、"0.5~2.5"）及带物理/电气单位的显式范围（如 "0~95℃"、"220~240V"、"220V~240V"）。
+                    string first = match.Groups[1].Value;
+                    string last = match.Groups[2].Value;
+                    if (IsDecimalRangeFragment(line, match) || IsMeasurementRangeEndpoints(first, last))
+                        continue;
+                    string trailing = line.Substring(match.Index + match.Length);
+                    if (MeasurementUnitAfter.IsMatch(trailing))
+                        continue;
                     string detected = linePrefix ?? ExtractPrefixBefore(line, match.Index);
-                    AddRange(match.Groups[1].Value, match.Groups[2].Value, ranges, rangePrefixes, detected);
+                    AddRange(first, last, ranges, rangePrefixes, detected);
                     MaskRange(remaining, match);
                 }
 
@@ -116,7 +127,7 @@ namespace WindowsFormsApp3.Services
                 foreach (Match match in DashedRange.Matches(line))
                 {
                     string value = match.Value;
-                    if (value.Length > 257 || Date.IsMatch(value))
+                    if (value.Length > 257 || Date.IsMatch(value) || IsDecimalRangeFragment(line, match))
                         continue;
                     // 排除铭牌中的电气/物理参数范围（如 "220-240 V~"、"50-60 Hz"）。
                     string trailing = line.Substring(match.Index + match.Length);
@@ -192,7 +203,12 @@ namespace WindowsFormsApp3.Services
             {
                 // 允许固定非数字结尾后缀（如 "...3243V1" 里的 "V1"），后缀不以数字开头时右边界唯一无歧义。
                 result.Selected = result.Suggestions.SingleOrDefault(item =>
-                    item.Width == tailWidth && IsFixedNonDigitSuffix(item.Suffix));
+                    item.Width == tailWidth && !item.IsUnpadded && IsFixedNonDigitSuffix(item.Suffix));
+                // 兼容不补零自然数号段（如箱号 1-100 到 100-100 / 1/100 到 100/100），不受固定补零宽度限制。
+                if (result.Selected == null)
+                {
+                    result.Selected = result.Suggestions.SingleOrDefault(item => item.IsUnpadded);
+                }
                 if (firstCode == lastCode && firstCode.Length >= tailWidth &&
                     MatchesQuantity(1))
                 {
@@ -443,26 +459,15 @@ namespace WindowsFormsApp3.Services
                 };
             }
 
-            // 全页检出了 PO：若存在明确的更改说明分界线，自动按上下双区比对。
-            float anchorTop = 0f;
-            if (instructionAnchors != null)
-            {
-                string[] anchors = instructionAnchors.Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
-                if (anchors.Length > 0)
-                {
-                    anchorTop = lines
-                        .Where(line => anchors.Any(keyword => line.Text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
-                        .Select(line => line.Bounds.Top)
-                        .DefaultIfEmpty(0f)
-                        .Min();
-                }
-            }
+            // 全页检出了 PO：若存在明确的更改说明分界线（支持上下分栏与左右分栏），自动双区比对。
+            var split = ResolveProductRegionSplit(
+                lines.Select(l => (l.Text, l.Bounds)).ToList(),
+                instructionAnchors);
 
-            if (anchorTop > 0.15f)
+            if (split.HasSplit)
             {
-                const float tolerance = 0.01f;
-                var bodyLines = lines.Where(line => line.Bounds.Bottom <= anchorTop + tolerance).Select(line => line.Text);
-                var instLines = lines.Where(line => line.Bounds.Bottom > anchorTop + tolerance).Select(line => line.Text);
+                var bodyLines = lines.Where(line => split.IsProduct(line.Bounds)).Select(line => line.Text);
+                var instLines = lines.Where(line => !split.IsProduct(line.Bounds)).Select(line => line.Text);
                 var compared = ComparePo(string.Join("\n", bodyLines), string.Join("\n", instLines), regionsVerified: true);
                 compared.HasDetectedPo = true;
                 compared.IsAutoSplit = true;
@@ -575,34 +580,510 @@ namespace WindowsFormsApp3.Services
             return null;
         }
 
+        /// <summary>
+        /// 双区核对成品正文区实印流水号与说明区解析首码是否一致：
+        /// 当正文存在高度相似但位数/补零/旧码不一致的明文流水号（如正文 V2026100001 少 1 个 0 vs 说明 V20261000001）时，
+        /// 明确报告歧义，避免静默按说明区放行或在改色阶段报误导性的“未找到可改色文字”。
+        /// </summary>
+        public static PitStopBodySerialCheckResult AnalyzeBodyFirstCode(
+            IReadOnlyList<PitStopPdfTextLine> lines,
+            PitStopSerialExtractResult serial,
+            RectangleF bodyRegion,
+            RectangleF instructionRegion,
+            IEnumerable<string> instructionAnchors = null)
+        {
+            if (lines == null || lines.Count == 0 || serial == null || string.IsNullOrWhiteSpace(serial.CopyableFirstCode))
+                return new PitStopBodySerialCheckResult { Status = PitStopBodySerialStatus.NotApplicable };
+
+            var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
+                out bool hasSplit);
+            if (!hasSplit || productLines.Count == 0)
+                return new PitStopBodySerialCheckResult { Status = PitStopBodySerialStatus.NotApplicable };
+
+            string expectedRaw = serial.CopyableFirstCode.Trim();
+            string expectedNorm = NormalizeWidth(expectedRaw).ToUpperInvariant();
+            var stitchedLines = StitchSameRowLines(productLines);
+
+            if (ContainsExactCode(productLines, expectedNorm) || ContainsExactCode(stitchedLines, expectedNorm))
+            {
+                return new PitStopBodySerialCheckResult
+                {
+                    Status = PitStopBodySerialStatus.Consistent,
+                    BodyCode = expectedRaw,
+                    InstructionCode = expectedRaw
+                };
+            }
+
+            string selectedPrefix = serial.Selected != null && !string.IsNullOrWhiteSpace(serial.Selected.Prefix)
+                ? NormalizeWidth(serial.Selected.Prefix).ToUpperInvariant()
+                : null;
+
+            string bestBodyCode = FindBestBodyMismatchCode(productLines, expectedNorm, selectedPrefix, out int bestScore);
+            string stitchedBodyCode = FindBestBodyMismatchCode(stitchedLines, expectedNorm, selectedPrefix, out int stitchedScore);
+            if (stitchedScore > bestScore)
+            {
+                bestScore = stitchedScore;
+                bestBodyCode = stitchedBodyCode;
+            }
+
+            if (bestScore > 0 && !string.IsNullOrWhiteSpace(bestBodyCode))
+            {
+                return new PitStopBodySerialCheckResult
+                {
+                    Status = PitStopBodySerialStatus.Mismatch,
+                    BodyCode = bestBodyCode,
+                    InstructionCode = expectedRaw
+                };
+            }
+
+            return new PitStopBodySerialCheckResult
+            {
+                Status = PitStopBodySerialStatus.NotFound,
+                InstructionCode = expectedRaw
+            };
+        }
+
+        /// <summary>
+        /// 按成品正文实印首码与参考号段构造可放行计数段（保留参考号段的号数、变化位宽与固定后缀）。
+        /// </summary>
+        public static PitStopSerialCounter BuildCounterFromBodyCode(
+            string bodyCode,
+            PitStopSerialCounter referenceCounter,
+            int tailWidth = 4)
+        {
+            if (string.IsNullOrWhiteSpace(bodyCode))
+                return null;
+
+            string trimmed = NormalizeWidth(bodyCode).Trim();
+            int safeWidth = tailWidth >= 3 && tailWidth <= 6 ? tailWidth : 4;
+            long targetCount = referenceCounter != null && referenceCounter.Count >= 1 && referenceCounter.Count <= 100000
+                ? referenceCounter.Count
+                : 1;
+            bool isUnpadded = referenceCounter?.IsUnpadded == true;
+            int preferredWidth = referenceCounter != null && !isUnpadded &&
+                referenceCounter.Width >= 1 && referenceCounter.Width <= 18
+                ? referenceCounter.Width
+                : safeWidth;
+
+            if (referenceCounter != null && !string.IsNullOrEmpty(referenceCounter.Suffix) &&
+                trimmed.Length > referenceCounter.Suffix.Length &&
+                trimmed.EndsWith(referenceCounter.Suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                int suffixStart = trimmed.Length - referenceCounter.Suffix.Length;
+                int digitEnd = suffixStart;
+                int digitStart = digitEnd;
+                while (digitStart > 0 && IsDigit(trimmed[digitStart - 1]))
+                    digitStart--;
+                int runLen = digitEnd - digitStart;
+                if (runLen > 0)
+                {
+                    int width = isUnpadded ? Math.Min(runLen, 18) : Math.Min(runLen, preferredWidth);
+                    int numStart = digitEnd - width;
+                    if (width > 0 && width <= 18 && long.TryParse(trimmed.Substring(numStart, width), NumberStyles.None,
+                        CultureInfo.InvariantCulture, out long startVal))
+                    {
+                        return new PitStopSerialCounter(
+                            trimmed.Substring(0, numStart),
+                            trimmed.Substring(suffixStart),
+                            width,
+                            startVal,
+                            startVal + targetCount - 1,
+                            isUnpadded);
+                    }
+                }
+            }
+
+            var runs = new List<(int Start, int Length)>();
+            for (int i = 0; i < trimmed.Length; )
+            {
+                if (!IsDigit(trimmed[i]))
+                {
+                    i++;
+                    continue;
+                }
+                int runStart = i;
+                while (i < trimmed.Length && IsDigit(trimmed[i]))
+                    i++;
+                runs.Add((runStart, i - runStart));
+            }
+            if (runs.Count == 0)
+                return null;
+
+            var targetRun = runs.LastOrDefault(r => r.Length >= preferredWidth);
+            if (targetRun.Length == 0)
+                targetRun = runs.LastOrDefault(r => r.Length >= safeWidth);
+            if (targetRun.Length == 0)
+                targetRun = runs[runs.Count - 1];
+
+            int runEnd = targetRun.Start + targetRun.Length;
+            int chosenWidth = isUnpadded ? Math.Min(targetRun.Length, 18) : Math.Min(targetRun.Length, preferredWidth);
+            int chosenStart = runEnd - chosenWidth;
+            if (chosenWidth <= 0 || chosenWidth > 18 || !long.TryParse(trimmed.Substring(chosenStart, chosenWidth),
+                NumberStyles.None, CultureInfo.InvariantCulture, out long value))
+            {
+                return null;
+            }
+
+            return new PitStopSerialCounter(
+                trimmed.Substring(0, chosenStart),
+                trimmed.Substring(runEnd),
+                chosenWidth,
+                value,
+                value + targetCount - 1,
+                isUnpadded);
+        }
+
+        private static bool ContainsExactCode(IReadOnlyList<PitStopPdfTextLine> candidateLines, string expectedUpper)
+        {
+            if (candidateLines == null || candidateLines.Count == 0 || string.IsNullOrWhiteSpace(expectedUpper))
+                return false;
+
+            string pattern = $@"(?<![A-Z0-9]){Regex.Escape(expectedUpper)}(?![A-Z0-9])";
+            foreach (var line in candidateLines)
+            {
+                if (string.IsNullOrWhiteSpace(line?.Text))
+                    continue;
+                string normalized = NormalizeWidth(line.Text).ToUpperInvariant();
+                if (Regex.IsMatch(normalized, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200)))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string FindBestBodyMismatchCode(
+            IReadOnlyList<PitStopPdfTextLine> candidateLines,
+            string expectedUpper,
+            string selectedPrefixUpper,
+            out int bestScore)
+        {
+            bestScore = 0;
+            string bestRaw = null;
+            if (candidateLines == null || candidateLines.Count == 0)
+                return null;
+
+            foreach (var line in candidateLines)
+            {
+                if (string.IsNullOrWhiteSpace(line?.Text))
+                    continue;
+
+                string normalizedLine = NormalizeWidth(line.Text).Trim();
+                if (string.IsNullOrEmpty(normalizedLine))
+                    continue;
+
+                bool isSerialLabeled = Serial.IsMatch(normalizedLine);
+                if (!isSerialLabeled && Interference.IsMatch(normalizedLine))
+                    continue;
+
+                string searchLine = isSerialLabeled ? Serial.Replace(normalizedLine, "", 1).Trim() : normalizedLine;
+                foreach (Match tokenMatch in CodeToken.Matches(searchLine))
+                {
+                    string rawToken = tokenMatch.Groups[1].Value;
+                    string tokenUpper = rawToken.ToUpperInvariant();
+                    if (Date.IsMatch(tokenUpper) || !tokenUpper.Any(IsDigit))
+                        continue;
+                    if (string.Equals(tokenUpper, expectedUpper, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string trailing = searchLine.Substring(tokenMatch.Index + tokenMatch.Length);
+                    if (MeasurementUnitAfter.IsMatch(trailing))
+                        continue;
+
+                    int score = ScoreBodyMismatchCandidate(tokenUpper, expectedUpper, selectedPrefixUpper, isSerialLabeled);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestRaw = rawToken;
+                    }
+                }
+            }
+
+            return bestRaw;
+        }
+
+        private static int ScoreBodyMismatchCandidate(
+            string tokenUpper,
+            string expectedUpper,
+            string selectedPrefixUpper,
+            bool isSerialLabeled)
+        {
+            bool expectedHasLetters = expectedUpper.Any(IsAsciiLetter);
+            bool tokenHasLetters = tokenUpper.Any(IsAsciiLetter);
+            if (expectedHasLetters != tokenHasLetters)
+                return 0;
+
+            if (!string.Equals(CollapseDigitRuns(tokenUpper), CollapseDigitRuns(expectedUpper), StringComparison.Ordinal))
+                return 0;
+
+            int commonPrefixLen = CommonPrefixLength(tokenUpper, expectedUpper);
+
+            // 1. 最高置信：同一编号仅在前导/中间补零位数上有差异（例如正文 V2026100001 少 1 个 0 vs 说明 V20261000001）
+            if (IsZeroPaddingDrift(tokenUpper, expectedUpper) &&
+                (expectedHasLetters || isSerialLabeled || commonPrefixLen >= 4))
+            {
+                return 100;
+            }
+
+            // 2. 同形态占位码（例如旧单号 V2026090001 vs 新单号 V2026100001）
+            if (SameShape(tokenUpper, expectedUpper))
+            {
+                if (isSerialLabeled ||
+                    (expectedHasLetters && commonPrefixLen >= 3) ||
+                    (!expectedHasLetters && expectedUpper.Length >= 6 && commonPrefixLen >= 4))
+                {
+                    return 85;
+                }
+            }
+
+            // 3. 共享长前缀且总长度接近的编号（例如位数与尾号同时变动）
+            if (Math.Abs(tokenUpper.Length - expectedUpper.Length) <= 2 &&
+                (commonPrefixLen >= 5 ||
+                 (!string.IsNullOrEmpty(selectedPrefixUpper) && selectedPrefixUpper.Length >= 4 &&
+                  tokenUpper.StartsWith(selectedPrefixUpper, StringComparison.Ordinal) &&
+                  tokenUpper.Length >= selectedPrefixUpper.Length + 2)))
+            {
+                return 80;
+            }
+
+            // 4. 正文显式带 S/N / Serial No. 标签且结构骨架一致
+            if (isSerialLabeled && tokenUpper.Length >= 4 && Math.Abs(tokenUpper.Length - expectedUpper.Length) <= 3)
+                return 75;
+
+            return 0;
+        }
+
+        private static bool IsZeroPaddingDrift(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || a.Length == b.Length)
+                return false;
+            if (a.Length < 4 || b.Length < 4 || Math.Abs(a.Length - b.Length) > 3)
+                return false;
+
+            string shorter = a.Length < b.Length ? a : b;
+            string longer = a.Length < b.Length ? b : a;
+
+            // 先从右往左对齐公共后缀，再从左往右对齐公共前缀，确保多余的 '0' 位于数字段的前导/内部而非尾部乘 10
+            int suffix = 0;
+            while (suffix < shorter.Length &&
+                shorter[shorter.Length - 1 - suffix] == longer[longer.Length - 1 - suffix])
+            {
+                suffix++;
+            }
+
+            int maxPrefix = shorter.Length - suffix;
+            int prefix = 0;
+            while (prefix < maxPrefix && shorter[prefix] == longer[prefix])
+                prefix++;
+
+            if (prefix + suffix != shorter.Length)
+                return false;
+
+            int extraStart = prefix;
+            int extraLen = longer.Length - shorter.Length;
+            for (int i = 0; i < extraLen; i++)
+            {
+                if (longer[extraStart + i] != '0')
+                    return false;
+            }
+
+            // 多余的 '0' 后面必须紧跟数字（保证是补零差异，而非 KS-20 与 KS-200 的数量级差异）
+            int afterExtra = extraStart + extraLen;
+            return afterExtra < longer.Length && IsDigit(longer[afterExtra]);
+        }
+
+        private static string CollapseDigitRuns(string text)
+        {
+            var sb = new StringBuilder(text.Length);
+            bool inDigits = false;
+            foreach (char ch in text)
+            {
+                if (IsDigit(ch))
+                {
+                    if (!inDigits)
+                    {
+                        sb.Append('#');
+                        inDigits = true;
+                    }
+                }
+                else
+                {
+                    inDigits = false;
+                    sb.Append(ch);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static int CommonPrefixLength(string a, string b)
+        {
+            int max = Math.Min(a.Length, b.Length);
+            int i = 0;
+            while (i < max && a[i] == b[i])
+                i++;
+            return i;
+        }
+
+        private static bool IsMeasurementRangeEndpoints(string first, string last)
+        {
+            if (string.IsNullOrEmpty(first) || string.IsNullOrEmpty(last))
+                return false;
+
+            // 左端纯数字 + 右端紧贴物理单位（如 "220~240V"、"50~60Hz"、"10~50mm"）
+            if (first.All(IsDigit) && NumberWithMeasurementUnit.IsMatch(last))
+                return true;
+
+            // 两端均紧贴物理单位且非补零流水号（如 "220V~240V"、"50Hz~60Hz"，避免误伤 "0001V~0036V"）
+            if (!first.StartsWith("0", StringComparison.Ordinal) &&
+                !last.StartsWith("0", StringComparison.Ordinal) &&
+                NumberWithMeasurementUnit.IsMatch(first) &&
+                NumberWithMeasurementUnit.IsMatch(last))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsDecimalRangeFragment(string line, Match match)
+        {
+            if (string.IsNullOrEmpty(line) || match == null || match.Length <= 0)
+                return false;
+
+            // 左端点紧跟在小数点后（例如 "00.0~95.0℃" 中被截成 ".0~95"）
+            if (IsDigit(match.Value[0]) && match.Index >= 2 &&
+                line[match.Index - 1] == '.' && IsDigit(line[match.Index - 2]))
+                return true;
+
+            // 右端点紧跟小数部分（例如 "0~95.0℃" 中匹配到 "0~95" 后紧跟 ".0"）
+            int after = match.Index + match.Length;
+            if (IsDigit(match.Value[match.Value.Length - 1]) && after + 1 < line.Length &&
+                line[after] == '.' && IsDigit(line[after + 1]))
+                return true;
+
+            return false;
+        }
+
+        private static bool IsAsciiLetter(char c) => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+
+        internal enum ProductSplitMode
+        {
+            None,
+            TopProductBottomInstruction,
+            LeftProductRightInstruction,
+            RightProductLeftInstruction
+        }
+
+        internal readonly struct ProductRegionSplit
+        {
+            public ProductSplitMode Mode { get; }
+            public float Boundary { get; }
+            public bool HasSplit => Mode != ProductSplitMode.None;
+
+            public ProductRegionSplit(ProductSplitMode mode, float boundary)
+            {
+                Mode = mode;
+                Boundary = boundary;
+            }
+
+            public bool IsProduct(RectangleF bounds, float tolerance = 0.01f) => Mode switch
+            {
+                ProductSplitMode.TopProductBottomInstruction => bounds.Bottom <= Boundary + tolerance,
+                ProductSplitMode.LeftProductRightInstruction => bounds.Right <= Boundary - tolerance,
+                ProductSplitMode.RightProductLeftInstruction => bounds.Left >= Boundary + tolerance,
+                _ => true
+            };
+        }
+
+        /// <summary>
+        /// 自动识别稿件的成品区与客户修改说明区分界：
+        /// 兼容「上成品/下说明」、「左成品/右说明」（如 METRO/makro 竖版贴纸）与「右成品/左说明」。
+        /// </summary>
+        internal static ProductRegionSplit ResolveProductRegionSplit(
+            IReadOnlyList<(string Text, RectangleF Bounds)> lines,
+            IEnumerable<string> instructionAnchors)
+        {
+            if (lines == null || lines.Count == 0 || instructionAnchors == null)
+                return default;
+
+            string[] normalizedAnchors = instructionAnchors
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Select(a => a.Normalize(NormalizationForm.FormKC))
+                .ToArray();
+            if (normalizedAnchors.Length == 0)
+                return default;
+
+            var anchorLines = lines
+                .Where(line =>
+                {
+                    if (string.IsNullOrWhiteSpace(line.Text))
+                        return false;
+                    string norm = line.Text.Normalize(NormalizationForm.FormKC);
+                    return normalizedAnchors.Any(keyword =>
+                        norm.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0);
+                })
+                .ToList();
+
+            if (anchorLines.Count == 0)
+                return default;
+
+            float anchorTop = anchorLines.Min(l => l.Bounds.Top);
+            float anchorLeft = anchorLines.Min(l => l.Bounds.Left);
+            float anchorRight = anchorLines.Max(l => l.Bounds.Right);
+
+            // 1. 判别「左成品、右说明」：说明区锚点整体偏右（>= 0.30），且其左侧存在明显跨过锚点顶边向下延伸的成品文字块
+            if (anchorLeft >= 0.30f)
+            {
+                int leftBelowAnchor = lines.Count(l =>
+                    l.Bounds.Right <= anchorLeft - 0.02f &&
+                    l.Bounds.Bottom > anchorTop + 0.05f);
+                int leftAboveAnchor = lines.Count(l =>
+                    l.Bounds.Right <= anchorLeft - 0.02f &&
+                    l.Bounds.Top <= anchorTop + 0.05f);
+                if (leftBelowAnchor >= 2 && leftAboveAnchor >= 1)
+                    return new ProductRegionSplit(ProductSplitMode.LeftProductRightInstruction, anchorLeft);
+            }
+
+            // 2. 判别「右成品、左说明」：说明区锚点整体偏左（<= 0.65），右侧存在跨过锚点顶边向下延伸的成品文字块
+            if (anchorRight <= 0.65f)
+            {
+                int rightBelowAnchor = lines.Count(l =>
+                    l.Bounds.Left >= anchorRight + 0.02f &&
+                    l.Bounds.Bottom > anchorTop + 0.05f);
+                int rightAboveAnchor = lines.Count(l =>
+                    l.Bounds.Left >= anchorRight + 0.02f &&
+                    l.Bounds.Top <= anchorTop + 0.05f);
+                int aboveAnchors = lines.Count(l =>
+                    l.Bounds.Left < anchorRight + 0.02f &&
+                    l.Bounds.Bottom <= anchorTop - 0.02f);
+                if (rightBelowAnchor >= 2 && rightAboveAnchor >= 1 && aboveAnchors == 0)
+                    return new ProductRegionSplit(ProductSplitMode.RightProductLeftInstruction, anchorRight);
+            }
+
+            // 3. 默认「上成品、下说明」
+            if (anchorTop > 0.15f)
+                return new ProductRegionSplit(ProductSplitMode.TopProductBottomInstruction, anchorTop);
+
+            return default;
+        }
+
         private static List<PitStopPdfTextLine> GetProductLines(IReadOnlyList<PitStopPdfTextLine> lines,
             RectangleF bodyRegion, RectangleF instructionRegion, IEnumerable<string> instructionAnchors,
             out bool hasSplit, float anchorTolerance = 0.01f)
         {
             bool hasExplicitBody = !bodyRegion.IsEmpty;
-            float anchorTop = 0f;
-            if (!hasExplicitBody && instructionAnchors != null)
-            {
-                string[] anchors = instructionAnchors.Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
-                if (anchors.Length > 0)
-                {
-                    anchorTop = lines
-                        .Where(line => anchors.Any(keyword => line.Text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0))
-                        .Select(line => line.Bounds.Top)
-                        .DefaultIfEmpty(0f)
-                        .Min();
-                }
-            }
-
-            hasSplit = hasExplicitBody || anchorTop > 0.15f;
             if (hasExplicitBody)
             {
+                hasSplit = true;
                 return lines.Where(line =>
                     bodyRegion.Contains(line.Bounds) &&
                     (instructionRegion.IsEmpty || !instructionRegion.Contains(line.Bounds))).ToList();
             }
+
+            var split = ResolveProductRegionSplit(
+                lines.Select(l => (l.Text, l.Bounds)).ToList(),
+                instructionAnchors);
+            hasSplit = split.HasSplit;
             return hasSplit
-                ? lines.Where(line => line.Bounds.Bottom <= anchorTop + anchorTolerance).ToList()
+                ? lines.Where(line => split.IsProduct(line.Bounds, anchorTolerance)).ToList()
                 : lines.ToList();
         }
 
@@ -681,7 +1162,7 @@ namespace WindowsFormsApp3.Services
             return new PitStopPdfTextLine(text, bounds, spans);
         }
 
-        private static readonly Regex StandaloneSerialLabel = Pattern(@"^(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S/N\.?)[ \t]*:?$");
+        private static readonly Regex StandaloneSerialLabel = Pattern(@"^(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S[/.]N\.?)[ \t]*:?$");
 
         private static PitStopSerialStyleInfo MatchProductSerialLabelStyle(
             IReadOnlyList<PitStopPdfTextLine> candidateLines,
@@ -961,7 +1442,12 @@ namespace WindowsFormsApp3.Services
         {
             var candidates = new List<PitStopSerialCounter>();
             if (first.Length != last.Length)
+            {
+                // 支持不补零自然数递增号段（如箱号 1-100 到 100-100、1/50 到 50/50、A1-100 到 A100-100）
+                if (TryParseUnpaddedCounter(first, last, out var unpadded))
+                    candidates.Add(unpadded);
                 return candidates;
+            }
 
             int left = 0;
             while (left < first.Length && first[left] == last[left])
@@ -995,6 +1481,65 @@ namespace WindowsFormsApp3.Services
                 }
             }
             return candidates;
+        }
+
+        private static bool TryParseUnpaddedCounter(string first, string last, out PitStopSerialCounter counter)
+        {
+            counter = null;
+            if (string.IsNullOrEmpty(first) || string.IsNullOrEmpty(last) || first.Length >= last.Length)
+                return false;
+
+            // 先从右侧找共同后缀，并保证后缀不能以数字开头（避免把数字切半）
+            int suffixLen = 0;
+            while (suffixLen < first.Length &&
+                   first[first.Length - 1 - suffixLen] == last[last.Length - 1 - suffixLen])
+            {
+                suffixLen++;
+            }
+            while (suffixLen > 0 && IsDigit(first[first.Length - suffixLen]))
+            {
+                suffixLen--;
+            }
+
+            int firstBodyEnd = first.Length - suffixLen;
+            int lastBodyEnd = last.Length - suffixLen;
+
+            // 从左侧找共同前缀，如果切在数字中间则回退到整段数字起始位置
+            int prefixLen = 0;
+            int maxPrefix = Math.Min(firstBodyEnd, lastBodyEnd);
+            while (prefixLen < maxPrefix && first[prefixLen] == last[prefixLen])
+            {
+                prefixLen++;
+            }
+            while (prefixLen > 0 && IsDigit(first[prefixLen - 1]))
+            {
+                prefixLen--;
+            }
+
+            string firstMid = first.Substring(prefixLen, firstBodyEnd - prefixLen);
+            string lastMid = last.Substring(prefixLen, lastBodyEnd - prefixLen);
+            if (firstMid.Length == 0 || lastMid.Length == 0 || firstMid.Length > 18 || lastMid.Length > 18)
+                return false;
+            if (!firstMid.All(IsDigit) || !lastMid.All(IsDigit))
+                return false;
+            // 不补零自然数不允许带前导零（如 "01" -> "100" 属于补零歧义，交人工确认）
+            if ((firstMid.Length > 1 && firstMid[0] == '0') || (lastMid.Length > 1 && lastMid[0] == '0'))
+                return false;
+
+            if (!long.TryParse(firstMid, NumberStyles.None, CultureInfo.InvariantCulture, out long from) ||
+                !long.TryParse(lastMid, NumberStyles.None, CultureInfo.InvariantCulture, out long to))
+                return false;
+            if (to <= from || to - from >= 100000)
+                return false;
+
+            string prefix = first.Substring(0, prefixLen);
+            string suffix = first.Substring(firstBodyEnd);
+            // 变长纯数字范围必须至少带有固定前缀或后缀（如 "-100"、"/100"、"A"），避免把普通两个孤立数字误认作号段
+            if (prefix.Length == 0 && suffix.Length == 0)
+                return false;
+
+            counter = new PitStopSerialCounter(prefix, suffix, width: 1, from, to, isUnpadded: true);
+            return true;
         }
 
         private static bool IsDigit(char value) => value >= '0' && value <= '9';

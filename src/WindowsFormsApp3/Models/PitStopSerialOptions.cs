@@ -20,6 +20,10 @@ namespace WindowsFormsApp3.Models
         /// false=保存关闭后移动到监控路径（默认）；true=保存关闭后复制到监控路径。
         /// </summary>
         public bool SendToMonitorCopy { get; set; }
+        /// <summary>
+        /// 读取或拖入 PDF 后是否自动将成品正文区首个码标为 C0 M88 Y0 K0 标记色。
+        /// </summary>
+        public bool AutoTagFirstCodeColor { get; set; } = true;
 
         internal PitStopSerialOptions Clone() => new PitStopSerialOptions
         {
@@ -37,7 +41,8 @@ namespace WindowsFormsApp3.Models
             AutoCopy = AutoCopy,
             AutoFillPreflight = AutoFillPreflight,
             IncludeDetectedPrefix = IncludeDetectedPrefix,
-            SendToMonitorCopy = SendToMonitorCopy
+            SendToMonitorCopy = SendToMonitorCopy,
+            AutoTagFirstCodeColor = AutoTagFirstCodeColor
         };
 
         internal bool HasSameActionPreset(PitStopSerialOptions other) =>

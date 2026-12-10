@@ -63,7 +63,7 @@ namespace WindowsFormsApp3.Tests.Forms
         }
 
         [UIFact]
-        public async Task PrefixSwitchAffectsOnlyTheCurrentFileAndNewFilesUseTheSettingsDefault()
+        public async Task PrefixSwitchRemembersLastSelectionAcrossDroppedAndOpenedFiles()
         {
             string plainPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + " 100张.pdf");
             string snPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + " 30张.pdf");
@@ -73,7 +73,7 @@ namespace WindowsFormsApp3.Tests.Forms
             AppSettings.PitStopSerialOptions = new PitStopSerialOptions();
 
             using var view = new PitStopSerialFloatingForm();
-            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options, openDroppedFile: _ => { });
             var preview = Assert.Single(view.Controls.Find("PitStopPreview", true));
             var range = Assert.Single(view.Controls.Find("PitStopSerialRange", true));
             var confirmJob = Assert.Single(view.Controls.Find("PitStopConfirmJob", true));
@@ -103,7 +103,7 @@ namespace WindowsFormsApp3.Tests.Forms
                 Assert.False(prefixSwitch.Visible);
                 Assert.DoesNotContain("S/N:", preview.Text);
 
-                // 2. 原稿带 S/N:：按需显示开关，开启只影响本稿。
+                // 2. 原稿带 S/N:：按需显示开关；点击开启后记住用户选择，下次打开/拖入新稿自动恢复。
                 await presenter.OpenPathAsync(snPath, 1);
                 const string snTemplate = "GNC10082BXII%Page Number;padding=4;offset=5327%V1";
                 Assert.True(prefixSwitch.Visible);
@@ -113,7 +113,7 @@ namespace WindowsFormsApp3.Tests.Forms
 
                 onClick.Invoke(prefixSwitch, new object[] { EventArgs.Empty });
                 Assert.Equal("S/N: 已附带", prefixSwitch.Text);
-                Assert.False(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+                Assert.True(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
                 Assert.Contains("S/N:GNC10082BXII5328V1", range.Text);
                 Assert.Contains("S/N:" + snTemplate, preview.Text);
 
@@ -126,33 +126,30 @@ namespace WindowsFormsApp3.Tests.Forms
                 await presenter.OpenPathAsync(snPath, 1);
                 Assert.Contains("S/N:" + snTemplate, preview.Text);
 
-                // 3. 切到无前缀原稿后隐藏开关；本稿选择不会传给另一份文件。
+                // 3. 切到无前缀原稿后隐藏开关（不会误加前缀），但仍保留上次的开启偏好。
                 await presenter.OpenPathAsync(plainPath, 1);
                 Assert.False(prefixSwitch.Visible);
                 Assert.DoesNotContain("S/N:", preview.Text);
-                Assert.False(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+                Assert.True(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
 
-                // 4. 设置里的默认值用于新稿，并保留原稿字样。
-                presenter.ApplyOptions(new PitStopSerialOptions { IncludeDetectedPrefix = true });
-                await presenter.OpenPathAsync(snDotPath, 1);
+                // 4. 拖入带 S/N.: 的新稿时自动恢复上一次开启的选择，并保留新稿原样前缀字样。
+                await presenter.OpenDroppedAsync(snDotPath);
                 const string snDotTemplate = "GCP10402BXII%Page Number;padding=4;offset=3682%V1";
                 Assert.True(prefixSwitch.Visible);
                 Assert.Equal("S/N.: 已附带", prefixSwitch.Text);
                 Assert.Contains("S/N.:GCP10402BXII3683V1", range.Text);
                 Assert.Contains("S/N.:" + snDotTemplate, preview.Text);
 
-                // 5. 关闭本稿开关不影响默认值。新稿仍按原样附带前缀和末尾空格。
+                // 5. 关闭开关后同步记住关闭状态，再拖入新稿自动恢复为「不附带」。
                 onClick.Invoke(prefixSwitch, new object[] { EventArgs.Empty });
                 Assert.Equal("S/N.: 不附带", prefixSwitch.Text);
-                Assert.True(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
+                Assert.False(AppSettings.PitStopSerialOptions.IncludeDetectedPrefix);
                 Assert.DoesNotContain("S/N.:", preview.Text);
 
-                await presenter.OpenPathAsync(serialNoPath, 1);
+                await presenter.OpenDroppedAsync(serialNoPath);
                 Assert.True(prefixSwitch.Visible);
-                Assert.Equal("Serial No.: 已附带", prefixSwitch.Text);
-                Assert.Contains("Serial No.:", preview.Text);
-                onClick.Invoke(prefixSwitch, new object[] { EventArgs.Empty });
                 Assert.Equal("Serial No.: 不附带", prefixSwitch.Text);
+                Assert.DoesNotContain("Serial No.:", preview.Text);
 
                 using (var timer = new System.Windows.Forms.Timer { Interval = 20 })
                 {
@@ -298,7 +295,21 @@ namespace WindowsFormsApp3.Tests.Forms
                 Assert.Contains("AA%Page Number;padding=4;offset=50%", preview.Text);
                 Assert.True(presenter.CheckLinkedDocumentStillOpen());
 
-                // 2. 未关闭原稿但打开/切换了另一份文件，或用 MyAcroPlugin 另存为新路径 -> 立刻清空旧数据
+                // 1.5 原稿仍在 Acrobat 后台标签页打开，仅切去看了别的 PDF -> 不清空数据，仅锁住填变量并醒目提示防串稿
+                linkedState = AcrobatLinkedDocState.BackgroundTab;
+                Assert.True(presenter.CheckLinkedDocumentStillOpen());
+                Assert.Equal("P1/1", pageTag.Text);
+                Assert.False(paste.Enabled);
+                Assert.Contains("AA%Page Number;padding=4;offset=50%", preview.Text);
+                Assert.Contains("当前已切到其他 PDF", status.Text);
+
+                // 切回原稿后立即自动解锁恢复
+                linkedState = AcrobatLinkedDocState.Active;
+                Assert.True(presenter.CheckLinkedDocumentStillOpen());
+                Assert.True(paste.Enabled);
+                Assert.DoesNotContain("当前已切到其他 PDF", status.Text);
+
+                // 2. 原稿已不在打开列表（关闭并切到另一份，或原生另存为新路径）-> 立刻清空旧数据
                 linkedState = AcrobatLinkedDocState.SwitchedOrSavedAs;
                 Assert.False(presenter.CheckLinkedDocumentStillOpen());
                 Assert.Equal("待读取", pageTag.Text);
@@ -598,7 +609,9 @@ namespace WindowsFormsApp3.Tests.Forms
                 }
 
                 await presenter.OpenDroppedAsync(goodPdf);
-                Assert.Equal(goodPdf, openedPath);
+                Assert.NotNull(openedPath);
+                Assert.True(File.Exists(openedPath));
+                Assert.Equal(Path.GetFileName(goodPdf), Path.GetFileName(openedPath));
 
                 openedPath = null;
                 File.WriteAllText(badPdf, "not a pdf");
@@ -742,6 +755,56 @@ namespace WindowsFormsApp3.Tests.Forms
             Assert.NotNull(form.ReleasedCounter);
             Assert.Equal(5200, form.ReleasedCounter.Count);
             Assert.Equal("GCMS10012BXII10062V1", form.ReleasedCounter.LastCode);
+        }
+
+        [UIFact]
+        public void QuickReleaseFormSwitchesBetweenInstructionAndBodyFirstCodeOptions()
+        {
+            var serial = PitStopSerialParserService.ParseSerial("编辑内容：V20261000001-V20261000045", 4);
+            var instructionCounter = serial.Selected;
+            var bodyCounter = PitStopSerialParserService.BuildCounterFromBodyCode("V2026100001", instructionCounter, 4);
+
+            var request = new PitStopQuickReleaseRequest
+            {
+                Bases = new[] { instructionCounter, bodyCounter },
+                BaseLabels = new[]
+                {
+                    "说明区 · 12位 · V2026100[0001]",
+                    "正文实印 · 11位 · V202610[0001]"
+                },
+                ActiveOutputPrefix = "",
+                CopiesPerNumber = 1,
+                OrderQuantity = null,
+                Variable = "%Page Number%",
+                StartPage = 1,
+                Reason = "流水号歧义：正文实印 V2026100001（11位）≠ 说明首码 V20261000001（12位），请核对并确认放行"
+            };
+
+            using var form = new PitStopQuickReleaseForm(request);
+            form.Show();
+            var firstCodeLabel = Assert.IsType<Label>(Assert.Single(form.Controls.Find("PitStopReleaseFirstCode", true)));
+            var segmentSelect = Assert.IsType<AntdUI.Select>(Assert.Single(form.Controls.Find("PitStopReleaseSegment", true)));
+            var countInput = Assert.IsType<AntdUI.Input>(Assert.Single(form.Controls.Find("PitStopReleaseCountInput", true)));
+            var lastCodeLabel = Assert.IsType<Label>(Assert.Single(form.Controls.Find("PitStopReleaseLastCode", true)));
+            var templateLabel = Assert.IsType<Label>(Assert.Single(form.Controls.Find("PitStopReleaseTemplate", true)));
+            var confirmBtn = Assert.IsType<AntdUI.Button>(Assert.Single(form.Controls.Find("PitStopReleaseConfirm", true)));
+
+            Assert.Equal("45", countInput.Text);
+            Assert.Equal("V20261000001", firstCodeLabel.Text);
+            Assert.Contains("V20261000045", lastCodeLabel.Text);
+            Assert.Contains("V2026100%Page Number;padding=4;offset=0%", templateLabel.Text);
+
+            // 切换到「正文实印」项，首码/止码/变量字段实时同步为 11 位
+            segmentSelect.SelectedIndex = 1;
+            Assert.Equal("V2026100001", firstCodeLabel.Text);
+            Assert.Contains("V2026100045", lastCodeLabel.Text);
+            Assert.Contains("V202610%Page Number;padding=4;offset=0%", templateLabel.Text);
+
+            confirmBtn.PerformClick();
+            Assert.NotNull(form.ReleasedCounter);
+            Assert.Equal("V2026100001", form.ReleasedCounter.FirstCode);
+            Assert.Equal("V2026100045", form.ReleasedCounter.LastCode);
+            Assert.Equal(45, form.ReleasedCounter.Count);
         }
     }
 }

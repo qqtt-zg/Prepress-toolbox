@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.Linq;
 using System.Windows.Forms;
 using WindowsFormsApp3.Models;
 
@@ -11,6 +12,8 @@ namespace WindowsFormsApp3.Forms.Utils
     internal sealed class PitStopQuickReleaseRequest
     {
         public IReadOnlyList<PitStopSerialCounter> Bases { get; set; }
+        /// <summary>可选的候选项显示名称（与 Bases 一一对应，如「说明区」与「正文实印」二选一）。</summary>
+        public IReadOnlyList<string> BaseLabels { get; set; }
         public string ActiveOutputPrefix { get; set; }
         public int CopiesPerNumber { get; set; } = 1;
         public int? OrderQuantity { get; set; }
@@ -84,17 +87,26 @@ namespace WindowsFormsApp3.Forms.Utils
             BackColor = Color.FromArgb(248, 250, 252);
 
             bool hasMultipleBases = _bases.Count > 1;
+            bool hasDistinctFirstCodes = hasMultipleBases &&
+                _bases.Select(b => b.FirstCode).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
             const int formW = 420;
             const int pad = 16;
             const int innerW = formW - pad * 2;
             int y = 14;
 
-            // 原因提示
+            // 原因提示（长提示自动折行完整展示，避免截断关键生产歧义信息）
             if (!string.IsNullOrWhiteSpace(request.Reason))
             {
+                var reasonFont = TrackFont(new Font("Microsoft YaHei UI", 8.5f));
+                int textW = innerW - 16;
+                var measured = TextRenderer.MeasureText(request.Reason, reasonFont, new Size(textW, 0),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                int labelH = Math.Max(18, Math.Min(54, measured.Height + 2));
+                int bannerH = labelH + 10;
+
                 var reasonBanner = new Panel
                 {
-                    Bounds = new Rectangle(pad, y, innerW, 28),
+                    Bounds = new Rectangle(pad, y, innerW, bannerH),
                     BackColor = Color.FromArgb(255, 251, 235)
                 };
                 reasonBanner.Paint += (s, e) =>
@@ -104,15 +116,15 @@ namespace WindowsFormsApp3.Forms.Utils
                 };
                 var reasonLabel = new Label
                 {
+                    Name = "PitStopReleaseReason",
                     Text = request.Reason,
-                    Font = TrackFont(new Font("Microsoft YaHei UI", 8.5f)),
+                    Font = reasonFont,
                     ForeColor = Color.FromArgb(146, 64, 14),
-                    Bounds = new Rectangle(8, 5, innerW - 16, 18),
-                    AutoEllipsis = true
+                    Bounds = new Rectangle(8, 5, textW, labelH)
                 };
                 reasonBanner.Controls.Add(reasonLabel);
                 Controls.Add(reasonBanner);
-                y += 36;
+                y += bannerH + 8;
             }
 
             // 首码展示卡片
@@ -128,7 +140,9 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             firstCard.Controls.Add(new Label
             {
-                Text = "锁定首码（按此首码递增生成）",
+                Text = hasDistinctFirstCodes
+                    ? "确认首码（请在下拉框选择以说明区或正文为准）"
+                    : "锁定首码（按此首码递增生成）",
                 Font = TrackFont(new Font("Microsoft YaHei UI", 8f, FontStyle.Bold)),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 Bounds = new Rectangle(10, 6, innerW - 20, 16)
@@ -145,23 +159,35 @@ namespace WindowsFormsApp3.Forms.Utils
 
             if (hasMultipleBases)
             {
+                int labelW = hasDistinctFirstCodes ? 58 : 48;
                 firstCard.Controls.Add(new Label
                 {
-                    Text = "变化位",
+                    Text = hasDistinctFirstCodes ? "采用首码" : "变化位",
                     Font = TrackFont(new Font("Microsoft YaHei UI", 8.5f)),
                     ForeColor = Color.FromArgb(71, 85, 105),
-                    Bounds = new Rectangle(10, 56, 48, 24),
+                    Bounds = new Rectangle(10, 56, labelW, 24),
                     TextAlign = ContentAlignment.MiddleLeft
                 });
                 _segmentSelect = new AntdUI.Select
                 {
                     Name = "PitStopReleaseSegment",
-                    Bounds = new Rectangle(62, 52, innerW - 72, 30)
+                    Bounds = new Rectangle(14 + labelW, 52, innerW - 24 - labelW, 30)
                 };
-                foreach (var item in _bases)
+                for (int i = 0; i < _bases.Count; i++)
                 {
-                    string highlighted = $"{_outputPrefix}{item.Prefix}[{item.Start.ToString(CultureInfo.InvariantCulture).PadLeft(item.Width, '0')}]{item.Suffix}";
-                    _segmentSelect.Items.Add($"{item.Width} 位 · {highlighted}");
+                    var item = _bases[i];
+                    string customLabel = request.BaseLabels != null && i < request.BaseLabels.Count
+                        ? request.BaseLabels[i]
+                        : null;
+                    if (!string.IsNullOrWhiteSpace(customLabel))
+                    {
+                        _segmentSelect.Items.Add(customLabel);
+                    }
+                    else
+                    {
+                        string highlighted = $"{_outputPrefix}{item.Prefix}[{item.Start.ToString(CultureInfo.InvariantCulture).PadLeft(item.Width, '0')}]{item.Suffix}";
+                        _segmentSelect.Items.Add($"{item.Width} 位 · {highlighted}");
+                    }
                 }
                 _segmentSelect.SelectedIndex = 0;
                 _segmentSelect.SelectedIndexChanged += (_, _) => UpdatePreview();
@@ -387,17 +413,17 @@ namespace WindowsFormsApp3.Forms.Utils
             var withPrefix = string.IsNullOrEmpty(_outputPrefix)
                 ? candidate
                 : new PitStopSerialCounter(_outputPrefix + candidate.Prefix, candidate.Suffix,
-                    candidate.Width, candidate.Start, candidate.End);
+                    candidate.Width, candidate.Start, candidate.End, candidate.IsUnpadded);
 
             _lastCodeValue.Text = "止码：" + withPrefix.LastCode;
             long totalPages = candidate.Count * _copiesPerNumber;
             _pagesValue.Text = _copiesPerNumber > 1
                 ? $"{candidate.Count} 号 × {_copiesPerNumber} 份 = {totalPages} 页"
                 : $"共 {candidate.Count} 页";
-            _templateValue.Text = "字段：" + withPrefix.BuildTemplate(_variable, _startPage);
+            _templateValue.Text = "字段：" + withPrefix.BuildTemplate(_variable, _startPage, allowPageCountToken: _copiesPerNumber <= 1);
 
             int endDigits = candidate.End.ToString(CultureInfo.InvariantCulture).Length;
-            if (endDigits > candidate.Width)
+            if (!candidate.IsUnpadded && endDigits > candidate.Width)
             {
                 _carryHint.Text = $"注意：止码数字 {candidate.End} 将进位至 {endDigits} 位，请留意成品排版宽度。";
                 _carryHint.Visible = true;

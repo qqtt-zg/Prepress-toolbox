@@ -37,8 +37,31 @@ namespace WindowsFormsApp3.Services
     internal enum AcrobatLinkedDocState
     {
         Active,
+        /// <summary>Acrobat 当前前台已切到其他标签页，但原已读文档仍在后台标签页保持打开。</summary>
+        BackgroundTab,
         Closed,
         SwitchedOrSavedAs
+    }
+
+    internal enum ExternalDocumentBridgeState
+    {
+        Unavailable,
+        NoAcrobatProcess,
+        OpenActive,
+        OtherDocActive,
+        NoActiveDoc
+    }
+
+    internal readonly struct ExternalDocumentBridgeCheck
+    {
+        public ExternalDocumentBridgeCheck(ExternalDocumentBridgeState state, string activeFilePath = null)
+        {
+            State = state;
+            ActiveFilePath = activeFilePath;
+        }
+
+        public ExternalDocumentBridgeState State { get; }
+        public string ActiveFilePath { get; }
     }
 
     internal sealed class AcrobatActiveFileResolver
@@ -316,7 +339,10 @@ namespace WindowsFormsApp3.Services
             return matches.Count == 1 ? matches.ToArray() : Array.Empty<IntPtr>();
         }
 
-        internal AcrobatLinkedDocState CheckLinkedDocumentState(AcrobatActiveDocState linked, IntPtr[] trackedViews)
+        internal AcrobatLinkedDocState CheckLinkedDocumentState(
+            AcrobatActiveDocState linked,
+            IntPtr[] trackedViews,
+            Func<string, bool?> isDocumentOpenInAcrobat = null)
         {
             if (linked == null)
                 return AcrobatLinkedDocState.Active;
@@ -324,7 +350,7 @@ namespace WindowsFormsApp3.Services
             if (!IsAcrobatProcessAlive(linked))
                 return AcrobatLinkedDocState.Closed;
 
-            // 先核对插件最新会话快照：未关闭原稿但切到/新打开另一份 PDF，或通过 MyAcroPlugin 另存到其他路径时，
+            // 先核对插件最新会话快照：未关闭原稿但切到/新打开另一份 PDF，或原生另存到其他路径时，
             // 快照路径会立即变为新路径；若所有文档均关闭，HasActiveDoc 会变为 false。
             var snapshot = ReadSessionSnapshot(linked);
             if (snapshot != null && snapshot.Seq >= linked.Seq)
@@ -335,7 +361,26 @@ namespace WindowsFormsApp3.Services
                 if (IsFullPdfPath(linked.NormalizedFilePath) &&
                     (!IsFullPdfPath(snapshot.NormalizedFilePath) ||
                      !string.Equals(snapshot.NormalizedFilePath, linked.NormalizedFilePath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    // 若原文档仍在 Acrobat 后台标签页打开，仅进入「切走暂挂」防串稿，不误清空已读信息
+                    bool? stillOpen = isDocumentOpenInAcrobat?.Invoke(linked.NormalizedFilePath);
+                    if (stillOpen == true)
+                        return AcrobatLinkedDocState.BackgroundTab;
+
+                    if (!stillOpen.HasValue && trackedViews != null && trackedViews.Length > 0)
+                    {
+                        string linkedName = Path.GetFileName(linked.NormalizedFilePath);
+                        string activeName = string.IsNullOrWhiteSpace(snapshot.NormalizedFilePath)
+                            ? null
+                            : Path.GetFileName(snapshot.NormalizedFilePath);
+                        bool sameFileName = !string.IsNullOrEmpty(linkedName) &&
+                            string.Equals(linkedName, activeName, StringComparison.OrdinalIgnoreCase);
+                        if (!sameFileName && trackedViews.Any(handle => IsDocumentView(handle, linked.AcrobatPid, linkedName)))
+                            return AcrobatLinkedDocState.BackgroundTab;
+                    }
+
                     return AcrobatLinkedDocState.SwitchedOrSavedAs;
+                }
             }
 
             if (trackedViews != null && trackedViews.Length > 0)
@@ -350,6 +395,149 @@ namespace WindowsFormsApp3.Services
 
         internal bool IsLinkedDocumentClosed(AcrobatActiveDocState linked, IntPtr[] trackedViews) =>
             CheckLinkedDocumentState(linked, trackedViews) != AcrobatLinkedDocState.Active;
+
+        /// <summary>
+        /// 免 COM 查询指定 PDF（如标色工作副本）在当前运行中的 Adobe Acrobat 里的实时打开状态：
+        /// 直接读取 MyAcroPlugin.api 写入的会话快照，毫秒级返回且绝不因 Acrobat 模态弹窗而阻塞卡死。
+        /// </summary>
+        internal ExternalDocumentBridgeCheck CheckExternalDocumentState(string targetPath)
+        {
+            string normalizedTarget = NormalizePdfPath(targetPath);
+            var liveProcesses = GetRunningAcrobatProcesses();
+            if (liveProcesses.Count == 0)
+                return new ExternalDocumentBridgeCheck(ExternalDocumentBridgeState.NoAcrobatProcess);
+
+            if (string.IsNullOrEmpty(_directory) || !Directory.Exists(_directory))
+                return new ExternalDocumentBridgeCheck(ExternalDocumentBridgeState.Unavailable);
+
+            bool foundAnySnapshot = false;
+            string otherActivePath = null;
+
+            foreach (var proc in liveProcesses)
+            {
+                AcrobatActiveDocState latest = null;
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(_directory, $"acrobat_active_doc.{proc.Pid}.*.json"))
+                    {
+                        var state = TryRead(file);
+                        if (state == null || state.AcrobatPid != proc.Pid)
+                            continue;
+                        if (proc.StartUtc.HasValue && !MatchesProcess(state, proc.Pid, proc.StartUtc.Value))
+                            continue;
+                        if (latest == null || state.Seq > latest.Seq)
+                            latest = state;
+                    }
+                }
+                catch { }
+
+                if (latest == null)
+                    continue;
+
+                foundAnySnapshot = true;
+                if (latest.HasActiveDoc)
+                {
+                    string activePath = latest.NormalizedFilePath;
+                    if (!string.IsNullOrEmpty(normalizedTarget) &&
+                        !string.IsNullOrEmpty(activePath) &&
+                        string.Equals(activePath, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new ExternalDocumentBridgeCheck(ExternalDocumentBridgeState.OpenActive, activePath);
+                    }
+
+                    otherActivePath ??= activePath;
+                }
+            }
+
+            if (!foundAnySnapshot)
+                return new ExternalDocumentBridgeCheck(ExternalDocumentBridgeState.Unavailable);
+
+            return otherActivePath != null
+                ? new ExternalDocumentBridgeCheck(ExternalDocumentBridgeState.OtherDocActive, otherActivePath)
+                : new ExternalDocumentBridgeCheck(ExternalDocumentBridgeState.NoActiveDoc);
+        }
+
+        /// <summary>
+        /// 纯 Win32 轻量检查所有运行中的 Acrobat 进程中是否存在指定 PDF 文件名对应的文档视图窗口（AVL_AVView）。
+        /// </summary>
+        internal bool HasAnyAcrobatDocumentView(string pdfPath)
+        {
+            if (string.IsNullOrWhiteSpace(pdfPath))
+                return false;
+            string fileName = Path.GetFileName(pdfPath);
+            if (string.IsNullOrWhiteSpace(fileName))
+                return false;
+
+            var livePids = new HashSet<int>(GetRunningAcrobatProcesses().Select(p => p.Pid));
+            if (livePids.Count == 0)
+                return false;
+
+            bool found = false;
+            EnumWindows((window, _) =>
+            {
+                if (found)
+                    return false;
+                if (GetWindowThreadProcessId(window, out int windowPid) == 0 || !livePids.Contains(windowPid))
+                    return true;
+                if (IsDocumentView(window, windowPid, fileName))
+                {
+                    found = true;
+                    return false;
+                }
+                if (GetWindowClass(window) == "AcrobatSDIWindow")
+                {
+                    EnumChildWindows(window, (child, __) =>
+                    {
+                        if (IsDocumentView(child, windowPid, fileName))
+                        {
+                            found = true;
+                            return false;
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+                }
+                return !found;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        private static List<(int Pid, DateTime? StartUtc)> GetRunningAcrobatProcesses()
+        {
+            var result = new List<(int Pid, DateTime? StartUtc)>();
+            foreach (string processName in new[] { "Acrobat", "AcroRd32" })
+            {
+                Process[] processes = null;
+                try
+                {
+                    processes = Process.GetProcessesByName(processName);
+                    foreach (var process in processes)
+                    {
+                        try
+                        {
+                            if (process.HasExited)
+                                continue;
+                            DateTime? startUtc = null;
+                            try { startUtc = process.StartTime.ToUniversalTime(); }
+                            catch (System.ComponentModel.Win32Exception) { }
+                            result.Add((process.Id, startUtc));
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (processes != null)
+                    {
+                        foreach (var proc in processes)
+                        {
+                            try { proc.Dispose(); } catch { }
+                        }
+                    }
+                }
+            }
+            return result;
+        }
 
         private static bool IsDocumentView(IntPtr window, int pid, string fileName) =>
             window != IntPtr.Zero && IsWindow(window) &&

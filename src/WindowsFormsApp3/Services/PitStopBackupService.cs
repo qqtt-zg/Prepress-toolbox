@@ -196,6 +196,134 @@ namespace WindowsFormsApp3.Services
         }
 
         /// <summary>
+        /// 在备份目录下创建与原文件完全同名的「标色工作副本」路径（独立会话子目录防重名，保持原文件名供 Acrobat 打开和送监控）。
+        /// </summary>
+        internal string CreateTaggedWorkingCopyPath(string sourcePath)
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath))
+                return null;
+
+            Directory.CreateDirectory(_backupDirectory);
+            CleanupStaleBackups(TimeSpan.FromHours(24));
+
+            string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+            string shortId = Guid.NewGuid().ToString("N").Substring(0, 6);
+            string workDir = Path.Combine(_backupDirectory, "TaggedWork", $"{stamp}_{shortId}");
+            Directory.CreateDirectory(workDir);
+
+            string fileName = Path.GetFileName(sourcePath);
+            if (string.IsNullOrWhiteSpace(fileName))
+                fileName = "document.pdf";
+            return Path.Combine(workDir, fileName);
+        }
+
+        /// <summary>
+        /// 清理备份目录中的标色工作副本及其空会话子目录；若正被外部程序占用则安全跳过，留待下次清理。
+        /// </summary>
+        internal bool DeleteTaggedWorkingCopy(string workingCopyPath)
+        {
+            if (string.IsNullOrWhiteSpace(workingCopyPath))
+                return false;
+
+            bool deleted = DeleteBackup(workingCopyPath);
+            try
+            {
+                string dir = Path.GetDirectoryName(workingCopyPath);
+                string workRoot = Path.Combine(_backupDirectory, "TaggedWork");
+                if (!string.IsNullOrEmpty(dir) &&
+                    dir.StartsWith(workRoot, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(dir) &&
+                    !Directory.EnumerateFileSystemEntries(dir).Any())
+                {
+                    Directory.Delete(dir, false);
+                }
+            }
+            catch { }
+            return deleted;
+        }
+
+        /// <summary>
+        /// 以共享只读流读取源 PDF（即使正被 Acrobat 打开也能读取）并原子覆盖替换到目标路径。
+        /// </summary>
+        internal static bool TryCopyFileOverwriteWithRetry(string sourcePath, string destinationPath, out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            {
+                errorMessage = "源工作副本不存在。";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(destinationPath))
+            {
+                errorMessage = "原目录目标路径无效。";
+                return false;
+            }
+
+            string destDir = Path.GetDirectoryName(destinationPath);
+            if (!string.IsNullOrEmpty(destDir))
+                Directory.CreateDirectory(destDir);
+
+            string tempPath = Path.Combine(destDir ?? Path.GetTempPath(),
+                $".{Path.GetFileNameWithoutExtension(destinationPath)}.sync.{Guid.NewGuid():N}.tmp.pdf");
+
+            Exception lastError = null;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete))
+                    using (var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        input.CopyTo(output);
+                        output.Flush(true);
+                    }
+
+                    if (File.Exists(destinationPath))
+                    {
+                        try
+                        {
+                            File.Replace(tempPath, destinationPath, null, ignoreMetadataErrors: true);
+                        }
+                        catch (Exception ex) when (ex is PlatformNotSupportedException || ex is IOException)
+                        {
+                            File.Copy(tempPath, destinationPath, overwrite: true);
+                            TryDeleteTempQuietly(tempPath);
+                        }
+                    }
+                    else
+                    {
+                        File.Move(tempPath, destinationPath);
+                    }
+
+                    return true;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    lastError = ex;
+                    TryDeleteTempQuietly(tempPath);
+                    if (attempt < 3)
+                        System.Threading.Thread.Sleep(80 * (attempt + 1));
+                }
+            }
+
+            errorMessage = lastError?.Message ?? "同步覆盖回原目录失败。";
+            return false;
+        }
+
+        private static void TryDeleteTempQuietly(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return;
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch { }
+        }
+
+        /// <summary>
         /// 清理超过保留时长的历史孤儿备份（如上次程序异常退出遗留）。
         /// </summary>
         internal void CleanupStaleBackups(TimeSpan maxAge)
@@ -213,6 +341,28 @@ namespace WindowsFormsApp3.Services
                             File.Delete(file);
                     }
                     catch { }
+                }
+
+                string workRoot = Path.Combine(_backupDirectory, "TaggedWork");
+                if (Directory.Exists(workRoot))
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(workRoot))
+                    {
+                        try
+                        {
+                            foreach (string file in Directory.EnumerateFiles(dir, "*.pdf"))
+                            {
+                                if (File.GetLastWriteTimeUtc(file) < thresholdUtc)
+                                    File.Delete(file);
+                            }
+                            if (!Directory.EnumerateFileSystemEntries(dir).Any() &&
+                                Directory.GetLastWriteTimeUtc(dir) < thresholdUtc)
+                            {
+                                Directory.Delete(dir, false);
+                            }
+                        }
+                        catch { }
+                    }
                 }
             }
             catch { }

@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.17
-AppVerName=大诚重命名工具 v2.8.17
+AppVersion=2.8.26
+AppVerName=大诚重命名工具 v2.8.26
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.17 更新内容：PitStop 流水号助手新增卡片右上角「确认放行」（按首码输入数量放行并同步推算止码与验收页数）、底部收尾行「保存关闭 → 移动/复制至监控」，并修复 64 位 Acrobat DC COM 自动保存/关闭附着与落盘复核竞态问题。
+AppComments=V2.8.26 更新内容：PitStop 助手修复点号分隔 S.N: 前缀被误当干扰字段丢弃的问题；强化一式两份总页数严格验收（按号数×份数核对，仅生成单份页数即拦截保存并移动并提示页数不符）；新增多页成品无号段时按文件名张数兜底核对；点击保存并移动时清理旧提醒窗确保每次异常必弹最新提示。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.17_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.26_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

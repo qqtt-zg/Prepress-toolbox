@@ -226,7 +226,7 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [UIFact]
-        public async Task SavedPagesMayUseOnePagePerCodeOrOnePagePerCopy()
+        public async Task SavedPagesMustMatchTotalCopiesUnlessManuallyOverridden()
         {
             string original = TempPdf();
             string replacement = TempPdf();
@@ -249,7 +249,7 @@ namespace WindowsFormsApp3.Tests.Services
                 type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
                 string Details() => (string)type.GetMethod("GetSavedPageCountDetails", flags)
                     .Invoke(presenter, new object[] { null });
-                Assert.Contains("允许 60 或 120 页", Details());
+                Assert.Contains("预期 120 页（60 号 × 2 份）", Details());
 
                 async Task SaveAsync(int pages, string firstText = "AA0001", string lastText = "AA0060")
                 {
@@ -262,23 +262,33 @@ namespace WindowsFormsApp3.Tests.Services
                 await SaveAsync(120);
                 Assert.Equal("核对通过", view.LastFinishedSizeLabel);
                 Assert.Empty(alerts);
-                Assert.Contains("每号 2 页", Details());
+                Assert.Contains("一致", Details());
                 await presenter.OpenPathAsync(original, 1);
-                Assert.Contains("每号 2 页", Details());
+                Assert.Contains("一致", Details());
 
+                // 一式两份仅保存 60 页（每号 1 页）时，必须报页数不符并提醒
                 await SaveAsync(60);
-                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
-                Assert.Empty(alerts);
+                Assert.Equal("页数不符", view.LastFinishedSizeLabel);
+                Assert.Single(alerts);
+                Assert.Contains("少 60 页", Details());
                 Assert.Contains("每号 1 页", Details());
 
                 await SaveAsync(119);
                 Assert.Equal("页数不符", view.LastFinishedSizeLabel);
-                Assert.Single(alerts);
+                Assert.Equal(2, alerts.Count);
+                Assert.Contains("少 1 页", Details());
+
+                // 人工显式覆盖目标页数为 60 页后，允许放行 60 页
+                type.GetField("_manualTargetPages", flags).SetValue(presenter, 60);
+                await SaveAsync(60);
+                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
+                Assert.Equal(2, alerts.Count);
+                Assert.Contains("预期 60 页（手动）", Details());
 
                 type.GetField("_manualTargetPages", flags).SetValue(presenter, 120);
                 await SaveAsync(60);
                 Assert.Equal("页数不符", view.LastFinishedSizeLabel);
-                Assert.Equal(2, alerts.Count);
+                Assert.Equal(3, alerts.Count);
                 Assert.Contains("预期 120 页（手动）", Details());
             }
             finally

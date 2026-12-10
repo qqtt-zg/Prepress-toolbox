@@ -33,6 +33,8 @@ namespace WindowsFormsApp3.Services
         public long? Offset { get; set; }
         public string FontSizePt { get; set; }
         public string FontName { get; set; }
+        public string FinishedWidthMm { get; set; }
+        public string FinishedHeightMm { get; set; }
     }
 
     internal sealed class PitStopSmartPreflightFillResult
@@ -66,7 +68,17 @@ namespace WindowsFormsApp3.Services
 
         private static readonly HashSet<string> FontSizeAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "字号", "字体大小", "文字大小", "fontsize"
+            "字号", "字体大小", "文字大小", "文本大小", "fontsize", "textsize"
+        };
+
+        private static readonly HashSet<string> FinishedWidthAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "成品宽度", "成品宽", "finishedwidth", "trimwidth"
+        };
+
+        private static readonly HashSet<string> FinishedHeightAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "成品高度", "成品高", "finishedheight", "trimheight"
         };
 
         private static readonly HashSet<string> FontNameAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -106,33 +118,76 @@ namespace WindowsFormsApp3.Services
             return label.Trim().TrimEnd(':', '：').Trim();
         }
 
+        private readonly struct ResolvedVariableValue
+        {
+            public ResolvedVariableValue(string text, bool isNumeric = false, string numericText = null, string unitSuffix = null)
+            {
+                Text = text;
+                IsNumeric = isNumeric;
+                NumericText = numericText;
+                UnitSuffix = unitSuffix;
+            }
+
+            public string Text { get; }
+            public bool IsNumeric { get; }
+            public string NumericText { get; }
+            public string UnitSuffix { get; }
+            public bool HasValue => !string.IsNullOrEmpty(Text);
+        }
+
         internal static string ResolveValueForVariable(string variableLabel, PitStopSmartPreflightValues values)
         {
+            var resolved = ResolveVariable(variableLabel, values);
+            return resolved.HasValue ? resolved.Text : null;
+        }
+
+        private static ResolvedVariableValue ResolveVariable(string variableLabel, PitStopSmartPreflightValues values)
+        {
             if (values == null)
-                return null;
+                return default;
             string key = NormalizeVariableName(variableLabel);
             if (key.Length == 0)
-                return null;
+                return default;
 
             if (TemplateAliases.Contains(key))
-                return values.TemplateText;
+                return new ResolvedVariableValue(values.TemplateText);
             if (PageCountAliases.Contains(key))
-                return values.PageCount?.ToString(CultureInfo.InvariantCulture);
+                return NumericOnly(values.PageCount?.ToString(CultureInfo.InvariantCulture));
             if (TotalPiecesAliases.Contains(key))
-                return values.TotalPieces?.ToString(CultureInfo.InvariantCulture);
+                return NumericOnly(values.TotalPieces?.ToString(CultureInfo.InvariantCulture));
             if (FontSizeAliases.Contains(key))
-                return values.FontSizePt;
+                return NumericOnly(values.FontSizePt?.Trim());
+            if (FinishedWidthAliases.Contains(key))
+                return NumericWithUnit(values.FinishedWidthMm, "mm");
+            if (FinishedHeightAliases.Contains(key))
+                return NumericWithUnit(values.FinishedHeightMm, "mm");
             if (FontNameAliases.Contains(key))
-                return values.FontName;
+                return new ResolvedVariableValue(values.FontName);
             if (FirstCodeAliases.Contains(key))
-                return values.FirstCode;
+                return new ResolvedVariableValue(values.FirstCode);
             if (LastCodeAliases.Contains(key))
-                return values.LastCode;
+                return new ResolvedVariableValue(values.LastCode);
             if (OffsetAliases.Contains(key))
-                return values.Offset?.ToString(CultureInfo.InvariantCulture);
+                return NumericOnly(values.Offset?.ToString(CultureInfo.InvariantCulture));
             if (WidthAliases.Contains(key))
-                return values.Width?.ToString(CultureInfo.InvariantCulture);
-            return null;
+                return NumericOnly(values.Width?.ToString(CultureInfo.InvariantCulture));
+            return default;
+        }
+
+        private static ResolvedVariableValue NumericOnly(string numeric)
+        {
+            if (string.IsNullOrWhiteSpace(numeric))
+                return default;
+            string trimmed = numeric.Trim();
+            return new ResolvedVariableValue(trimmed, isNumeric: true, numericText: trimmed);
+        }
+
+        private static ResolvedVariableValue NumericWithUnit(string numeric, string unitSuffix)
+        {
+            if (string.IsNullOrWhiteSpace(numeric))
+                return default;
+            string trimmed = numeric.Trim();
+            return new ResolvedVariableValue($"{trimmed} {unitSuffix}", isNumeric: true, numericText: trimmed, unitSuffix: unitSuffix);
         }
 
         internal static IntPtr TryFindActiveVariableDialog(int? preferredAcrobatPid)
@@ -282,8 +337,8 @@ namespace WindowsFormsApp3.Services
             foreach (var label in labels.OrderBy(item => item.Bounds.Top))
             {
                 token.ThrowIfCancellationRequested();
-                string targetValue = ResolveValueForVariable(label.Name, values);
-                if (string.IsNullOrEmpty(targetValue))
+                var targetValue = ResolveVariable(label.Name, values);
+                if (!targetValue.HasValue)
                     continue;
 
                 int matchedIndex = FindBestInputIndex(label.Bounds, inputRects, usedInputs);
@@ -352,6 +407,133 @@ namespace WindowsFormsApp3.Services
             return !char.IsDigit(next) && next != '.' && next != ',';
         }
 
+        private const double MmPerPoint = 25.4 / 72.0;
+        private const double PointsPerMm = 72.0 / 25.4;
+
+        internal static bool TryParseObservedNumeric(string observed, out double value, out string unit)
+        {
+            value = 0;
+            unit = "";
+            if (string.IsNullOrWhiteSpace(observed))
+                return false;
+
+            string trimmed = observed.Trim();
+            int index = 0;
+            if (index < trimmed.Length && (trimmed[index] == '+' || trimmed[index] == '-'))
+                index++;
+            bool hasDigit = false;
+            bool hasDot = false;
+            while (index < trimmed.Length)
+            {
+                char ch = trimmed[index];
+                if (char.IsDigit(ch))
+                {
+                    hasDigit = true;
+                    index++;
+                }
+                else if (ch == '.' && !hasDot)
+                {
+                    hasDot = true;
+                    index++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (!hasDigit)
+                return false;
+
+            string numberPart = trimmed.Substring(0, index);
+            if (!double.TryParse(numberPart, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+                return false;
+
+            unit = trimmed.Substring(index).Trim();
+            return true;
+        }
+
+        /// <summary>
+        /// 当向 PitStop 长度输入框写入毫米数值（如 65）后，若 PitStop 将该数值按内部 PDF 点（pt）解析并换算显示为
+        /// 65 × (25.4/72) ≈ 22.9306 mm，则自动计算出对应的 pt 补偿值（65 × 72/25.4 ≈ 184.252），写入后 PitStop 即精确显示 65 mm。
+        /// </summary>
+        internal static string TryComputePtCompensatedInput(string observed, string expectedMmText, string expectedUnit)
+        {
+            if (!string.Equals(expectedUnit, "mm", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (!double.TryParse(expectedMmText?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double targetMm) ||
+                targetMm <= 0)
+                return null;
+            if (!TryParseObservedNumeric(observed, out double observedVal, out string observedUnit))
+                return null;
+            if (!string.IsNullOrEmpty(observedUnit) &&
+                !string.Equals(observedUnit, "mm", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            double interpretedAsPtInMm = targetMm * MmPerPoint;
+            if (Math.Abs(observedVal - interpretedAsPtInMm) <= Math.Max(0.05, interpretedAsPtInMm * 0.01))
+            {
+                double ptValue = targetMm * PointsPerMm;
+                return ptValue.ToString("0.####", CultureInfo.InvariantCulture);
+            }
+            return null;
+        }
+
+        internal static bool MatchesWrittenNumericValue(string observed, string expectedNumeric, string expectedUnit, bool requireUnit)
+        {
+            if (string.IsNullOrWhiteSpace(expectedNumeric))
+                return false;
+            if (!double.TryParse(expectedNumeric.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double expectedValue))
+                return false;
+            if (!TryParseObservedNumeric(observed, out double observedValue, out string unitPart))
+                return false;
+            if (Math.Abs(observedValue - expectedValue) >= 0.02)
+                return false;
+
+            if (!string.IsNullOrEmpty(expectedUnit))
+            {
+                if (unitPart.Length == 0)
+                    return !requireUnit;
+                return string.Equals(unitPart, expectedUnit, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (unitPart.Length == 0)
+                return true;
+            // 无强制单位时允许控件自动保留单位后缀（如 "pt"），但不能紧跟逗号/数字等歧义字符。
+            return char.IsLetter(unitPart[0]);
+        }
+
+        internal static IReadOnlyList<(string Value, bool RequireUnit)> BuildWriteCandidates(string existingValue,
+            string text, bool isNumeric, string numericText, string unitSuffix)
+        {
+            if (!isNumeric || string.IsNullOrWhiteSpace(numericText))
+                return new[] { (text, false) };
+
+            string cleanNumeric = numericText.Trim();
+            if (!string.IsNullOrWhiteSpace(unitSuffix))
+            {
+                // 长度类变量优先按带单位格式写入（如 "80 mm"），避免受 PitStop 默认单位影响；
+                // 若控件仅接受纯数字（如特定 SpinBox），再自动回退写入纯数字。
+                return new[]
+                {
+                    ($"{cleanNumeric} {unitSuffix.Trim()}", true),
+                    (cleanNumeric, false)
+                };
+            }
+
+            string existingTrimmed = existingValue?.Trim() ?? "";
+            if (existingTrimmed.EndsWith("pt", StringComparison.OrdinalIgnoreCase))
+            {
+                return new[]
+                {
+                    ($"{cleanNumeric} pt", false),
+                    (cleanNumeric, false)
+                };
+            }
+
+            return new[] { (cleanNumeric, false) };
+        }
+
         internal static int FindBestInputIndex(Rect labelBounds, IReadOnlyList<Rect> inputBounds, HashSet<int> usedIndices)
         {
             double labelCenterY = (labelBounds.Top + labelBounds.Bottom) / 2.0;
@@ -406,7 +588,7 @@ namespace WindowsFormsApp3.Services
             catch (InvalidOperationException) { return false; }
         }
 
-        private static WriteInputOutcome TryWriteInput(AutomationElement element, string value, bool isSpinner,
+        private static WriteInputOutcome TryWriteInput(AutomationElement element, ResolvedVariableValue target, bool isSpinner,
             Func<bool> isCurrent, CancellationToken token)
         {
             try
@@ -417,18 +599,48 @@ namespace WindowsFormsApp3.Services
                     if (vp.Current.IsReadOnly)
                         return WriteInputOutcome.Failed;
 
-                    if (!isCurrent())
-                        return WriteInputOutcome.TargetChanged;
-                    token.ThrowIfCancellationRequested();
-                    vp.SetValue(value);
-                    Thread.Sleep(30);
-                    string observed = vp.Current.Value ?? "";
-                    return MatchesWrittenValue(observed, value, isSpinner)
-                        ? WriteInputOutcome.Written
-                        : WriteInputOutcome.Failed;
+                    string existing = vp.Current.Value ?? "";
+                    var candidates = BuildWriteCandidates(existing, target.Text, target.IsNumeric, target.NumericText, target.UnitSuffix);
+                    bool triedPtCompensation = false;
+                    foreach (var attempt in candidates)
+                    {
+                        if (!isCurrent())
+                            return WriteInputOutcome.TargetChanged;
+                        token.ThrowIfCancellationRequested();
+                        vp.SetValue(attempt.Value);
+                        Thread.Sleep(30);
+                        string observed = vp.Current.Value ?? "";
+                        bool matched = target.IsNumeric
+                            ? MatchesWrittenNumericValue(observed, target.NumericText, target.UnitSuffix, attempt.RequireUnit)
+                            : MatchesWrittenValue(observed, attempt.Value, isSpinner);
+                        if (matched)
+                            return WriteInputOutcome.Written;
+
+                        // PitStop 长度变量框（如成品宽度/高度）经 UIA ValuePattern 传入数值时，可能按内部 PDF 点（pt）解析，
+                        // 导致 65 mm 被显示成 22.9306 mm；检测到该换算特征时立刻改写对应的 pt 数值并复验显示值为 65 mm。
+                        if (target.IsNumeric && !triedPtCompensation)
+                        {
+                            string ptCompensated = TryComputePtCompensatedInput(observed, target.NumericText, target.UnitSuffix);
+                            if (!string.IsNullOrEmpty(ptCompensated))
+                            {
+                                triedPtCompensation = true;
+                                if (!isCurrent())
+                                    return WriteInputOutcome.TargetChanged;
+                                token.ThrowIfCancellationRequested();
+                                vp.SetValue(ptCompensated);
+                                Thread.Sleep(30);
+                                string observedAfterPt = vp.Current.Value ?? "";
+                                if (MatchesWrittenNumericValue(observedAfterPt, target.NumericText, target.UnitSuffix, requireUnit: false))
+                                    return WriteInputOutcome.Written;
+                            }
+                        }
+                    }
+
+                    return WriteInputOutcome.Failed;
                 }
 
-                if (isSpinner && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double numeric) &&
+                string numericSource = target.IsNumeric ? target.NumericText : target.Text;
+                if (isSpinner && double.TryParse(numericSource, NumberStyles.Float, CultureInfo.InvariantCulture, out double numeric) &&
                     element.TryGetCurrentPattern(RangeValuePattern.Pattern, out object rangePattern))
                 {
                     var rvp = (RangeValuePattern)rangePattern;
@@ -440,9 +652,23 @@ namespace WindowsFormsApp3.Services
                     token.ThrowIfCancellationRequested();
                     rvp.SetValue(numeric);
                     Thread.Sleep(30);
-                    return Math.Abs(rvp.Current.Value - numeric) < 0.001
-                        ? WriteInputOutcome.Written
-                        : WriteInputOutcome.Failed;
+                    double observedRange = rvp.Current.Value;
+                    if (Math.Abs(observedRange - numeric) < 0.02)
+                        return WriteInputOutcome.Written;
+
+                    if (string.Equals(target.UnitSuffix, "mm", StringComparison.OrdinalIgnoreCase) &&
+                        Math.Abs(observedRange - numeric * MmPerPoint) <= Math.Max(0.05, numeric * MmPerPoint * 0.01))
+                    {
+                        if (!isCurrent())
+                            return WriteInputOutcome.TargetChanged;
+                        token.ThrowIfCancellationRequested();
+                        rvp.SetValue(numeric * PointsPerMm);
+                        Thread.Sleep(30);
+                        return Math.Abs(rvp.Current.Value - numeric) < 0.02
+                            ? WriteInputOutcome.Written
+                            : WriteInputOutcome.Failed;
+                    }
+                    return WriteInputOutcome.Failed;
                 }
 
                 return WriteInputOutcome.Failed;

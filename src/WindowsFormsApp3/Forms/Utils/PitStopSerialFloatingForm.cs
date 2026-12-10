@@ -11,7 +11,7 @@ namespace WindowsFormsApp3.Forms.Utils
     internal enum PitStopHelperCommand
     {
         ReadAcrobat, CaptureOcr, Open, PreviousPage, NextPage, Regions, ConfirmJob, QuickRelease, Settings, CopyFirst, CopyTemplate, CopyPo,
-        PasteFirst, ToggleSerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy
+        PasteFirst, ToggleSerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy, ToggleAutoTagColor, RecolorFirstCode
     }
 
     internal sealed class PitStopFloatingDisplayModel
@@ -64,6 +64,14 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private readonly SerialRangeCard _rangeCard;
 
+        private readonly Panel _autoTagRow;
+        private readonly AutoTagCheckButton _autoTagToggle;
+        private readonly CrispFlatButton _recolorButton;
+        private bool _autoTagColorEnabled = true;
+        private bool _firstCodeTagged;
+        private bool _firstCodeColorBusy;
+        private bool _canRecolorFirstCode;
+
         private readonly Panel _primaryRow;
         private readonly Button _readButton;
         private readonly Button _pasteFirst;
@@ -105,6 +113,10 @@ namespace WindowsFormsApp3.Forms.Utils
         private bool _hasPdfPage;
         private bool _canQuickRelease;
         private bool _isManuallyReleased;
+        private bool _pausedOnOtherTab;
+        private bool _baseCanPasteFirst;
+        private string _baseStatusText = "";
+        private Color _baseStatusColor = Color.FromArgb(71, 84, 103);
         private bool _isDragHovering;
         private readonly Timer _topMostWatchdog;
 
@@ -241,6 +253,36 @@ namespace WindowsFormsApp3.Forms.Utils
                 Name = "PitStopSerialRange"
             };
 
+            // 3.5 首码自动标色行（方案 C：左侧勾选开关 + 右侧手动标色/重标小按钮）
+            _autoTagRow = new Panel { Name = "PitStopAutoTagRow", BackColor = Color.FromArgb(253, 242, 248) };
+            _autoTagRow.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(251, 207, 232)))
+                    e.Graphics.DrawRectangle(pen, 0, 0, _autoTagRow.Width - 1, _autoTagRow.Height - 1);
+            };
+            _autoTagToggle = new AutoTagCheckButton(_uiSmallBoldFont, () => Command?.Invoke(PitStopHelperCommand.ToggleAutoTagColor))
+            {
+                Name = "PitStopAutoTagToggle"
+            };
+            _tips.SetToolTip(_autoTagToggle, "开启后，每次「读当前页」或拖入 PDF 将自动把成品正文区首个码标为专色 PitStop（备用显示色 C0 M88 Y0 K0，不受文件 ICC 影响）");
+            _recolorButton = new CrispFlatButton
+            {
+                Name = "PitStopRecolorFirstCode",
+                Text = "标色",
+                Font = _uiSmallBoldFont,
+                FlatStyle = FlatStyle.Flat,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                UseVisualStyleBackColor = false,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+                Enabled = false
+            };
+            _recolorButton.FlatAppearance.BorderSize = 1;
+            _recolorButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.RecolorFirstCode);
+            _autoTagRow.Controls.AddRange(new Control[] { _autoTagToggle, _recolorButton });
+            ApplyFirstCodeColorVisuals();
+
             // 4. 主操作按钮行（去掉「选PDF」改由拖入文件触发并自动打开，4 按钮更宽敞易点）
             _primaryRow = new Panel { BackColor = Color.White };
             _readButton = CreateActionButton("读当前页", PitStopHelperCommand.ReadAcrobat, primary: true);
@@ -305,7 +347,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _detailsPanel.Controls.AddRange(new Control[] { _preview, _reviewRow, _extraRow });
 
-            Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _primaryRow, _monitorRow, _detailsPanel });
+            Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _autoTagRow, _primaryRow, _monitorRow, _detailsPanel });
 
             DragEnter += (sender, e) =>
             {
@@ -427,7 +469,9 @@ namespace WindowsFormsApp3.Forms.Utils
             int barWidth = ScalePx(3);
             Color accent = _canQuickRelease
                 ? Color.FromArgb(217, 119, 6)
-                : GetAccentColor(_poStatus, _hasDocument, _hidePoBadge);
+                : (_firstCodeTagged && _hasPdfPage && _poStatus != PitStopPoStatus.Mismatch
+                    ? Color.FromArgb(224, 30, 132)
+                    : GetAccentColor(_poStatus, _hasDocument, _hidePoBadge));
             using (var barBrush = new SolidBrush(accent))
                 g.FillRectangle(barBrush, 0, 0, barWidth, ClientSize.Height);
 
@@ -542,9 +586,12 @@ namespace WindowsFormsApp3.Forms.Utils
             }
 
             ApplyStatusBadge(model.PoStatus, model.HasDocument, _hidePoBadge);
-            _status.ForeColor = _canQuickRelease
+            _pausedOnOtherTab = false;
+            _baseCanPasteFirst = model.CanCopyTemplate;
+            _baseStatusColor = _canQuickRelease
                 ? Color.FromArgb(180, 83, 9)
                 : (_isManuallyReleased ? Color.FromArgb(21, 128, 61) : Color.FromArgb(71, 84, 103));
+            _status.ForeColor = _baseStatusColor;
             ShowStatus(model.StatusMessage ?? "", relayout: false);
 
             _rangeCard.UpdateContent(model.FirstCode, model.LastCode, model.Counter,
@@ -568,9 +615,65 @@ namespace WindowsFormsApp3.Forms.Utils
             // 动态步骤聚焦：未读稿时「读当前页」为主蓝；读到可填稿件后「填变量」升为主蓝、「读当前页」退为浅蓝、「复制字段」清爽白底
             StylePrimaryWorkflowButtons(model.HasDocument, model.CanCopyTemplate);
             ApplySendToMonitorVisuals();
+            ApplyFirstCodeColorVisuals();
 
             Relayout();
             Invalidate();
+        }
+
+        internal void UpdateFirstCodeColorState(bool autoTagEnabled, bool isTagged, bool busy, bool canTag, string taggedSummary = null)
+        {
+            _autoTagColorEnabled = autoTagEnabled;
+            _firstCodeTagged = isTagged;
+            _firstCodeColorBusy = busy;
+            _canRecolorFirstCode = canTag;
+            ApplyFirstCodeColorVisuals(taggedSummary);
+            Invalidate();
+        }
+
+        private void ApplyFirstCodeColorVisuals(string taggedSummary = null)
+        {
+            _autoTagToggle.IsChecked = _autoTagColorEnabled;
+            _autoTagToggle.Enabled = !_firstCodeColorBusy;
+            _autoTagToggle.Invalidate();
+
+            bool canClick = _canRecolorFirstCode && !_firstCodeColorBusy;
+            _recolorButton.Enabled = canClick;
+            _recolorButton.Text = _firstCodeColorBusy ? "标色中" : (_firstCodeTagged ? "重标" : "标色");
+
+            if (_firstCodeColorBusy)
+            {
+                _recolorButton.BackColor = Color.FromArgb(252, 231, 243);
+                _recolorButton.ForeColor = Color.FromArgb(190, 24, 93);
+                _recolorButton.FlatAppearance.BorderColor = Color.FromArgb(244, 114, 182);
+            }
+            else if (canClick && _firstCodeTagged)
+            {
+                _recolorButton.BackColor = Color.FromArgb(224, 30, 132);
+                _recolorButton.ForeColor = Color.White;
+                _recolorButton.FlatAppearance.BorderColor = Color.FromArgb(190, 24, 93);
+                _recolorButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(190, 24, 93);
+                _recolorButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(157, 23, 77);
+            }
+            else if (canClick)
+            {
+                _recolorButton.BackColor = Color.White;
+                _recolorButton.ForeColor = Color.FromArgb(190, 24, 93);
+                _recolorButton.FlatAppearance.BorderColor = Color.FromArgb(249, 168, 212);
+                _recolorButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(252, 231, 243);
+                _recolorButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(251, 207, 232);
+            }
+            else
+            {
+                _recolorButton.BackColor = Color.FromArgb(253, 242, 248);
+                _recolorButton.ForeColor = Color.FromArgb(203, 175, 190);
+                _recolorButton.FlatAppearance.BorderColor = Color.FromArgb(245, 224, 236);
+            }
+
+            string tip = !string.IsNullOrWhiteSpace(taggedSummary)
+                ? taggedSummary
+                : "直接将 PDF 成品正文区首个码改为专色 PitStop（C0 M88 Y0 K0，按前缀开关决定是否含前缀，不改说明区）";
+            _tips.SetToolTip(_recolorButton, tip);
         }
 
         internal void UpdateSendToMonitorState(bool copyMode, string monitorDirectory, bool busy = false)
@@ -623,11 +726,46 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private void ShowStatus(string message, bool relayout)
         {
+            if (!_pausedOnOtherTab)
+                _baseStatusText = message ?? "";
             _status.Text = message ?? "";
             _tips.SetToolTip(_status, _status.Text);
             bool shouldShowPanel = !_hidePoBadge || !string.IsNullOrWhiteSpace(_status.Text);
-            if (relayout && _statusPanel.Visible != shouldShowPanel)
+            bool needsMultiLineRelayout = _canQuickRelease || _poStatus == PitStopPoStatus.Mismatch || _pausedOnOtherTab;
+            if (relayout && (_statusPanel.Visible != shouldShowPanel || needsMultiLineRelayout))
                 Relayout();
+        }
+
+        /// <summary>
+        /// Acrobat 切到其他标签页但原稿仍在后台打开时：保留原稿全部信息，仅临时锁住「填变量」并醒目提示防串稿；
+        /// 切回原稿后立即自动恢复。
+        /// </summary>
+        internal void SetOtherTabPaused(bool paused, string pauseMessage = null)
+        {
+            string targetMsg = pauseMessage ?? "当前已切到其他 PDF，切回原稿可继续操作（或点「读当前页」切换）";
+            if (_pausedOnOtherTab == paused && (!paused || string.Equals(_status.Text, targetMsg, StringComparison.Ordinal)))
+                return;
+
+            _pausedOnOtherTab = paused;
+            if (paused)
+            {
+                _pasteFirst.Enabled = false;
+                StylePrimaryWorkflowButtons(_hasDocument, false);
+                _status.ForeColor = Color.FromArgb(180, 83, 9);
+                _status.Text = targetMsg;
+                _tips.SetToolTip(_status, _status.Text);
+            }
+            else
+            {
+                _pasteFirst.Enabled = _baseCanPasteFirst;
+                StylePrimaryWorkflowButtons(_hasDocument, _baseCanPasteFirst);
+                _status.ForeColor = _baseStatusColor;
+                _status.Text = _baseStatusText ?? "";
+                _tips.SetToolTip(_status, _status.Text);
+            }
+
+            Relayout();
+            Invalidate();
         }
 
         internal bool CanCheckFinishedSize => _hasPdfPage;
@@ -727,7 +865,30 @@ namespace WindowsFormsApp3.Forms.Utils
             _statusPanel.Visible = showStatusRow;
             if (showStatusRow)
             {
-                int statusH = ScalePx(18);
+                bool expandWarningLines = _canQuickRelease || _poStatus == PitStopPoStatus.Mismatch || _pausedOnOtherTab;
+                int badgeW = 0;
+                if (!_hidePoBadge)
+                {
+                    int measuredBadge = TextRenderer.MeasureText(_poBadge.Text ?? "", _uiSmallBoldFont,
+                        Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(10);
+                    badgeW = Math.Max(ScalePx(50), Math.Min(ScalePx(84), measuredBadge));
+                }
+
+                int textAvailW = _hidePoBadge
+                    ? contentWidth
+                    : Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(5));
+                int singleLineH = ScalePx(18);
+                int statusH = singleLineH;
+                if (expandWarningLines && !string.IsNullOrWhiteSpace(_status.Text))
+                {
+                    var measured = TextRenderer.MeasureText(_status.Text, _uiSmallFont,
+                        new Size(textAvailW, ScalePx(54)),
+                        TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+                    statusH = Math.Max(singleLineH, Math.Min(ScalePx(52), measured.Height + ScalePx(4)));
+                }
+
+                _status.AutoEllipsis = !expandWarningLines;
+                _status.TextAlign = statusH > singleLineH ? ContentAlignment.TopLeft : ContentAlignment.MiddleLeft;
                 _statusPanel.SetBounds(padLeft, y, contentWidth, statusH);
                 if (_hidePoBadge)
                 {
@@ -737,11 +898,8 @@ namespace WindowsFormsApp3.Forms.Utils
                 else
                 {
                     _poBadge.Visible = true;
-                    int measuredBadge = TextRenderer.MeasureText(_poBadge.Text ?? "", _uiSmallBoldFont,
-                        Size.Empty, TextFormatFlags.NoPadding).Width + ScalePx(10);
-                    int badgeW = Math.Max(ScalePx(50), Math.Min(ScalePx(84), measuredBadge));
-                    _poBadge.SetBounds(0, ScalePx(1), badgeW, statusH - ScalePx(2));
-                    _status.SetBounds(badgeW + ScalePx(5), 0, Math.Max(ScalePx(40), contentWidth - badgeW - ScalePx(5)), statusH);
+                    _poBadge.SetBounds(0, ScalePx(1), badgeW, singleLineH - ScalePx(2));
+                    _status.SetBounds(badgeW + ScalePx(5), 0, textAvailW, statusH);
                 }
                 y += statusH + gap;
             }
@@ -759,6 +917,16 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 _rangeCard.Visible = false;
             }
+
+            // 3.5 首码自动标色行（方案 C：紧接卡片下方，22px 紧凑高度）
+            int autoTagH = ScalePx(22);
+            _autoTagRow.SetBounds(padLeft, y, contentWidth, autoTagH);
+            int recolorBtnW = Math.Max(ScalePx(40), MeasureButtonMinWidth(_recolorButton) - ScalePx(2));
+            int innerPad = ScalePx(3);
+            int innerBtnH = Math.Max(ScalePx(16), autoTagH - ScalePx(4));
+            _recolorButton.SetBounds(contentWidth - recolorBtnW - innerPad, (autoTagH - innerBtnH) / 2, recolorBtnW, innerBtnH);
+            _autoTagToggle.SetBounds(innerPad, 1, Math.Max(ScalePx(100), _recolorButton.Left - innerPad * 2), autoTagH - 2);
+            y += autoTagH + ScalePx(4);
 
             // 4. 主操作按钮行（23px 高、4px 间距，按实测文字宽度保底，杜绝截字）
             int btnH = ScalePx(23);
@@ -1132,6 +1300,86 @@ namespace WindowsFormsApp3.Forms.Utils
                 Color fg = Enabled ? ForeColor : Color.FromArgb(148, 163, 184);
                 TextRenderer.DrawText(g, Text ?? "", Font, ClientRectangle, fg,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private sealed class AutoTagCheckButton : Control
+        {
+            private readonly Action _onToggle;
+            private bool _hovered;
+
+            public AutoTagCheckButton(Font font, Action onToggle)
+            {
+                Font = font;
+                _onToggle = onToggle;
+                Cursor = Cursors.Hand;
+                TabStop = false;
+                BackColor = Color.FromArgb(253, 242, 248);
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            }
+
+            public bool IsChecked { get; set; } = true;
+
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                base.OnMouseEnter(e);
+                _hovered = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                base.OnMouseLeave(e);
+                _hovered = false;
+                Invalidate();
+            }
+
+            protected override void OnClick(EventArgs e)
+            {
+                base.OnClick(e);
+                if (Enabled)
+                    _onToggle?.Invoke();
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var bg = new SolidBrush(_hovered && Enabled ? Color.FromArgb(252, 231, 243) : BackColor))
+                    g.FillRectangle(bg, ClientRectangle);
+
+                int boxSize = Math.Max(11, Math.Min(13, Height - 8));
+                int boxX = 3;
+                int boxY = (Height - boxSize) / 2;
+                var boxRect = new Rectangle(boxX, boxY, boxSize, boxSize);
+
+                if (IsChecked)
+                {
+                    using (var fill = new SolidBrush(Color.FromArgb(224, 30, 132)))
+                        g.FillRectangle(fill, boxRect);
+                    using (var pen = new Pen(Color.White, 1.6f))
+                    {
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(boxRect.Left + boxSize * 0.22f, boxRect.Top + boxSize * 0.52f),
+                            new PointF(boxRect.Left + boxSize * 0.43f, boxRect.Top + boxSize * 0.74f),
+                            new PointF(boxRect.Left + boxSize * 0.80f, boxRect.Top + boxSize * 0.28f)
+                        });
+                    }
+                }
+                else
+                {
+                    using (var fill = new SolidBrush(Color.White))
+                        g.FillRectangle(fill, boxRect);
+                    using (var border = new Pen(Color.FromArgb(244, 114, 182)))
+                        g.DrawRectangle(border, boxRect);
+                }
+
+                var textRect = new Rectangle(boxRect.Right + 5, 0, Math.Max(10, Width - boxRect.Right - 6), Height);
+                Color textColor = Enabled ? Color.FromArgb(157, 23, 77) : Color.FromArgb(180, 140, 160);
+                TextRenderer.DrawText(g, "自动标专色 (PitStop)", Font, textRect, textColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             }
         }
 
