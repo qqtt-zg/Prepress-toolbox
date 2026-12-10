@@ -478,15 +478,135 @@ namespace WindowsFormsApp3.Tests.Services
                 click.Invoke(Assert.Single(form.Controls.Find("PitStopExportDisputeLog", true)), new object[] { EventArgs.Empty });
                 Assert.Equal("字体已转曲但人工确认无误", capturedNote);
 
-                // 点「用备份替换原文件」-> 展开确认条 -> 点「确认替换」-> 替换成功自动关闭弹窗
+                // 点「用备份替换原文件」-> 展开确认条 -> 校验红色「确认替换」按钮文字高对比纯白且宽度充足 -> 点「确认替换」自动关闭弹窗
                 click.Invoke(Assert.Single(form.Controls.Find("PitStopRestoreBackup", true)), new object[] { EventArgs.Empty });
-                click.Invoke(Assert.Single(form.Controls.Find("PitStopConfirmRestore", true)), new object[] { EventArgs.Empty });
+                var confirmBtn = Assert.IsType<AntdUI.Button>(Assert.Single(form.Controls.Find("PitStopConfirmRestore", true)));
+                Assert.Equal(Color.White, confirmBtn.ForeColor);
+                Assert.Equal("确认替换", confirmBtn.Text);
+                Assert.True(confirmBtn.Width >= 90);
+                click.Invoke(confirmBtn, new object[] { EventArgs.Empty });
                 Assert.True(form.RestoredFromBackup);
                 Assert.False(form.Visible);
             }
             finally
             {
                 try { if (File.Exists(tempBackup)) File.Delete(tempBackup); } catch { }
+            }
+        }
+
+        [UIFact]
+        public async Task RestoreFromOriginalBackupAsyncAutoClosesAcrobatRestoresAndReopens()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStop-auto-restore-" + Guid.NewGuid().ToString("N"));
+            string backupDir = Path.Combine(tempRoot, "backups");
+            string logDir = Path.Combine(tempRoot, "logs");
+            string original = Path.Combine(tempRoot, "48号_一式两份.pdf");
+            string replacement = Path.Combine(tempRoot, "bad-edit.pdf");
+            Directory.CreateDirectory(tempRoot);
+
+            FileStream simulatedAcrobatLock = null;
+            bool closeCalled = false;
+            string reopenedPath = null;
+            var backupService = new PitStopBackupService(backupDir, logDir);
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                backupService: backupService,
+                openDroppedFile: p => reopenedPath = p,
+                closeInAcrobat: (p, _) =>
+                {
+                    closeCalled = true;
+                    // 模拟 Acrobat 关闭标签页并释放文件锁
+                    simulatedAcrobatLock?.Dispose();
+                    simulatedAcrobatLock = null;
+                    return Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true });
+                });
+
+            try
+            {
+                WritePage(original, widthMm: 69, heightMm: 27, pages: 1, serialText: "SERIAL: AA0001-AA0003");
+                byte[] originalBytes = File.ReadAllBytes(original);
+                await presenter.OpenPathAsync(original, 1);
+
+                // 模拟保存了一份页数错误的成品，并由 Acrobat 持续占用该文件
+                WritePage(replacement, widthMm: 69, heightMm: 27, pages: 2, firstPageText: "AA0001", lastPageText: "AA0002");
+                File.Replace(replacement, original, null);
+                simulatedAcrobatLock = new FileStream(original, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+                var outcome = await presenter.RestoreFromOriginalBackupAsync(original);
+                Assert.True(outcome.Success, outcome.Message);
+                Assert.True(closeCalled);
+                Assert.Equal(original, reopenedPath);
+                Assert.Equal(originalBytes, File.ReadAllBytes(original));
+            }
+            finally
+            {
+                simulatedAcrobatLock?.Dispose();
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        [UIFact]
+        public async Task AlertPopupAndBackupStayAliveWhenUserClosesPdfInAcrobatDuringAlert()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStop-alert-stay-" + Guid.NewGuid().ToString("N"));
+            string backupDir = Path.Combine(tempRoot, "backups");
+            string logDir = Path.Combine(tempRoot, "logs");
+            string original = Path.Combine(tempRoot, "弹窗保活测试.pdf");
+            string replacement = Path.Combine(tempRoot, "bad-pages.pdf");
+            Directory.CreateDirectory(tempRoot);
+
+            var backupService = new PitStopBackupService(backupDir, logDir);
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                backupService: backupService,
+                openDroppedFile: _ => { },
+                closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = false }));
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(PitStopSerialPresenter);
+            try
+            {
+                view.Show();
+                WritePage(original, widthMm: 28, heightMm: 5, pages: 1, serialText: "SERIAL: AA0001-AA0003");
+                byte[] originalBytes = File.ReadAllBytes(original);
+                await presenter.OpenPathAsync(original, 1);
+                string backupPath = presenter.CurrentBackupPath;
+                Assert.True(File.Exists(backupPath));
+
+                // 模拟保存为 2 页触发真实异常弹窗
+                WritePage(replacement, widthMm: 28, heightMm: 5, pages: 2, firstPageText: "AA0001", lastPageText: "AA0003");
+                File.Replace(replacement, original, null);
+                await presenter.RecheckSavedSizeAsync();
+                await presenter.RecheckSavedSizeAsync();
+
+                var alertForm = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
+                Assert.NotNull(alertForm);
+                Assert.True(alertForm.Visible && !alertForm.IsDisposed);
+
+                // 模拟用户在 Acrobat 手动关闭该 PDF（连续两次未打开 + 联动状态 Closed/SwitchedOrSavedAs）
+                var applyExternal = type.GetMethod("ApplyExternalOpenCheckResult", flags);
+                var applyLinked = type.GetMethod("ApplyLinkedDocumentState", flags);
+                Assert.True((bool)applyExternal.Invoke(presenter, new object[] { (bool?)false, false, true }));
+                Assert.True((bool)applyExternal.Invoke(presenter, new object[] { (bool?)false, false, true }));
+                Assert.True((bool)applyLinked.Invoke(presenter, new object[] { AcrobatLinkedDocState.Closed }));
+                Assert.True((bool)applyLinked.Invoke(presenter, new object[] { AcrobatLinkedDocState.SwitchedOrSavedAs }));
+
+                // 弹窗和原稿备份必须都完整保留，绝不能自动消失或删备份！
+                Assert.False(alertForm.IsDisposed);
+                Assert.True(alertForm.Visible);
+                Assert.True(File.Exists(backupPath));
+                var statusText = Assert.Single(alertForm.Controls.Find("PitStopAlertStatusText", true));
+                Assert.Contains("已检测到 PDF 在 Acrobat 中关闭", statusText.Text);
+
+                // 随后直接点「用备份替换原文件」->「确认替换」能够正常完成还原
+                var restoreOutcome = await presenter.RestoreFromOriginalBackupAsync(original);
+                Assert.True(restoreOutcome.Success, restoreOutcome.Message);
+                Assert.Equal(originalBytes, File.ReadAllBytes(original));
+            }
+            finally
+            {
+                view.Hide();
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
             }
         }
 

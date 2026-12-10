@@ -114,9 +114,65 @@ namespace WindowsFormsApp3.Services
                 {
                     string fontName = ExtractFontName(info);
                     float? fontSizePt = ExtractFontSizePt(info, state, _userUnit);
-                    _fragments.Add(new Fragment(text, bounds, baseline, direction.Normalize(),
-                        info.GetSingleSpaceWidth(), fontName, fontSizePt));
+                    var unitDirection = direction.Normalize();
+                    float renderedTcUserUnits = ComputeRenderedCharSpacing(info, state);
+                    var intraSpacingPt = ExtractIntraFragmentSpacingPt(info, unitDirection, _userUnit);
+                    _fragments.Add(new Fragment(text, bounds, baseline, unitDirection,
+                        info.GetSingleSpaceWidth(), fontName, fontSizePt, renderedTcUserUnits, _userUnit, intraSpacingPt));
                 }
+            }
+
+            private static float ComputeRenderedCharSpacing(TextRenderInfo info, CanvasGraphicsState state)
+            {
+                float tc = info.GetCharSpacing();
+                if (Math.Abs(tc) < 1e-6f || float.IsNaN(tc) || float.IsInfinity(tc))
+                    return 0f;
+                var transform = info.GetTextMatrix().Multiply(state.GetCtm());
+                double xx = transform.Get(Matrix.I11);
+                double xy = transform.Get(Matrix.I12);
+                double horizScale = Math.Sqrt(xx * xx + xy * xy);
+                float tz = info.GetHorizontalScaling();
+                double tzFactor = tz > 0 && !float.IsInfinity(tz) ? tz / 100.0 : 1.0;
+                double rendered = tc * tzFactor * horizScale;
+                return double.IsNaN(rendered) || double.IsInfinity(rendered) ? 0f : (float)rendered;
+            }
+
+            private static List<float> ExtractIntraFragmentSpacingPt(TextRenderInfo info, Vector direction, float userUnit)
+            {
+                var samples = new List<float>();
+                IList<TextRenderInfo> chars;
+                try
+                {
+                    chars = info.GetCharacterRenderInfos();
+                }
+                catch
+                {
+                    return samples;
+                }
+                if (chars == null || chars.Count < 2)
+                    return samples;
+
+                for (int i = 0; i < chars.Count - 1; i++)
+                {
+                    string currentText = chars[i]?.GetText();
+                    string nextText = chars[i + 1]?.GetText();
+                    if (string.IsNullOrEmpty(currentText) || string.IsNullOrEmpty(nextText) ||
+                        char.IsWhiteSpace(currentText[currentText.Length - 1]) ||
+                        char.IsWhiteSpace(nextText[0]))
+                        continue;
+
+                    var currentBaseline = chars[i].GetBaseline();
+                    var nextBaseline = chars[i + 1].GetBaseline();
+                    if (currentBaseline == null || nextBaseline == null)
+                        continue;
+
+                    float currentEnd = direction.Dot(currentBaseline.GetEndPoint());
+                    float nextStart = direction.Dot(nextBaseline.GetStartPoint());
+                    float gapPt = (nextStart - currentEnd) * userUnit;
+                    if (!float.IsNaN(gapPt) && !float.IsInfinity(gapPt))
+                        samples.Add(gapPt);
+                }
+                return samples;
             }
 
             private static string ExtractFontName(TextRenderInfo info)
@@ -210,11 +266,38 @@ namespace WindowsFormsApp3.Services
 
         private sealed class Fragment
         {
+            private sealed class SpanAccumulator
+            {
+                public string Text;
+                public RectangleF Bounds;
+                public string FontName;
+                public float? FontSizePt;
+                public readonly List<float> SpacingSamplesPt;
+                public float? ExplicitTcPt;
+
+                public SpanAccumulator(string text, RectangleF bounds, string fontName, float? fontSizePt,
+                    List<float> spacingSamplesPt, float? explicitTcPt)
+                {
+                    Text = text;
+                    Bounds = bounds;
+                    FontName = fontName;
+                    FontSizePt = fontSizePt;
+                    SpacingSamplesPt = spacingSamplesPt ?? new List<float>();
+                    ExplicitTcPt = explicitTcPt;
+                }
+
+                public PitStopPdfTextSpan ToSpan() =>
+                    new PitStopPdfTextSpan(Text, Bounds, FontName, FontSizePt,
+                        ComputeCharSpacingPt(SpacingSamplesPt, ExplicitTcPt));
+            }
+
             private readonly float _spaceWidth;
-            private readonly List<PitStopPdfTextSpan> _spans = new List<PitStopPdfTextSpan>();
+            private readonly float _userUnit;
+            private readonly List<SpanAccumulator> _spans = new List<SpanAccumulator>();
 
             public Fragment(string text, RectangleF bounds, LineSegment baseline, Vector direction, float spaceWidth,
-                string fontName, float? fontSizePt)
+                string fontName, float? fontSizePt, float renderedTcUserUnits, float userUnit,
+                List<float> intraSpacingPt)
             {
                 Text = text;
                 Bounds = bounds;
@@ -226,7 +309,11 @@ namespace WindowsFormsApp3.Services
                 Cross = direction.Get(Vector.I1) * baseline.GetStartPoint().Get(Vector.I2) -
                     direction.Get(Vector.I2) * baseline.GetStartPoint().Get(Vector.I1);
                 _spaceWidth = Math.Max(0.5f, spaceWidth);
-                _spans.Add(new PitStopPdfTextSpan(text, bounds, fontName, fontSizePt));
+                _userUnit = userUnit > 0 ? userUnit : 1f;
+                float? explicitTcPt = Math.Abs(renderedTcUserUnits) >= 1e-5f
+                    ? (float?)(renderedTcUserUnits * _userUnit)
+                    : null;
+                _spans.Add(new SpanAccumulator(text, bounds, fontName, fontSizePt, intraSpacingPt, explicitTcPt));
             }
 
             public string Text { get; private set; }
@@ -236,7 +323,8 @@ namespace WindowsFormsApp3.Services
             public float End { get; private set; }
             public float Cross { get; }
 
-            public IReadOnlyList<PitStopPdfTextSpan> BuildSpans() => _spans.ToArray();
+            public IReadOnlyList<PitStopPdfTextSpan> BuildSpans() =>
+                _spans.Select(span => span.ToSpan()).ToArray();
 
             public bool SharesBaseline(Fragment next) =>
                 Angle == next.Angle && Math.Abs(Cross - next.Cross) <= 0.5f;
@@ -258,19 +346,30 @@ namespace WindowsFormsApp3.Services
                     !PitStopSerialParserService.CanJoinSplitSerial(Text, next.Text)))
                     return false;
 
-                if (gap > _spaceWidth * 0.4f && !char.IsWhiteSpace(Text[Text.Length - 1]) &&
-                    !char.IsWhiteSpace(next.Text[0]))
+                bool insertedSpace = gap > _spaceWidth * 0.4f && !char.IsWhiteSpace(Text[Text.Length - 1]) &&
+                    !char.IsWhiteSpace(next.Text[0]);
+                // 记录同字样相邻拆字片段之间的实际字距（兼容 CorelDRAW 逐字 TD/Tm 定位导出的字距）
+                float? interFragmentGapPt = null;
+                if (!insertedSpace && !char.IsWhiteSpace(Text[Text.Length - 1]) && !char.IsWhiteSpace(next.Text[0]))
+                {
+                    float gapPt = gap * _userUnit;
+                    if (!float.IsNaN(gapPt) && !float.IsInfinity(gapPt))
+                        interFragmentGapPt = gapPt;
+                }
+
+                if (insertedSpace)
                     Text += " ";
 
                 Text += next.Text;
                 End = Math.Max(End, next.End);
                 Bounds = RectangleF.Union(Bounds, next.Bounds);
-                MergeSpans(next._spans);
+                MergeSpans(next._spans, interFragmentGapPt);
                 return true;
             }
 
-            private void MergeSpans(List<PitStopPdfTextSpan> incoming)
+            private void MergeSpans(List<SpanAccumulator> incoming, float? interFragmentGapPt)
             {
+                bool firstIncoming = true;
                 foreach (var span in incoming)
                 {
                     var tail = _spans.LastOrDefault();
@@ -278,17 +377,41 @@ namespace WindowsFormsApp3.Services
                         string.Equals(tail.FontName, span.FontName, StringComparison.Ordinal) &&
                         Nullable.Equals(tail.FontSizePt, span.FontSizePt))
                     {
-                        _spans[_spans.Count - 1] = new PitStopPdfTextSpan(
-                            tail.Text + span.Text,
-                            RectangleF.Union(tail.Bounds, span.Bounds),
-                            tail.FontName,
-                            tail.FontSizePt);
+                        if (firstIncoming && interFragmentGapPt.HasValue)
+                            tail.SpacingSamplesPt.Add(interFragmentGapPt.Value);
+                        tail.Text += span.Text;
+                        tail.Bounds = RectangleF.Union(tail.Bounds, span.Bounds);
+                        if (span.SpacingSamplesPt.Count > 0)
+                            tail.SpacingSamplesPt.AddRange(span.SpacingSamplesPt);
+                        if (!tail.ExplicitTcPt.HasValue && span.ExplicitTcPt.HasValue)
+                            tail.ExplicitTcPt = span.ExplicitTcPt;
                     }
                     else
                     {
                         _spans.Add(span);
                     }
+                    firstIncoming = false;
                 }
+            }
+
+            private static float? ComputeCharSpacingPt(List<float> samples, float? explicitTcPt)
+            {
+                if (samples != null && samples.Count > 0)
+                {
+                    var sorted = samples.OrderBy(value => value).ToArray();
+                    int mid = sorted.Length / 2;
+                    float median = sorted.Length % 2 == 1
+                        ? sorted[mid]
+                        : (sorted[mid - 1] + sorted[mid]) * 0.5f;
+                    float rounded = (float)Math.Round(median, 2, MidpointRounding.AwayFromZero);
+                    return Math.Abs(rounded) < 0.01f ? 0f : rounded;
+                }
+                if (explicitTcPt.HasValue)
+                {
+                    float rounded = (float)Math.Round(explicitTcPt.Value, 2, MidpointRounding.AwayFromZero);
+                    return Math.Abs(rounded) < 0.01f ? 0f : rounded;
+                }
+                return null;
             }
         }
     }

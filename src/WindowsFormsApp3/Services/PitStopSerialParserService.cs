@@ -1183,6 +1183,7 @@ namespace WindowsFormsApp3.Services
                     {
                         FontName = span.FontName,
                         FontSizePt = span.FontSizePt,
+                        CharSpacingPt = span.CharSpacingPt,
                         MatchedText = line.Text.Trim(),
                         IsFromProductArea = isFromProductArea,
                         IsOutlinedOrMissing = false
@@ -1243,6 +1244,7 @@ namespace WindowsFormsApp3.Services
                         {
                             FontName = span.FontName,
                             FontSizePt = span.FontSizePt,
+                            CharSpacingPt = span.CharSpacingPt,
                             MatchedText = tokenMatch.Groups[1].Value,
                             IsFromProductArea = isFromProductArea,
                             IsOutlinedOrMissing = false

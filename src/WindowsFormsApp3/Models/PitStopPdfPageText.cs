@@ -26,18 +26,22 @@ namespace WindowsFormsApp3.Models
 
     public sealed class PitStopPdfTextSpan
     {
-        internal PitStopPdfTextSpan(string text, RectangleF bounds, string fontName, float? fontSizePt)
+        internal PitStopPdfTextSpan(string text, RectangleF bounds, string fontName, float? fontSizePt,
+            float? charSpacingPt = null)
         {
             Text = text;
             Bounds = bounds;
             FontName = fontName;
             FontSizePt = fontSizePt;
+            CharSpacingPt = charSpacingPt;
         }
 
         public string Text { get; }
         public RectangleF Bounds { get; }
         public string FontName { get; }
         public float? FontSizePt { get; }
+        /// <summary>成品文字有效字符间距（pt，正值为加宽、负值为收紧、0 为默认字距）。</summary>
+        public float? CharSpacingPt { get; }
     }
 
     public sealed class PitStopPdfTextLine

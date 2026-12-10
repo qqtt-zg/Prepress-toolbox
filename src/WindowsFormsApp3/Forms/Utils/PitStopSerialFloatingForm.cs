@@ -1549,7 +1549,9 @@ namespace WindowsFormsApp3.Forms.Utils
                 {
                     if (styleInfo.HasStyle)
                     {
-                        tip += $"\n{StyleTitle(styleInfo)}：{styleInfo.FontName ?? "未知字体"} {styleInfo.FormatSizePt() ?? ""}";
+                        string spacingTip = styleInfo.FormatCharSpacingPt();
+                        string spacingPart = string.IsNullOrEmpty(spacingTip) ? "" : $" · 字距 {spacingTip}";
+                        tip += $"\n{StyleTitle(styleInfo)}：{styleInfo.FontName ?? "未知字体"} {styleInfo.FormatSizePt() ?? ""}{spacingPart}";
                         if (!string.IsNullOrWhiteSpace(styleInfo.MatchedText))
                             tip += $"（样本：{styleInfo.MatchedText}）";
                     }
@@ -1824,9 +1826,33 @@ namespace WindowsFormsApp3.Forms.Utils
                         sizeChipW = Math.Min(sizeChipW, Math.Max(0, rightEdge - cx));
                     }
 
+                    string spacingRaw = _styleInfo.FormatCharSpacingPt();
+                    string spacingChipText = null;
+                    int spacingChipW = 0;
+                    bool hasNonZeroSpacing = _styleInfo.CharSpacingPt.HasValue && Math.Abs(_styleInfo.CharSpacingPt.Value) >= 0.005f;
+                    if (!string.IsNullOrEmpty(spacingRaw))
+                    {
+                        string fullLabel = "字距 " + spacingRaw;
+                        string compactLabel = "距 " + spacingRaw.Replace(" ", "");
+                        int fullW = TextRenderer.MeasureText(fullLabel, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(10);
+                        int compactW = TextRenderer.MeasureText(compactLabel, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(8);
+                        int reservedSize = sizeChipW > 0 ? sizeChipW + s(4) : 0;
+                        if (rightEdge - cx - reservedSize - fullW - s(4) >= s(44))
+                        {
+                            spacingChipText = fullLabel;
+                            spacingChipW = fullW;
+                        }
+                        else if (rightEdge - cx - reservedSize - compactW - s(4) >= s(26))
+                        {
+                            spacingChipText = compactLabel;
+                            spacingChipW = compactW;
+                        }
+                    }
+
                     string fontText = string.IsNullOrWhiteSpace(_styleInfo.FontName) ? "未知字体" : _styleInfo.FontName;
-                    // 优先预留 pt 字号胶囊宽度，剩余宽度绘制字体名（精简去掉冗余“成品字样”标签，腾出空间给右侧前缀胶囊）
-                    int availableForFont = rightEdge - cx - (sizeChipW > 0 ? sizeChipW + s(4) : 0);
+                    // 优先预留字号与字距胶囊宽度，剩余宽度绘制字体名（超出省略，悬停展示完整信息）
+                    int chipsTotalW = (sizeChipW > 0 ? sizeChipW + s(4) : 0) + (spacingChipW > 0 ? spacingChipW + s(4) : 0);
+                    int availableForFont = rightEdge - cx - chipsTotalW;
                     if (availableForFont >= s(24))
                     {
                         int fontMeasureW = TextRenderer.MeasureText(fontText, _smallBoldFont, Size.Empty, TextFormatFlags.NoPadding).Width + s(2);
@@ -1849,6 +1875,24 @@ namespace WindowsFormsApp3.Forms.Utils
                         }
                         TextRenderer.DrawText(g, sizeText, _smallBoldFont, sizeRect,
                             Color.FromArgb(51, 65, 85),
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                        cx += sizeChipW + s(4);
+                    }
+
+                    if (spacingChipW > 0 && !string.IsNullOrEmpty(spacingChipText) && cx + spacingChipW <= rightEdge)
+                    {
+                        var spacingRect = new Rectangle(cx, y + s(1), spacingChipW, rowH - s(2));
+                        Color fill = hasNonZeroSpacing ? Color.FromArgb(238, 242, 255) : Color.FromArgb(241, 245, 249);
+                        Color border = hasNonZeroSpacing ? Color.FromArgb(199, 210, 254) : Color.FromArgb(226, 232, 240);
+                        Color fore = hasNonZeroSpacing ? Color.FromArgb(67, 56, 202) : Color.FromArgb(100, 116, 139);
+                        using (var sb = new SolidBrush(fill))
+                        using (var sp = new Pen(border))
+                        {
+                            g.FillRectangle(sb, spacingRect);
+                            g.DrawRectangle(sp, spacingRect);
+                        }
+                        TextRenderer.DrawText(g, spacingChipText, _smallBoldFont, spacingRect,
+                            fore,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                     }
                 }
@@ -1875,7 +1919,11 @@ namespace WindowsFormsApp3.Forms.Utils
                 if (styleInfo == null)
                     return "";
                 if (styleInfo.HasStyle)
-                    return $"{StyleTitle(styleInfo)}：{styleInfo.FontName ?? "未知字体"} {styleInfo.FormatSizePt() ?? ""}".Trim();
+                {
+                    string spacing = styleInfo.FormatCharSpacingPt();
+                    string spacingPart = string.IsNullOrEmpty(spacing) ? "" : $" · 字距 {spacing}";
+                    return $"{StyleTitle(styleInfo)}：{styleInfo.FontName ?? "未知字体"} {styleInfo.FormatSizePt() ?? ""}{spacingPart}".Trim();
+                }
                 if (styleInfo.IsOutlinedOrMissing)
                     return "成品号已转曲或未检出";
                 return "";

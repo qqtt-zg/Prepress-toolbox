@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using WindowsFormsApp3.Services;
 
@@ -23,6 +24,7 @@ namespace WindowsFormsApp3.Forms.Utils
         public int? ManualTargetPages { get; set; }
         public IReadOnlyList<PitStopCheckItemResult> CheckItems { get; set; } = Array.Empty<PitStopCheckItemResult>();
         public Func<(bool Success, string Message)> RestoreBackup { get; set; }
+        public Func<Task<(bool Success, string Message)>> RestoreBackupAsync { get; set; }
         public Func<(bool Success, string Message)> OpenModified { get; set; }
         public Func<(bool Success, string Message)> OpenBoth { get; set; }
         public Func<string, (bool Success, string LogPath, string Message)> ExportDisputeLog { get; set; }
@@ -31,9 +33,19 @@ namespace WindowsFormsApp3.Forms.Utils
 
     internal sealed class PitStopFinishedSizeForm : Form
     {
+        private Action _notifySourceClosedInViewer;
+
         public SizeF? Target { get; private set; }
         public int? TargetPages { get; private set; }
         public bool RestoredFromBackup { get; private set; }
+
+        /// <summary>检测到用户在外部阅读器手动关闭了文档，保留弹窗并提示可直接点击替换。</summary>
+        internal void NotifySourceDocumentClosedInViewer()
+        {
+            if (IsDisposed || Disposing)
+                return;
+            _notifySourceClosedInViewer?.Invoke();
+        }
 
         /// <summary>
         /// 经典/兼容构造函数：用于手动核对目标或单元测试直接构造。
@@ -277,7 +289,7 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 Name = "PitStopReplaceConfirmBar",
                 Width = innerWidth,
-                Height = 44,
+                Height = 48,
                 BackColor = Color.FromArgb(255, 241, 242),
                 Margin = new Padding(0, 0, 0, 10),
                 Visible = false
@@ -289,23 +301,45 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             var confirmPrompt = new Label
             {
-                Text = "确认用改前原稿备份覆盖当前已修改的 PDF？（替换后将自动关闭窗口）",
+                Text = "确认自动关闭 Acrobat 当前标签页，并用改前原稿备份覆盖当前 PDF？",
                 Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(159, 18, 57),
                 TextAlign = ContentAlignment.MiddleLeft,
-                Bounds = new Rectangle(10, 4, innerWidth - 176, 36)
+                Bounds = new Rectangle(12, 4, innerWidth - 188, 40)
             };
             var confirmYes = new AntdUI.Button
             {
                 Name = "PitStopConfirmRestore",
                 Text = "确认替换",
                 Type = AntdUI.TTypeMini.Error,
-                Bounds = new Rectangle(innerWidth - 160, 6, 82, 32)
+                Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
+                Radius = 6,
+                BackColor = Color.FromArgb(220, 38, 38),
+                BackHover = Color.FromArgb(185, 28, 28),
+                BackActive = Color.FromArgb(153, 27, 27),
+                ForeColor = Color.White,
+                ForeHover = Color.White,
+                ForeActive = Color.White,
+                BorderWidth = 0f,
+                WaveSize = 0,
+                Bounds = new Rectangle(innerWidth - 168, 8, 92, 32)
             };
             var confirmNo = new AntdUI.Button
             {
                 Text = "取消",
-                Bounds = new Rectangle(innerWidth - 72, 6, 62, 32)
+                Type = AntdUI.TTypeMini.Default,
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                Radius = 6,
+                DefaultBack = Color.White,
+                BackHover = Color.FromArgb(248, 250, 252),
+                BackActive = Color.FromArgb(241, 245, 249),
+                DefaultBorderColor = Color.FromArgb(203, 213, 225),
+                BorderWidth = 1f,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                ForeHover = Color.FromArgb(15, 23, 42),
+                ForeActive = Color.FromArgb(15, 23, 42),
+                WaveSize = 0,
+                Bounds = new Rectangle(innerWidth - 70, 8, 60, 32)
             };
             confirmBar.Controls.AddRange(new Control[] { confirmPrompt, confirmYes, confirmNo });
             root.Controls.Add(confirmBar);
@@ -334,17 +368,37 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 Name = "PitStopRestoreBackup",
                 Text = "用备份替换原文件",
-                Type = AntdUI.TTypeMini.Error,
-                Ghost = true,
-                Enabled = hasBackup && context.RestoreBackup != null,
+                Type = AntdUI.TTypeMini.Default,
+                Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
+                Radius = 6,
+                DefaultBack = Color.FromArgb(255, 245, 245),
+                BackHover = Color.FromArgb(254, 226, 226),
+                BackActive = Color.FromArgb(254, 202, 202),
+                DefaultBorderColor = Color.FromArgb(252, 165, 165),
+                BorderWidth = 1f,
+                ForeColor = Color.FromArgb(185, 28, 28),
+                ForeHover = Color.FromArgb(153, 27, 27),
+                ForeActive = Color.FromArgb(153, 27, 27),
+                WaveSize = 0,
+                Enabled = hasBackup && (context.RestoreBackupAsync != null || context.RestoreBackup != null),
                 Bounds = new Rectangle(0, 0, actionW, 36)
             };
             var openModifiedButton = new AntdUI.Button
             {
                 Name = "PitStopOpenModified",
                 Text = "打开修改后文件",
-                Type = AntdUI.TTypeMini.Primary,
-                Ghost = true,
+                Type = AntdUI.TTypeMini.Default,
+                Font = new Font("Microsoft YaHei UI", 8.8f),
+                Radius = 6,
+                DefaultBack = Color.FromArgb(245, 249, 255),
+                BackHover = Color.FromArgb(219, 234, 254),
+                BackActive = Color.FromArgb(191, 219, 254),
+                DefaultBorderColor = Color.FromArgb(147, 197, 253),
+                BorderWidth = 1f,
+                ForeColor = Color.FromArgb(29, 78, 216),
+                ForeHover = Color.FromArgb(30, 64, 175),
+                ForeActive = Color.FromArgb(30, 64, 175),
+                WaveSize = 0,
                 Enabled = context.OpenModified != null,
                 Bounds = new Rectangle(actionW + btnGap, 0, actionW, 36)
             };
@@ -353,6 +407,12 @@ namespace WindowsFormsApp3.Forms.Utils
                 Name = "PitStopOpenBoth",
                 Text = "打开两者人工审核",
                 Type = AntdUI.TTypeMini.Primary,
+                Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
+                Radius = 6,
+                ForeColor = Color.White,
+                ForeHover = Color.White,
+                ForeActive = Color.White,
+                WaveSize = 0,
                 Enabled = hasBackup && context.OpenBoth != null,
                 Bounds = new Rectangle((actionW + btnGap) * 2, 0, innerWidth - (actionW + btnGap) * 2, 36)
             };
@@ -527,26 +587,67 @@ namespace WindowsFormsApp3.Forms.Utils
                 UpdateStatusStrip(openedTip, Color.FromArgb(239, 246, 255), Color.FromArgb(29, 78, 216));
             }
 
+            bool restoreBusy = false;
+            bool sourceClosedNotified = false;
+            _notifySourceClosedInViewer = () =>
+            {
+                if (restoreBusy || sourceClosedNotified || !hasBackup)
+                    return;
+                sourceClosedNotified = true;
+                UpdateStatusStrip("已检测到 PDF 在 Acrobat 中关闭（弹窗与原稿备份已保留），现在可直接点击「用备份替换原文件」。",
+                    Color.FromArgb(236, 253, 243), Color.FromArgb(21, 128, 61));
+            };
+
             // 事件绑定
             restoreButton.Click += (_, _) =>
             {
+                if (restoreBusy)
+                    return;
                 confirmBarVisible = true;
                 confirmBar.Visible = true;
                 AdjustWindowHeight();
             };
             confirmNo.Click += (_, _) =>
             {
+                if (restoreBusy)
+                    return;
                 confirmBarVisible = false;
                 confirmBar.Visible = false;
                 AdjustWindowHeight();
             };
-            confirmYes.Click += (_, _) =>
+            confirmYes.Click += async (_, _) =>
             {
+                if (restoreBusy)
+                    return;
+                restoreBusy = true;
                 confirmBarVisible = false;
                 confirmBar.Visible = false;
-                (bool Success, string Message) outcome = context.RestoreBackup != null
-                    ? context.RestoreBackup()
-                    : (false, "未配置备份恢复处理器。");
+                restoreButton.Enabled = false;
+                confirmYes.Enabled = false;
+                confirmNo.Enabled = false;
+                dismissButton.Enabled = false;
+                UpdateStatusStrip("正在自动关闭 Acrobat 中的当前标签页并恢复原稿备份…",
+                    Color.FromArgb(239, 246, 255), Color.FromArgb(29, 78, 216));
+                AdjustWindowHeight();
+
+                (bool Success, string Message) outcome;
+                try
+                {
+                    outcome = context.RestoreBackupAsync != null
+                        ? await context.RestoreBackupAsync()
+                        : (context.RestoreBackup != null
+                            ? context.RestoreBackup()
+                            : (false, "未配置备份恢复处理器。"));
+                }
+                catch (Exception ex)
+                {
+                    outcome = (false, "替换失败：" + ex.Message);
+                }
+
+                if (IsDisposed || Disposing)
+                    return;
+
+                restoreBusy = false;
                 if (outcome.Success)
                 {
                     RestoredFromBackup = true;
@@ -556,6 +657,10 @@ namespace WindowsFormsApp3.Forms.Utils
                 }
                 else
                 {
+                    restoreButton.Enabled = hasBackup && (context.RestoreBackupAsync != null || context.RestoreBackup != null);
+                    confirmYes.Enabled = true;
+                    confirmNo.Enabled = true;
+                    dismissButton.Enabled = true;
                     UpdateStatusStrip(outcome.Message ?? "替换失败，请关闭占用程序后重试。",
                         Color.FromArgb(255, 251, 235), Color.FromArgb(180, 83, 9));
                 }

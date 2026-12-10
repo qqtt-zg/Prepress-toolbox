@@ -394,7 +394,7 @@ namespace WindowsFormsApp3.Tests.Forms
                     var bold = PdfFontFactory.CreateFont(StandardFonts.HELVETICA_BOLD);
                     var regular = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
                     var canvas = new PdfCanvas(doc.AddNewPage());
-                    canvas.BeginText().SetFontAndSize(bold, 6.5f)
+                    canvas.BeginText().SetFontAndSize(bold, 6.5f).SetCharacterSpacing(0.45f)
                         .MoveText(60, 680).ShowText("DA396UK02050127000001").EndText();
                     canvas.BeginText().SetFontAndSize(regular, 10f)
                         .MoveText(60, 120).ShowText("SERIAL: DA396UK02050127000001-DA396UK02050127000200").EndText();
@@ -407,6 +407,7 @@ namespace WindowsFormsApp3.Tests.Forms
                 Assert.Contains("DA396UK02050127000200", rangeCard.Text);
                 Assert.Contains("Helvetica-Bold", rangeCard.Text);
                 Assert.Contains("6.5 pt", rangeCard.Text);
+                Assert.Contains("字距 +0.45 pt", rangeCard.Text);
                 Assert.Contains("来源待核对", rangeCard.Text);
             }
             finally

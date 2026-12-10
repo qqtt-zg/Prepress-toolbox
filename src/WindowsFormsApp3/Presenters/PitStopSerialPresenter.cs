@@ -55,6 +55,7 @@ namespace WindowsFormsApp3.Presenters
         private string _originalBackupPath;
         private string _lastAlertedFinishedSignature;
         private bool _finishedSizeAlertOpen;
+        private bool _restoreBackupInProgress;
         private PitStopFinishedSizeForm _activeFinishedSizeAlert;
         private Task _sizeRefreshTask = Task.CompletedTask;
         private AcrobatActiveDocState _link;
@@ -909,7 +910,7 @@ namespace WindowsFormsApp3.Presenters
 
         private void ScheduleWorkCopySaveSync()
         {
-            if (_disposed || _sendToMonitorInProgress || _firstCodeColorBusy || !IsUsingTaggedWorkCopy)
+            if (_disposed || _sendToMonitorInProgress || _restoreBackupInProgress || _firstCodeColorBusy || !IsUsingTaggedWorkCopy)
                 return;
 
             try
@@ -928,7 +929,7 @@ namespace WindowsFormsApp3.Presenters
         /// </summary>
         internal async Task<bool> TrySyncWorkingCopySaveToOriginalAsync(bool skipDebounce = false)
         {
-            if (_disposed || _sendToMonitorInProgress || _firstCodeColorBusy || _syncingWorkCopyToSource || !IsUsingTaggedWorkCopy)
+            if (_disposed || _sendToMonitorInProgress || _restoreBackupInProgress || _firstCodeColorBusy || _syncingWorkCopyToSource || !IsUsingTaggedWorkCopy)
                 return false;
 
             string workPath = _taggedWorkCopyPath;
@@ -1638,6 +1639,7 @@ namespace WindowsFormsApp3.Presenters
                     new PitStopCheckItemResult { Name = "首尾流水号", Badge = serialBadge, Detail = serialDetails, Matches = serialMatch }
                 },
                 RestoreBackup = () => RestoreFromOriginalBackup(currentPath),
+                RestoreBackupAsync = () => RestoreFromOriginalBackupAsync(currentPath),
                 OpenModified = () =>
                 {
                     bool ok = PitStopBackupService.OpenWithDefaultApp(currentPath, out string err);
@@ -1680,10 +1682,91 @@ namespace WindowsFormsApp3.Presenters
             alertForm.Show(_view);
         }
 
-        internal (bool Success, string Message) RestoreFromOriginalBackup(string targetPath)
+        internal async Task<(bool Success, string Message)> RestoreFromOriginalBackupAsync(string targetPath)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(targetPath))
+                return (false, "目标文件路径无效，无法执行替换。");
+            if (_restoreBackupInProgress)
+                return (false, "正在执行备份替换，请稍候…");
+
+            _restoreBackupInProgress = true;
+            _linkWatchTimer.Stop();
+            StopWorkCopyWatcher();
+            bool closedTargetInAcrobat = false;
+            try
+            {
+                // 1. 先自动关闭 Acrobat 中已打开的当前标签页并等待文件锁释放（不弹保存确认）
+                var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
+                closedTargetInAcrobat = closeResult.Success && closeResult.DocumentWasOpen;
+
+                bool syncSourceOriginal = IsUsingTaggedWorkCopy &&
+                    !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
+                    !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase);
+                if (syncSourceOriginal)
+                {
+                    await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
+                }
+
+                // 2. 用改前原稿备份替换工作文件（标色工作副本模式下同步还原原目录原始文件）
+                var restored = RestoreFromOriginalBackup(targetPath, syncSourceOriginal);
+                if (!restored.Success)
+                {
+                    string message = !closeResult.Success && !string.IsNullOrWhiteSpace(closeResult.Message)
+                        ? $"{closeResult.Message}\n{restored.Message}"
+                        : restored.Message;
+                    return (false, message);
+                }
+
+                // 3. 若此前由助手自动关闭了 Acrobat 标签页，替换后自动重新打开已还原的原稿，方便操作员直接重做
+                if (!_disposed && closedTargetInAcrobat && File.Exists(targetPath))
+                {
+                    _link = null;
+                    _trackedDocViewHandles = Array.Empty<IntPtr>();
+                    _openDroppedFile(targetPath);
+                    BeginWatchingExternalFileClose();
+                }
+
+                string okMessage = closedTargetInAcrobat
+                    ? "已自动关闭原标签页、用原稿备份替换并重新打开。"
+                    : restored.Message;
+                if (!_disposed)
+                    _view.ShowStatus(okMessage);
+                return (true, okMessage);
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Error($"PitStop 自动关闭并恢复原稿备份失败（{targetPath}）。", ex);
+                return (false, "恢复原稿备份失败：" + ex.Message);
+            }
+            finally
+            {
+                _restoreBackupInProgress = false;
+                if (!_disposed && !_view.IsDisposed && _page != null)
+                {
+                    if (IsUsingTaggedWorkCopy && File.Exists(_taggedWorkCopyPath))
+                        StartWorkCopyWatcher(_taggedWorkCopyPath);
+                    UpdateWatchTimerState();
+                }
+            }
+        }
+
+        internal (bool Success, string Message) RestoreFromOriginalBackup(string targetPath) =>
+            RestoreFromOriginalBackup(targetPath, syncSourceOriginal: false);
+
+        private (bool Success, string Message) RestoreFromOriginalBackup(string targetPath, bool syncSourceOriginal)
         {
             if (!_backupService.TryRestoreBackup(_originalBackupPath, targetPath, out string error))
                 return (false, error);
+
+            if (syncSourceOriginal && !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
+                !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!_backupService.TryRestoreBackup(_originalBackupPath, _sourceOriginalPath, out string origError))
+                {
+                    LogHelper.Warn($"PitStop 备份恢复工作副本成功，但同步还原原目录原稿失败（{_sourceOriginalPath}）：{origError}");
+                    return (false, "已还原工作副本，但原目录文件正被占用无法同步替换：" + origError);
+                }
+            }
 
             // 替换成功后立即同步最新文件指纹并重置保存复核标记，避免后台轮询把刚还原的原稿再次当成异常。
             try
@@ -1691,11 +1774,26 @@ namespace WindowsFormsApp3.Presenters
                 var restoredStamp = PitStopPdfFileIdentity.Read(targetPath);
                 _fileVersion = restoredStamp;
                 _savedSizeVersion = restoredStamp;
+                if (IsUsingTaggedWorkCopy && string.Equals(_taggedWorkCopyPath, targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    _workCopyLastSyncedVersion = restoredStamp;
+                    _firstCodeTagged = false;
+                    _firstCodeTaggedWithPrefix = null;
+                    _firstCodeTaggedText = null;
+                    _firstCodeTaggedFileVersion = null;
+                }
                 _pendingSizeVersion = null;
                 _savedSizeReadFailed = false;
                 _pageCountCheckedAfterRead = false;
                 _savedSerialBounds = null;
                 _lastAlertedFinishedSignature = null;
+                try
+                {
+                    var savedDoc = PitStopFinishedSizeService.ReadSavedDocument(targetPath, _page?.PageNumber ?? 1);
+                    _savedPdfPages = savedDoc.TotalPages;
+                    _savedPageSize = savedDoc.PageSize;
+                }
+                catch { }
             }
             catch (Exception ex)
             {
@@ -1703,7 +1801,11 @@ namespace WindowsFormsApp3.Presenters
             }
 
             if (!_disposed)
+            {
+                SyncFirstCodeColorView();
+                UpdateFinishedSizeStatus();
                 _view.ShowStatus("已用改前原稿备份替换原文件。");
+            }
             return (true, "已用改前原稿备份替换原文件。");
         }
 
@@ -2903,6 +3005,13 @@ namespace WindowsFormsApp3.Presenters
             if (_externalFileUnlockedTicks < 2)
                 return true;
 
+            // 核对异常弹窗打开或正在执行备份恢复时，不能因用户在 Acrobat 中关闭文件而自动清空文档、关闭弹窗或删掉原稿备份！
+            if (_finishedSizeAlertOpen || _restoreBackupInProgress)
+            {
+                _activeFinishedSizeAlert?.NotifySourceDocumentClosedInViewer();
+                return true;
+            }
+
             bool hadSynced = _workCopySyncedAtLeastOnce;
             ClearDocument();
             string msg = hadSynced
@@ -2914,7 +3023,7 @@ namespace WindowsFormsApp3.Presenters
 
         private async void OnWatchTimerTick()
         {
-            if (_disposed || _firstCodeColorBusy || _sendToMonitorInProgress)
+            if (_disposed || _firstCodeColorBusy || _sendToMonitorInProgress || _restoreBackupInProgress)
                 return;
             if (!await EnsureLinkedDocumentOpenAsync())
                 return;
@@ -2922,7 +3031,7 @@ namespace WindowsFormsApp3.Presenters
             bool inOpenQuietWindow = _watchExternalFileClose && NowUtc < _externalFileWatchReadyUtc;
             if (!inOpenQuietWindow && IsUsingTaggedWorkCopy)
                 await TrySyncWorkingCopySaveToOriginalAsync(skipDebounce: true);
-            if (_disposed || _firstCodeColorBusy || _sendToMonitorInProgress)
+            if (_disposed || _firstCodeColorBusy || _sendToMonitorInProgress || _restoreBackupInProgress)
                 return;
             if (!await CheckExternalFileStillOpenAsync())
                 return;
@@ -3053,6 +3162,13 @@ namespace WindowsFormsApp3.Presenters
             if (state == AcrobatLinkedDocState.BackgroundTab)
             {
                 ApplyOtherTabPaused(true);
+                return true;
+            }
+
+            // 核对异常弹窗打开或正在执行备份恢复时，用户在 Acrobat 中关闭当前标签页（甚至自动切到其他标签页）绝不能把异常弹窗和原稿备份一起清掉
+            if (_finishedSizeAlertOpen || _restoreBackupInProgress)
+            {
+                _activeFinishedSizeAlert?.NotifySourceDocumentClosedInViewer();
                 return true;
             }
 

@@ -118,6 +118,8 @@ namespace WindowsFormsApp3.Models
     {
         public string FontName { get; internal set; }
         public float? FontSizePt { get; internal set; }
+        /// <summary>成品文字有效字符间距（pt，正值为加宽、负值为收紧、0 为默认字距）。</summary>
+        public float? CharSpacingPt { get; internal set; }
         public string MatchedText { get; internal set; }
         public bool IsFromProductArea { get; internal set; }
         public bool IsOutlinedOrMissing { get; internal set; }
@@ -127,6 +129,15 @@ namespace WindowsFormsApp3.Models
         public string FormatSizePt() => FontSizePt.HasValue
             ? FontSizePt.Value.ToString("0.#", CultureInfo.InvariantCulture) + " pt"
             : null;
+
+        public string FormatCharSpacingPt()
+        {
+            if (!CharSpacingPt.HasValue)
+                return null;
+            float value = Math.Abs(CharSpacingPt.Value) < 0.005f ? 0f : CharSpacingPt.Value;
+            string num = value.ToString("0.##", CultureInfo.InvariantCulture);
+            return value > 0f ? $"+{num} pt" : $"{num} pt";
+        }
     }
 
     public sealed class PitStopSerialExtractResult

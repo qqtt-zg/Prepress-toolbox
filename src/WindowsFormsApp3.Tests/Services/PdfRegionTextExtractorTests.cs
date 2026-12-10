@@ -359,5 +359,91 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Single(pageText.Lines);
             Assert.Equal("SERIAL: AA0051-AA0053", pageText.Lines[0].Text);
         }
+
+        [Fact]
+        public void ExtractsCharSpacingFromExplicitTcTjArrayCtmScaleAndSplitCorelGlyphs()
+        {
+            using (var pdf = new PdfDocument(new PdfWriter(_path)))
+            {
+                var bold = PdfFontFactory.CreateFont(StandardFonts.HELVETICA_BOLD);
+                var page = pdf.AddNewPage(new PageSize(500, 500));
+                var canvas = new PdfCanvas(page);
+
+                // 1) PitStop 风格：显式 0.44 Tc，8.8 pt
+                canvas.BeginText()
+                    .SetFontAndSize(bold, 8.8f)
+                    .SetCharacterSpacing(0.44f)
+                    .MoveText(40, 440)
+                    .ShowText("25391270462100001")
+                    .EndText();
+
+                // 2) CorelDRAW 风格：Tc=0，但逐字用 5.50 TD 定位（9pt Helvetica-Bold 数字宽 5.004pt，实际字距 +0.50pt）
+                string digits = "25391270462100001";
+                canvas.BeginText()
+                    .SetFontAndSize(bold, 9f)
+                    .SetCharacterSpacing(0f)
+                    .MoveText(40, 380);
+                for (int i = 0; i < digits.Length; i++)
+                {
+                    if (i > 0)
+                        canvas.MoveText(5.50f, 0f);
+                    canvas.ShowText(digits.Substring(i, 1));
+                }
+                canvas.EndText();
+
+                // 3) CTM 2x 缩放 + 0.22 Tc => 页面实际字距 0.44 pt
+                canvas.SaveState();
+                canvas.ConcatMatrix(2, 0, 0, 2, 0, 0);
+                canvas.BeginText()
+                    .SetFontAndSize(bold, 4.5f)
+                    .SetCharacterSpacing(0.22f)
+                    .MoveText(20, 160)
+                    .ShowText("AA0001")
+                    .EndText();
+                canvas.RestoreState();
+
+                // 4) 负字距收紧：-0.25 Tc
+                canvas.BeginText()
+                    .SetFontAndSize(bold, 10f)
+                    .SetCharacterSpacing(-0.25f)
+                    .MoveText(40, 260)
+                    .ShowText("BB0001")
+                    .EndText();
+
+                // 5) 默认零字距：Tc=0
+                canvas.BeginText()
+                    .SetFontAndSize(bold, 10f)
+                    .SetCharacterSpacing(0f)
+                    .MoveText(40, 200)
+                    .ShowText("CC0001")
+                    .EndText();
+
+                // 6) Illustrator TJ 数组：每字间 -56/1000 em @ 9pt => +0.504 pt
+                var tjArray = new PdfArray();
+                string tjDigits = "98765432";
+                for (int i = 0; i < tjDigits.Length; i++)
+                {
+                    if (i > 0)
+                        tjArray.Add(new PdfNumber(-56));
+                    tjArray.Add(new PdfString(tjDigits.Substring(i, 1)));
+                }
+                canvas.BeginText()
+                    .SetFontAndSize(bold, 9f)
+                    .SetCharacterSpacing(0f)
+                    .MoveText(40, 140)
+                    .ShowText(tjArray)
+                    .EndText();
+            }
+
+            var pageText = PdfRegionTextExtractor.Read(_path, 1);
+            Assert.Equal(6, pageText.Lines.Count);
+
+            Assert.Equal(0.44f, pageText.Lines[0].Spans[0].CharSpacingPt);
+            Assert.Equal(0.5f, pageText.Lines[1].Spans[0].CharSpacingPt);
+            Assert.Equal(0.44f, pageText.Lines[2].Spans[0].CharSpacingPt);
+            Assert.Equal(-0.25f, pageText.Lines[3].Spans[0].CharSpacingPt);
+            Assert.Equal(0f, pageText.Lines[4].Spans[0].CharSpacingPt);
+            Assert.Equal(0.5f, pageText.Lines[5].Spans[0].CharSpacingPt);
+        }
     }
 }
