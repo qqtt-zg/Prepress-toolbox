@@ -737,13 +737,16 @@ namespace WindowsFormsApp3.Tests.Services
                 var alertForm = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
                 Assert.NotNull(alertForm);
                 Assert.True(alertForm.Visible);
-                // 方案 A 翡翠绿快捷修复横条必须出现
+                // 方案 A 翡翠绿快捷修复横条必须出现，并展示「保留原地 / 移至监控 / 复制到监控」
                 var dupCard = Assert.Single(alertForm.Controls.Find("PitStopAutoDuplicateCard", true));
                 Assert.NotNull(dupCard);
+                Assert.Single(alertForm.Controls.Find("PitStopDupPostKeepLocal", true));
+                Assert.Single(alertForm.Controls.Find("PitStopDupPostMoveMonitor", true));
+                Assert.Single(alertForm.Controls.Find("PitStopDupPostCopyMonitor", true));
                 var runBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alertForm.Controls.Find("PitStopRunAutoDuplicate", true)));
-                Assert.Contains("3→6页", runBtn.Text);
+                Assert.Equal("补成6页并保留原地", runBtn.Text);
 
-                // 默认应为 112233 同号连出，测试也支持切换到 123123 再点击或直接用默认 112233
+                // 默认应为 112233 同号连出 + 保留原地
                 var click = typeof(Control).GetMethod("OnClick", flags);
                 click.Invoke(runBtn, new object[] { EventArgs.Empty });
 
@@ -756,15 +759,28 @@ namespace WindowsFormsApp3.Tests.Services
 
                 Assert.True(closeCalled);
                 Assert.False(reopenCalled); // 按偏好：补完不重开 Acrobat
-                Assert.Equal("核对通过", view.LastFinishedSizeLabel);
+                Assert.True(File.Exists(pdfPath));
                 Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+                // 保留原地且 Acrobat 已关闭后，助手文档信息与原稿备份必须同步清空
+                Assert.Null(type.GetField("_page", flags).GetValue(presenter));
+                Assert.Null(type.GetField("_path", flags).GetValue(presenter));
+                Assert.False(view.CanCheckFinishedSize);
+                var statusLabel = Assert.Single(view.Controls.Find("PitStopStatus", true));
+                Assert.Contains("旧数据已清空", statusLabel.Text);
                 // 验证 112233 页序：第1、2页均为 00001，第3、4页均为 00002，第5、6页均为 00003
                 Assert.Contains("25391270462100001", PdfRegionTextExtractor.Read(pdfPath, 1).Lines[0].Text);
                 Assert.Contains("25391270462100001", PdfRegionTextExtractor.Read(pdfPath, 2).Lines[0].Text);
                 Assert.Contains("25391270462100002", PdfRegionTextExtractor.Read(pdfPath, 3).Lines[0].Text);
                 Assert.Contains("25391270462100003", PdfRegionTextExtractor.Read(pdfPath, 6).Lines[0].Text);
 
-                // 再次验证当第 1/2 页同号但少码（比如 3 号×2 份只做了 4 页或 2 页+1 页）时不出现一键补双份横条
+                // 重新打开稿件，验证当第 1/2 页同号但少码时不出现一键补双份横条
+                WritePage(pdfPath, widthMm: 45, heightMm: 45, pages: 1, serialText: "S.N:25391270462100001-25391270462100003");
+                await presenter.OpenPathAsync(pdfPath, 1);
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+
                 WriteNumberedPages(replacement, 49f, 49f, new[]
                 {
                     "25391270462100001",
@@ -780,6 +796,110 @@ namespace WindowsFormsApp3.Tests.Services
             }
             finally
             {
+                view.Hide();
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        [UIFact]
+        public async Task SendToMonitorInterceptAlertDefaultsToTransferAndClearsHelperAfterMoveOrCopy()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStop-dup-transfer-" + Guid.NewGuid().ToString("N"));
+            string sourceDir = Path.Combine(tempRoot, "source");
+            string monitorDir = Path.Combine(tempRoot, "monitor");
+            string backupDir = Path.Combine(tempRoot, "backups");
+            string logDir = Path.Combine(tempRoot, "logs");
+            Directory.CreateDirectory(sourceDir);
+            Directory.CreateDirectory(monitorDir);
+
+            string pdfMove = Path.Combine(sourceDir, "690 HYS000165 6张 移动测试.pdf");
+            string pdfCopy = Path.Combine(sourceDir, "690 HYS000165 6张 复制测试.pdf");
+            bool origCopyPref = WindowsFormsApp3.Utils.AppSettings.PitStopSerialOptions.SendToMonitorCopy;
+            WindowsFormsApp3.Utils.AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = false);
+
+            var backupService = new PitStopBackupService(backupDir, logDir);
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, _ => { },
+                backupService: backupService,
+                saveInAcrobat: _ => new AcrobatDocActionResult { Success = true, DocumentWasOpen = true },
+                closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true }),
+                getMonitorDirectory: () => monitorDir);
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(PitStopSerialPresenter);
+            var click = typeof(Control).GetMethod("OnClick", flags);
+            try
+            {
+                view.Show();
+
+                // 1) 点「保存并移动至监控」触发拦截弹窗 -> 默认选中「移至监控」 -> 一键补齐并移至监控、删除原文件并清空助手
+                WritePage(pdfMove, widthMm: 45, heightMm: 45, pages: 1, serialText: "S.N:25391270462100001-25391270462100003");
+                await presenter.OpenPathAsync(pdfMove, 1);
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+                WriteNumberedPages(pdfMove, 49f, 49f, new[] { "25391270462100001", "25391270462100002", "25391270462100003" });
+
+                bool blockedMove = await presenter.SendToMonitorAsync();
+                Assert.False(blockedMove);
+                var alertMove = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
+                Assert.NotNull(alertMove);
+                var moveRunBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alertMove.Controls.Find("PitStopRunAutoDuplicate", true)));
+                Assert.Equal("补成6页并移至监控", moveRunBtn.Text);
+                click.Invoke(moveRunBtn, new object[] { EventArgs.Empty });
+
+                var deadline1 = DateTime.UtcNow.AddSeconds(6);
+                while (!alertMove.IsDisposed && DateTime.UtcNow < deadline1)
+                {
+                    Application.DoEvents();
+                    await Task.Delay(25);
+                }
+
+                string movedTarget = Path.Combine(monitorDir, Path.GetFileName(pdfMove));
+                Assert.False(File.Exists(pdfMove));
+                Assert.True(File.Exists(movedTarget));
+                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(movedTarget, 1).TotalPages);
+                Assert.Null(type.GetField("_page", flags).GetValue(presenter));
+                Assert.False(view.CanCheckFinishedSize);
+
+                // 2) 在弹窗里手动切换到「复制到监控」-> 补齐并复制到监控、保留本地 6 页文件并清空助手
+                WritePage(pdfCopy, widthMm: 45, heightMm: 45, pages: 1, serialText: "S.N:25391270462100001-25391270462100003");
+                await presenter.OpenPathAsync(pdfCopy, 1);
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+                WriteNumberedPages(pdfCopy, 49f, 49f, new[] { "25391270462100001", "25391270462100002", "25391270462100003" });
+
+                bool blockedCopy = await presenter.SendToMonitorAsync();
+                Assert.False(blockedCopy);
+                var alertCopy = (PitStopFinishedSizeForm)type.GetField("_activeFinishedSizeAlert", flags).GetValue(presenter);
+                Assert.NotNull(alertCopy);
+                var copyChoiceBtn = Assert.Single(alertCopy.Controls.Find("PitStopDupPostCopyMonitor", true));
+                click.Invoke(copyChoiceBtn, new object[] { EventArgs.Empty });
+                var copyRunBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alertCopy.Controls.Find("PitStopRunAutoDuplicate", true)));
+                Assert.Equal("补成6页并复制到监控", copyRunBtn.Text);
+                click.Invoke(copyRunBtn, new object[] { EventArgs.Empty });
+
+                var deadline2 = DateTime.UtcNow.AddSeconds(6);
+                while (!alertCopy.IsDisposed && DateTime.UtcNow < deadline2)
+                {
+                    Application.DoEvents();
+                    await Task.Delay(25);
+                }
+
+                string copiedTarget = Path.Combine(monitorDir, Path.GetFileName(pdfCopy));
+                Assert.True(File.Exists(pdfCopy));
+                Assert.True(File.Exists(copiedTarget));
+                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(pdfCopy, 1).TotalPages);
+                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(copiedTarget, 1).TotalPages);
+                Assert.Null(type.GetField("_page", flags).GetValue(presenter));
+                Assert.False(view.CanCheckFinishedSize);
+            }
+            finally
+            {
+                WindowsFormsApp3.Utils.AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = origCopyPref);
                 view.Hide();
                 try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
             }

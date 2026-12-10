@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.28
-AppVerName=大诚重命名工具 v2.8.28
+AppVersion=2.8.29
+AppVerName=大诚重命名工具 v2.8.29
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.28 更新内容：PitStop 助手页数核对升级为精准诊断（抽检第 2 页与末页尾码，精确区分「未按一式2份」「少码」「少码且未双份」，防止少码误判为漏双份）；当且仅当号码齐全仅缺双份时，异常弹窗显示翡翠绿「一键补成一式2份」快捷修复横条（支持 112233 同号连出与 123123 整套循环切换，自动关闭 Acrobat 标签页、补齐页数落盘复核后关闭弹窗并保持助手就绪）。
+AppComments=V2.8.29 更新内容：PitStop 助手一键补成一式两份快捷条新增「补完后：保留原地 / 移至监控 / 复制到监控」三选一去向切换（由保存并移动/复制触发拦截时默认选中对应送监控动作，后台保存触发默认保留原地，仅三项核对全部通过后才执行送监控）；无论保留原地还是送入监控，补齐并关闭 Acrobat 后同步清空助手当前文档信息与临时备份。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.28_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.29_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

@@ -9,6 +9,13 @@ using WindowsFormsApp3.Services;
 
 namespace WindowsFormsApp3.Forms.Utils
 {
+    internal enum PitStopDuplicatePostAction
+    {
+        KeepLocal = 0,
+        MoveToMonitor = 1,
+        CopyToMonitor = 2
+    }
+
     /// <summary>
     /// 异常审核弹窗（方案 A）所需的上下文数据与交互回调。
     /// </summary>
@@ -27,10 +34,11 @@ namespace WindowsFormsApp3.Forms.Utils
         public int AutoDuplicateCopies { get; set; } = 1;
         public string AutoDuplicateFirstCodeSample { get; set; }
         public string AutoDuplicateLastCodeSample { get; set; }
+        public PitStopDuplicatePostAction DefaultAutoDuplicatePostAction { get; set; } = PitStopDuplicatePostAction.KeepLocal;
         public IReadOnlyList<PitStopCheckItemResult> CheckItems { get; set; } = Array.Empty<PitStopCheckItemResult>();
         public Func<(bool Success, string Message)> RestoreBackup { get; set; }
         public Func<Task<(bool Success, string Message)>> RestoreBackupAsync { get; set; }
-        public Func<PdfSplitService.PageCopyPattern, Task<(bool Success, string Message)>> DuplicateToCopiesAsync { get; set; }
+        public Func<PdfSplitService.PageCopyPattern, PitStopDuplicatePostAction, Task<(bool Success, string Message)>> DuplicateToCopiesAsync { get; set; }
         public Func<(bool Success, string Message)> OpenModified { get; set; }
         public Func<(bool Success, string Message)> OpenBoth { get; set; }
         public Func<string, (bool Success, string LogPath, string Message)> ExportDisputeLog { get; set; }
@@ -297,9 +305,13 @@ namespace WindowsFormsApp3.Forms.Utils
                 context.AutoDuplicateSourcePages > 0 &&
                 context.AutoDuplicateCopies > 1;
             var selectedDupPattern = PdfSplitService.PageCopyPattern.ContinuousRepeat;
+            var selectedPostAction = context.DefaultAutoDuplicatePostAction;
             AntdUI.Button dupRunButton = null;
             Button dupPatternContinuous = null;
             Button dupPatternAlternating = null;
+            Button dupPostKeepLocal = null;
+            Button dupPostMoveMonitor = null;
+            Button dupPostCopyMonitor = null;
             if (canAutoDuplicate)
             {
                 long srcPages = context.AutoDuplicateSourcePages;
@@ -311,15 +323,15 @@ namespace WindowsFormsApp3.Forms.Utils
                     string first = ShortCodeTail(context.AutoDuplicateFirstCodeSample, "00001");
                     string last = ShortCodeTail(context.AutoDuplicateLastCodeSample, srcPages.ToString(CultureInfo.InvariantCulture).PadLeft(Math.Max(3, first.Length), '0'));
                     return pattern == PdfSplitService.PageCopyPattern.ContinuousRepeat
-                        ? $"页序预览：{first}, {first}, … , {last}, {last}（同号连出）"
-                        : $"页序预览：{first} … {last}, {first} … {last}（整套循环）";
+                        ? $"预览：{first}, {first} … {last}, {last}"
+                        : $"预览：{first}…{last}, {first}…{last}";
                 }
 
                 var dupCard = new Panel
                 {
                     Name = "PitStopAutoDuplicateCard",
                     Width = innerWidth,
-                    Height = 104,
+                    Height = 136,
                     BackColor = Color.FromArgb(240, 253, 244),
                     Margin = new Padding(0, 0, 0, 10)
                 };
@@ -333,27 +345,27 @@ namespace WindowsFormsApp3.Forms.Utils
 
                 var dupTitle = new Label
                 {
-                    Text = $"⚡ 检测到 {srcPages} 个流水号已全部齐全，仅缺少一式 {targetCopies} 份",
+                    Text = $"⚡ 检测到 {srcPages} 个流水号已全部齐全，仅缺少一式 {targetCopies} 份（{srcPages}→{dstPages}页）",
                     Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
                     ForeColor = Color.FromArgb(22, 101, 52),
                     BackColor = Color.Transparent,
                     Bounds = new Rectangle(12, 7, innerWidth - 20, 20),
                     AutoEllipsis = true
                 };
-                var dupSub = new Label
-                {
-                    Text = $"自动关闭 Acrobat → 补齐 {dstPages} 页落盘并核对（不重开 Acrobat）",
-                    Font = new Font("Microsoft YaHei UI", 8.0f),
-                    ForeColor = Color.FromArgb(21, 128, 61),
-                    BackColor = Color.Transparent,
-                    Bounds = new Rectangle(12, 27, innerWidth - 20, 18),
-                    AutoEllipsis = true
-                };
 
+                var patternLabel = new Label
+                {
+                    Text = "页序：",
+                    Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(22, 101, 52),
+                    BackColor = Color.Transparent,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Bounds = new Rectangle(12, 31, 42, 26)
+                };
                 var patternHost = new Panel
                 {
                     BackColor = Color.FromArgb(220, 252, 231),
-                    Bounds = new Rectangle(12, 48, 266, 30)
+                    Bounds = new Rectangle(54, 30, 238, 28)
                 };
                 patternHost.Paint += (s, e) =>
                 {
@@ -369,7 +381,7 @@ namespace WindowsFormsApp3.Forms.Utils
                     Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold),
                     Cursor = Cursors.Hand,
                     TabStop = false,
-                    Bounds = new Rectangle(2, 2, 130, 26)
+                    Bounds = new Rectangle(2, 2, 116, 24)
                 };
                 dupPatternContinuous.FlatAppearance.BorderSize = 0;
 
@@ -381,17 +393,81 @@ namespace WindowsFormsApp3.Forms.Utils
                     Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Regular),
                     Cursor = Cursors.Hand,
                     TabStop = false,
-                    Bounds = new Rectangle(134, 2, 130, 26)
+                    Bounds = new Rectangle(120, 2, 116, 24)
                 };
                 dupPatternAlternating.FlatAppearance.BorderSize = 0;
                 patternHost.Controls.AddRange(new Control[] { dupPatternContinuous, dupPatternAlternating });
 
+                var dupPreview = new Label
+                {
+                    Name = "PitStopDupPatternPreview",
+                    Text = BuildPatternPreview(selectedDupPattern),
+                    Font = new Font("Consolas", 8.0f),
+                    ForeColor = Color.FromArgb(22, 101, 52),
+                    BackColor = Color.Transparent,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Bounds = new Rectangle(300, 31, innerWidth - 310, 26),
+                    AutoEllipsis = true
+                };
+
+                var postActionLabel = new Label
+                {
+                    Text = "补完后：",
+                    Font = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(22, 101, 52),
+                    BackColor = Color.Transparent,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Bounds = new Rectangle(12, 63, 52, 28)
+                };
+                var postActionHost = new Panel
+                {
+                    BackColor = Color.FromArgb(220, 252, 231),
+                    Bounds = new Rectangle(64, 63, 278, 28)
+                };
+                postActionHost.Paint += (s, e) =>
+                {
+                    using (var border = new Pen(Color.FromArgb(134, 239, 172)))
+                        e.Graphics.DrawRectangle(border, 0, 0, postActionHost.Width - 1, postActionHost.Height - 1);
+                };
+
+                Button CreateSegmentButton(string name, string text, int x, int w)
+                {
+                    var btn = new Button
+                    {
+                        Name = name,
+                        Text = text,
+                        FlatStyle = FlatStyle.Flat,
+                        Font = new Font("Microsoft YaHei UI", 8.0f),
+                        Cursor = Cursors.Hand,
+                        TabStop = false,
+                        Bounds = new Rectangle(x, 2, w, 24)
+                    };
+                    btn.FlatAppearance.BorderSize = 0;
+                    return btn;
+                }
+
+                dupPostKeepLocal = CreateSegmentButton("PitStopDupPostKeepLocal", "保留原地", 2, 84);
+                dupPostMoveMonitor = CreateSegmentButton("PitStopDupPostMoveMonitor", "移至监控", 88, 92);
+                dupPostCopyMonitor = CreateSegmentButton("PitStopDupPostCopyMonitor", "复制到监控", 182, 94);
+                postActionHost.Controls.AddRange(new Control[] { dupPostKeepLocal, dupPostMoveMonitor, dupPostCopyMonitor });
+
+                var dupSub = new Label
+                {
+                    Text = "自动关 Acrobat → 补齐落盘并核对 → 清空助手",
+                    Font = new Font("Microsoft YaHei UI", 7.8f),
+                    ForeColor = Color.FromArgb(21, 128, 61),
+                    BackColor = Color.Transparent,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Bounds = new Rectangle(12, 99, innerWidth - 266, 26),
+                    AutoEllipsis = true
+                };
+
                 dupRunButton = new AntdUI.Button
                 {
                     Name = "PitStopRunAutoDuplicate",
-                    Text = $"一键补成一式{targetCopies}份（{srcPages}→{dstPages}页）",
+                    Text = $"补成{dstPages}页并保留原地",
                     Type = AntdUI.TTypeMini.Success,
-                    Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold),
+                    Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
                     Radius = 6,
                     BackColor = Color.FromArgb(22, 163, 74),
                     BackHover = Color.FromArgb(21, 128, 61),
@@ -401,18 +477,7 @@ namespace WindowsFormsApp3.Forms.Utils
                     ForeActive = Color.White,
                     BorderWidth = 0f,
                     WaveSize = 0,
-                    Bounds = new Rectangle(innerWidth - 246, 47, 236, 32)
-                };
-
-                var dupPreview = new Label
-                {
-                    Name = "PitStopDupPatternPreview",
-                    Text = BuildPatternPreview(selectedDupPattern),
-                    Font = new Font("Consolas", 8.0f),
-                    ForeColor = Color.FromArgb(22, 101, 52),
-                    BackColor = Color.Transparent,
-                    Bounds = new Rectangle(12, 82, innerWidth - 24, 18),
-                    AutoEllipsis = true
+                    Bounds = new Rectangle(innerWidth - 246, 97, 236, 30)
                 };
 
                 void ApplyDupPatternVisuals()
@@ -428,7 +493,34 @@ namespace WindowsFormsApp3.Forms.Utils
                     dupPreview.Text = BuildPatternPreview(selectedDupPattern);
                 }
 
+                void ApplyPostActionVisuals()
+                {
+                    void StyleSeg(Button btn, bool active)
+                    {
+                        btn.BackColor = active ? Color.White : Color.Transparent;
+                        btn.ForeColor = active ? Color.FromArgb(21, 128, 61) : Color.FromArgb(22, 101, 52);
+                        btn.Font = new Font("Microsoft YaHei UI", 8.0f, active ? FontStyle.Bold : FontStyle.Regular);
+                    }
+                    StyleSeg(dupPostKeepLocal, selectedPostAction == PitStopDuplicatePostAction.KeepLocal);
+                    StyleSeg(dupPostMoveMonitor, selectedPostAction == PitStopDuplicatePostAction.MoveToMonitor);
+                    StyleSeg(dupPostCopyMonitor, selectedPostAction == PitStopDuplicatePostAction.CopyToMonitor);
+
+                    dupRunButton.Text = selectedPostAction switch
+                    {
+                        PitStopDuplicatePostAction.MoveToMonitor => $"补成{dstPages}页并移至监控",
+                        PitStopDuplicatePostAction.CopyToMonitor => $"补成{dstPages}页并复制到监控",
+                        _ => $"补成{dstPages}页并保留原地"
+                    };
+                    dupSub.Text = selectedPostAction switch
+                    {
+                        PitStopDuplicatePostAction.MoveToMonitor => "自动关 Acrobat → 补齐核对后移至监控并清空助手",
+                        PitStopDuplicatePostAction.CopyToMonitor => "自动关 Acrobat → 补齐核对后复制到监控并清空助手",
+                        _ => "自动关 Acrobat → 补齐核对后保留原地并清空助手"
+                    };
+                }
+
                 ApplyDupPatternVisuals();
+                ApplyPostActionVisuals();
                 dupPatternContinuous.Click += (_, _) =>
                 {
                     selectedDupPattern = PdfSplitService.PageCopyPattern.ContinuousRepeat;
@@ -439,8 +531,27 @@ namespace WindowsFormsApp3.Forms.Utils
                     selectedDupPattern = PdfSplitService.PageCopyPattern.AlternatingCycle;
                     ApplyDupPatternVisuals();
                 };
+                dupPostKeepLocal.Click += (_, _) =>
+                {
+                    selectedPostAction = PitStopDuplicatePostAction.KeepLocal;
+                    ApplyPostActionVisuals();
+                };
+                dupPostMoveMonitor.Click += (_, _) =>
+                {
+                    selectedPostAction = PitStopDuplicatePostAction.MoveToMonitor;
+                    ApplyPostActionVisuals();
+                };
+                dupPostCopyMonitor.Click += (_, _) =>
+                {
+                    selectedPostAction = PitStopDuplicatePostAction.CopyToMonitor;
+                    ApplyPostActionVisuals();
+                };
 
-                dupCard.Controls.AddRange(new Control[] { dupTitle, dupSub, patternHost, dupRunButton, dupPreview });
+                dupCard.Controls.AddRange(new Control[]
+                {
+                    dupTitle, patternLabel, patternHost, dupPreview,
+                    postActionLabel, postActionHost, dupSub, dupRunButton
+                });
                 root.Controls.Add(dupCard);
             }
 
@@ -786,6 +897,9 @@ namespace WindowsFormsApp3.Forms.Utils
                 if (dupRunButton != null) dupRunButton.Enabled = false;
                 if (dupPatternContinuous != null) dupPatternContinuous.Enabled = false;
                 if (dupPatternAlternating != null) dupPatternAlternating.Enabled = false;
+                if (dupPostKeepLocal != null) dupPostKeepLocal.Enabled = false;
+                if (dupPostMoveMonitor != null) dupPostMoveMonitor.Enabled = false;
+                if (dupPostCopyMonitor != null) dupPostCopyMonitor.Enabled = false;
                 confirmYes.Enabled = false;
                 confirmNo.Enabled = false;
                 dismissButton.Enabled = false;
@@ -824,6 +938,9 @@ namespace WindowsFormsApp3.Forms.Utils
                     if (dupRunButton != null) dupRunButton.Enabled = true;
                     if (dupPatternContinuous != null) dupPatternContinuous.Enabled = true;
                     if (dupPatternAlternating != null) dupPatternAlternating.Enabled = true;
+                    if (dupPostKeepLocal != null) dupPostKeepLocal.Enabled = true;
+                    if (dupPostMoveMonitor != null) dupPostMoveMonitor.Enabled = true;
+                    if (dupPostCopyMonitor != null) dupPostCopyMonitor.Enabled = true;
                     confirmYes.Enabled = true;
                     confirmNo.Enabled = true;
                     dismissButton.Enabled = true;
@@ -834,6 +951,18 @@ namespace WindowsFormsApp3.Forms.Utils
 
             if (dupRunButton != null)
             {
+                void SetDupControlsEnabled(bool enabled)
+                {
+                    dupRunButton.Enabled = enabled;
+                    if (dupPatternContinuous != null) dupPatternContinuous.Enabled = enabled;
+                    if (dupPatternAlternating != null) dupPatternAlternating.Enabled = enabled;
+                    if (dupPostKeepLocal != null) dupPostKeepLocal.Enabled = enabled;
+                    if (dupPostMoveMonitor != null) dupPostMoveMonitor.Enabled = enabled;
+                    if (dupPostCopyMonitor != null) dupPostCopyMonitor.Enabled = enabled;
+                    restoreButton.Enabled = enabled && hasBackup && (context.RestoreBackupAsync != null || context.RestoreBackup != null);
+                    dismissButton.Enabled = enabled;
+                }
+
                 dupRunButton.Click += async (_, _) =>
                 {
                     if (restoreBusy)
@@ -841,22 +970,24 @@ namespace WindowsFormsApp3.Forms.Utils
                     restoreBusy = true;
                     confirmBarVisible = false;
                     confirmBar.Visible = false;
-                    dupRunButton.Enabled = false;
-                    if (dupPatternContinuous != null) dupPatternContinuous.Enabled = false;
-                    if (dupPatternAlternating != null) dupPatternAlternating.Enabled = false;
-                    restoreButton.Enabled = false;
-                    dismissButton.Enabled = false;
+                    SetDupControlsEnabled(false);
                     string patText = selectedDupPattern == PdfSplitService.PageCopyPattern.ContinuousRepeat
                         ? "112233 同号连出"
                         : "123123 整套循环";
-                    UpdateStatusStrip($"正在自动关闭 Acrobat 标签页，并按「{patText}」补成一式{context.AutoDuplicateCopies}份…",
+                    string postText = selectedPostAction switch
+                    {
+                        PitStopDuplicatePostAction.MoveToMonitor => "并移至监控路径",
+                        PitStopDuplicatePostAction.CopyToMonitor => "并复制到监控路径",
+                        _ => "并保留在原地"
+                    };
+                    UpdateStatusStrip($"正在自动关闭 Acrobat 标签页，按「{patText}」补成一式{context.AutoDuplicateCopies}份{postText}…",
                         Color.FromArgb(239, 246, 255), Color.FromArgb(29, 78, 216));
                     AdjustWindowHeight();
 
                     (bool Success, string Message) outcome;
                     try
                     {
-                        outcome = await context.DuplicateToCopiesAsync(selectedDupPattern);
+                        outcome = await context.DuplicateToCopiesAsync(selectedDupPattern, selectedPostAction);
                     }
                     catch (Exception ex)
                     {
@@ -876,11 +1007,7 @@ namespace WindowsFormsApp3.Forms.Utils
                     }
                     else
                     {
-                        dupRunButton.Enabled = true;
-                        if (dupPatternContinuous != null) dupPatternContinuous.Enabled = true;
-                        if (dupPatternAlternating != null) dupPatternAlternating.Enabled = true;
-                        restoreButton.Enabled = hasBackup && (context.RestoreBackupAsync != null || context.RestoreBackup != null);
-                        dismissButton.Enabled = true;
+                        SetDupControlsEnabled(true);
                         UpdateStatusStrip(outcome.Message ?? "补成一式多份失败，请检查文件占用后重试。",
                             Color.FromArgb(255, 251, 235), Color.FromArgb(180, 83, 9));
                     }

@@ -1232,7 +1232,7 @@ namespace WindowsFormsApp3.Presenters
             return null;
         }
 
-        private string ResolveMonitorDirectory()
+        private string ResolveMonitorDirectory(IWin32Window owner = null)
         {
             string dir = _getMonitorDirectory()?.Trim();
             if (!string.IsNullOrWhiteSpace(dir))
@@ -1250,7 +1250,7 @@ namespace WindowsFormsApp3.Presenters
                 {
                     dialog.SelectedPath = Path.GetDirectoryName(preferredDirPath);
                 }
-                if (dialog.ShowDialog(_view) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                if (dialog.ShowDialog(owner ?? _view) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
                 {
                     _view.EnsureTopMost();
                     return null;
@@ -1546,9 +1546,11 @@ namespace WindowsFormsApp3.Presenters
             {
                 _lastAlertedFinishedSignature = null;
                 // 尺寸、页数、首尾码全部核对通过（且为已保存版本）时，即时清理改前原稿备份，不占空间。
+                // 若正在执行一键补份或备份还原流程，先由流程结束时统一收尾，避免中途提前关闭弹窗。
                 if (_pageCountCheckedAfterRead && !_savedSizeReadFailed && !_pendingSizeVersion.HasValue)
                 {
-                    CloseActiveFinishedSizeAlert();
+                    if (!_restoreBackupInProgress)
+                        CloseActiveFinishedSizeAlert();
                     CleanupOriginalBackup();
                 }
                 return;
@@ -1628,6 +1630,10 @@ namespace WindowsFormsApp3.Presenters
                 : pagesMatch == false ? (pageDiagnosis.Badge ?? "页数不符")
                 : "页数待核";
 
+            var defaultDupPostAction = _sendToMonitorInProgress
+                ? (Options.SendToMonitorCopy ? PitStopDuplicatePostAction.CopyToMonitor : PitStopDuplicatePostAction.MoveToMonitor)
+                : PitStopDuplicatePostAction.KeepLocal;
+
             var context = new PitStopVerificationAlertContext
             {
                 Title = title,
@@ -1643,9 +1649,10 @@ namespace WindowsFormsApp3.Presenters
                 AutoDuplicateCopies = pageDiagnosis.TargetCopies,
                 AutoDuplicateFirstCodeSample = _detectedSerialBounds?.First,
                 AutoDuplicateLastCodeSample = _detectedSerialBounds?.Last,
+                DefaultAutoDuplicatePostAction = defaultDupPostAction,
                 DuplicateToCopiesAsync = pagesMatch == false && pageDiagnosis.CanAutoDuplicate
-                    ? (Func<PdfSplitService.PageCopyPattern, Task<(bool Success, string Message)>>)(pattern =>
-                        DuplicateSavedPdfToCopiesAsync(currentPath, pattern))
+                    ? (Func<PdfSplitService.PageCopyPattern, PitStopDuplicatePostAction, Task<(bool Success, string Message)>>)((pattern, postAction) =>
+                        DuplicateSavedPdfToCopiesAsync(currentPath, pattern, postAction))
                     : null,
                 CheckItems = new[]
                 {
@@ -1699,10 +1706,12 @@ namespace WindowsFormsApp3.Presenters
 
         /// <summary>
         /// 号段已齐但仅生成每号 1 页（未按一式 N 份）时，复用 PdfSplitService.CopyPagesWithPattern
-        /// 自动关闭 Acrobat 标签页、补齐份数落盘并复核，不自动重开 Acrobat 且保留助手关联以便直接送监控。
+        /// 自动关闭 Acrobat 标签页、补齐份数落盘并复核，按用户选择保留原地或移动/复制到监控目录，随后清空助手。
         /// </summary>
         internal async Task<(bool Success, string Message)> DuplicateSavedPdfToCopiesAsync(
-            string targetPath, PdfSplitService.PageCopyPattern pattern)
+            string targetPath,
+            PdfSplitService.PageCopyPattern pattern,
+            PitStopDuplicatePostAction postAction = PitStopDuplicatePostAction.KeepLocal)
         {
             if (_disposed || string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
                 return (false, "目标 PDF 不存在，无法补成一式多份。");
@@ -1717,6 +1726,24 @@ namespace WindowsFormsApp3.Presenters
             if (codes <= 0 || codes > int.MaxValue)
                 return (false, "号段页数无效，无法自动补份。");
 
+            bool wantsTransfer = postAction == PitStopDuplicatePostAction.MoveToMonitor ||
+                postAction == PitStopDuplicatePostAction.CopyToMonitor;
+            bool copyToMonitor = postAction == PitStopDuplicatePostAction.CopyToMonitor;
+            string transferVerb = copyToMonitor ? "复制" : "移动";
+            string monitorDir = null;
+            if (wantsTransfer)
+            {
+                monitorDir = ResolveMonitorDirectory(_activeFinishedSizeAlert);
+                if (string.IsNullOrWhiteSpace(monitorDir))
+                    return (false, $"未选择监控路径，已取消补齐并{transferVerb}。");
+            }
+
+            bool usingWorkCopy = IsUsingTaggedWorkCopy;
+            string sourceOriginalToDelete = !copyToMonitor && usingWorkCopy ? _sourceOriginalPath : null;
+            bool syncSourceOriginal = usingWorkCopy &&
+                !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
+                !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase);
+
             _restoreBackupInProgress = true;
             _linkWatchTimer.Stop();
             StopWorkCopyWatcher();
@@ -1725,55 +1752,52 @@ namespace WindowsFormsApp3.Presenters
             {
                 // 1. 先自动关闭 Acrobat 中已打开的当前标签页并等待文件锁释放
                 var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
-                bool syncSourceOriginal = IsUsingTaggedWorkCopy &&
-                    !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
-                    !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase);
                 if (syncSourceOriginal)
                 {
                     await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
                 }
 
-                // 2. 落盘前再核对一次实际页数确为单份页数，避免重复点击把 100 页再翻倍成 200 页
+                // 2. 落盘前再核对一次实际页数：若确为单份页数则补齐，避免重复翻倍；
+                //    若上一次补齐成功但送监控失败，允许直接进入复核与重送监控。
                 var currentDoc = await Task.Run(() => PitStopFinishedSizeService.ReadSavedDocument(targetPath, 1));
-                if (currentDoc.TotalPages != codes)
+                bool alreadyDuplicated = wantsTransfer && currentDoc.TotalPages == expectedTotal;
+                if (!alreadyDuplicated && currentDoc.TotalPages != codes)
                 {
                     return (false, $"当前 PDF 实际为 {currentDoc.TotalPages} 页（非单份 {codes} 页），已取消自动补份。");
                 }
 
-                // 3. 复用项目内置 PdfSplitService.CopyPagesWithPattern 生成目标份数到同目录临时文件
-                string dir = Path.GetDirectoryName(targetPath) ?? Path.GetTempPath();
-                tempDupPath = Path.Combine(dir, $".pitstop_dup_{Guid.NewGuid():N}.pdf");
-                bool copied = await Task.Run(() => new PdfSplitService().CopyPagesWithPattern(
-                    targetPath, tempDupPath, 1, (int)codes, copies, pattern));
-                if (!copied || !File.Exists(tempDupPath))
+                if (!alreadyDuplicated)
                 {
-                    return (false, "生成一式多份 PDF 失败，请检查磁盘空间或文件完整性。");
+                    // 3. 复用项目内置 PdfSplitService.CopyPagesWithPattern 生成目标份数到同目录临时文件
+                    string dir = Path.GetDirectoryName(targetPath) ?? Path.GetTempPath();
+                    tempDupPath = Path.Combine(dir, $".pitstop_dup_{Guid.NewGuid():N}.pdf");
+                    bool copied = await Task.Run(() => new PdfSplitService().CopyPagesWithPattern(
+                        targetPath, tempDupPath, 1, (int)codes, copies, pattern));
+                    if (!copied || !File.Exists(tempDupPath))
+                    {
+                        return (false, "生成一式多份 PDF 失败，请检查磁盘空间或文件完整性。");
+                    }
+
+                    // 4. 覆盖目标文件（并在标色工作副本模式下同步覆盖回原目录原稿）
+                    string replaceError = await Task.Run(() =>
+                    {
+                        if (!PitStopBackupService.TryCopyFileOverwriteWithRetry(tempDupPath, targetPath, out string err))
+                            return err ?? "目标 PDF 仍被占用，无法写入。";
+                        if (syncSourceOriginal &&
+                            !PitStopBackupService.TryCopyFileOverwriteWithRetry(targetPath, _sourceOriginalPath, out string origErr))
+                            return "工作副本已补齐，但原目录文件正被占用无法同步：" + origErr;
+                        return null;
+                    });
+                    if (!string.IsNullOrEmpty(replaceError))
+                    {
+                        string message = !closeResult.Success && !string.IsNullOrWhiteSpace(closeResult.Message)
+                            ? $"{closeResult.Message}\n{replaceError}"
+                            : replaceError;
+                        return (false, message);
+                    }
                 }
 
-                // 4. 覆盖目标文件（并在标色工作副本模式下同步覆盖回原目录原稿）
-                string replaceError = await Task.Run(() =>
-                {
-                    if (!PitStopBackupService.TryCopyFileOverwriteWithRetry(tempDupPath, targetPath, out string err))
-                        return err ?? "目标 PDF 仍被占用，无法写入。";
-                    if (syncSourceOriginal &&
-                        !PitStopBackupService.TryCopyFileOverwriteWithRetry(targetPath, _sourceOriginalPath, out string origErr))
-                        return "工作副本已补齐，但原目录文件正被占用无法同步：" + origErr;
-                    return null;
-                });
-                if (!string.IsNullOrEmpty(replaceError))
-                {
-                    string message = !closeResult.Success && !string.IsNullOrWhiteSpace(closeResult.Message)
-                        ? $"{closeResult.Message}\n{replaceError}"
-                        : replaceError;
-                    return (false, message);
-                }
-
-                // 5. 按用户偏好不自动重开 Acrobat；解除外部关闭自动清屏监控，让助手保持就绪随时可点「保存并移动」
-                _watchExternalFileClose = false;
-                _observedExternalFileOpen = false;
-                _externalFileUnlockedTicks = 0;
-                _link = null;
-                _trackedDocViewHandles = Array.Empty<IntPtr>();
+                // 5. 不重开 Acrobat；先同步工作副本状态，再强制复核三项联核
                 if (syncSourceOriginal)
                 {
                     _workCopySyncedAtLeastOnce = true;
@@ -1781,7 +1805,6 @@ namespace WindowsFormsApp3.Presenters
                     catch { }
                 }
 
-                // 6. 立即强制复核新生成的成品（尺寸/页数/首尾码）
                 _pageCountCheckedAfterRead = true;
                 _lastAlertedFinishedSignature = null;
                 await _sizeRefreshTask;
@@ -1790,12 +1813,84 @@ namespace WindowsFormsApp3.Presenters
                 string patternLabel = pattern == PdfSplitService.PageCopyPattern.ContinuousRepeat
                     ? "112233 同号连出"
                     : "123123 整套循环";
-                string okMsg = _view.LastFinishedSizeMatches == true
-                    ? $"✓ 已按「{patternLabel}」补成一式{copies}份（{expectedTotal} 页，三项核对通过），可直接点「保存并移动」"
-                    : $"已按「{patternLabel}」补成 {expectedTotal} 页，但仍有其他核对项需确认。";
-                if (!_disposed)
-                    _view.ShowStatus(okMsg);
-                return (true, okMsg);
+
+                if (_view.LastFinishedSizeMatches != true)
+                {
+                    string remainingLabel = string.IsNullOrWhiteSpace(_view.LastFinishedSizeLabel)
+                        ? "其他核对项"
+                        : _view.LastFinishedSizeLabel;
+                    string blockedMsg = wantsTransfer
+                        ? $"已按「{patternLabel}」补成 {expectedTotal} 页，但仍存在「{remainingLabel}」，未送入监控目录。"
+                        : $"已按「{patternLabel}」补成 {expectedTotal} 页，但仍存在「{remainingLabel}」，请核对后再继续。";
+                    if (!_disposed)
+                        _view.ShowStatus(blockedMsg);
+                    return (false, blockedMsg);
+                }
+
+                // 6A. 用户选择「补齐并移动/复制到监控」：全部核对通过后送入监控目录并清空助手
+                if (wantsTransfer)
+                {
+                    var transferResult = await Task.Run(
+                        () => PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(targetPath, monitorDir, copyToMonitor));
+                    if (!transferResult.Success)
+                    {
+                        string transferErr = $"已按「{patternLabel}」补成 {expectedTotal} 页，但{transferVerb}到监控路径失败：{transferResult.Message}";
+                        if (!_disposed)
+                            _view.ShowStatus(transferErr);
+                        return (false, transferErr);
+                    }
+
+                    string sourceDeleteError = null;
+                    if (!string.IsNullOrEmpty(sourceOriginalToDelete) && File.Exists(sourceOriginalToDelete))
+                    {
+                        bool sameAsTarget = !string.IsNullOrWhiteSpace(transferResult.TargetPath) &&
+                            string.Equals(Path.GetFullPath(sourceOriginalToDelete),
+                                Path.GetFullPath(transferResult.TargetPath), StringComparison.OrdinalIgnoreCase);
+                        if (!sameAsTarget)
+                        {
+                            sourceDeleteError = TryDeleteFileWithRetry(sourceOriginalToDelete);
+                            if (!string.IsNullOrEmpty(sourceDeleteError))
+                                LogHelper.Warn($"PitStop 补份送入监控后清理原目录原始文件失败（{sourceOriginalToDelete}）：{sourceDeleteError}");
+                        }
+                    }
+
+                    string doneMsg = transferResult.AlreadyInTargetDir
+                        ? $"✓ 已补成{expectedTotal}页并关闭（文件已在监控目录）：{Path.GetFileName(targetPath)}"
+                        : !string.IsNullOrEmpty(sourceDeleteError)
+                            ? $"⚠ 已补成{expectedTotal}页并送入监控，但原目录旧文件未删：{Path.GetFileName(transferResult.TargetPath)}"
+                            : $"✓ 已补成{expectedTotal}页并{transferVerb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
+
+                    ClearDocument();
+                    if (!_disposed && !_view.IsDisposed)
+                    {
+                        _view.Display(null, doneMsg, transferResult.TargetPath ?? "", 0, 0);
+                        _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory(), busy: false);
+                    }
+
+                    if (!string.IsNullOrEmpty(sourceDeleteError))
+                    {
+                        NotifyTransferAlert("已送入监控，但原目录旧文件未移走",
+                            $"成品已补齐一式{copies}份并送入监控目录：\n{transferResult.TargetPath}\n\n但原目录旧文件正被占用，未能自动移除：\n{sourceOriginalToDelete}\n原因：{sourceDeleteError}\n\n请勿重复送入，稍后手动删除原目录旧文件即可。");
+                    }
+                    else if (!string.IsNullOrEmpty(transferResult.SourceDeleteWarning) && !usingWorkCopy)
+                    {
+                        NotifyTransferAlert("已送入监控，但原文件未移走",
+                            $"成品已补齐一式{copies}份并送入监控目录：\n{transferResult.TargetPath}\n\n但原路径旧文件未能自动删除：\n{targetPath}\n原因：{transferResult.SourceDeleteWarning}\n\n请勿重复送入，稍后手动清理原文件即可。");
+                    }
+
+                    return (true, doneMsg);
+                }
+
+                // 6B. 用户选择「保留原地」：Acrobat 标签页已关闭，补齐落盘并核对通过后同步清空助手数据
+                string finalLocalPath = syncSourceOriginal ? _sourceOriginalPath : targetPath;
+                string keepMsg = $"✓ 已按「{patternLabel}」补成一式{copies}份（{expectedTotal} 页）并保留在原地，Acrobat 已关闭，旧数据已清空。";
+                ClearDocument();
+                if (!_disposed && !_view.IsDisposed)
+                {
+                    _view.Display(null, keepMsg, finalLocalPath ?? "", 0, 0);
+                    _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory(), busy: false);
+                }
+                return (true, keepMsg);
             }
             catch (Exception ex)
             {
