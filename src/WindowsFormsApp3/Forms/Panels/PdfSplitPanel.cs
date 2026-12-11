@@ -48,11 +48,17 @@ namespace WindowsFormsApp3.Forms.Panels
 
         // 合并视图状态
         private readonly List<PdfMergeFileItem> _mergeItems = new List<PdfMergeFileItem>();
+        private int _nextMergeOrderIndex;
         private bool _isFinishedSizeColumnActive;
-        private bool? _finishedSizeSortAscending; // null=未按成品尺寸排序，true=升序，false=降序
+        private PdfMergeSortColumn _mergeSortColumn = PdfMergeSortColumn.None;
+        private bool _mergeSortAscending = true;
+        private bool _mergeBySizeMode;
         private string _lastMergedPdfPath;
+        private readonly List<PdfMergeBySizeGroupResult> _lastMergedGroupResults = new List<PdfMergeBySizeGroupResult>();
         private CancellationTokenSource _mergeCts;
         private bool _isMergeBusy;
+        private bool _isRefreshingMergeGrid;
+        private ToolStripMenuItem _menuAssignFinishedSize;
 
         // 拆分视图状态
         private string _currentPdfPath;
@@ -68,6 +74,7 @@ namespace WindowsFormsApp3.Forms.Panels
             InitializeDragDrop();
             InitializeMergeGridEventsAndMenu();
             InitializeSplitGridEventsAndMenu();
+            UpdateMergeOutputModeUi();
             SwitchMode(PanelMode.Merge);
         }
 
@@ -200,17 +207,27 @@ namespace WindowsFormsApp3.Forms.Panels
         private void InitializeMergeGridEventsAndMenu()
         {
             _dgvMerge.ColumnHeaderMouseClick += DgvMerge_ColumnHeaderMouseClick;
+            _dgvMerge.CellMouseClick += DgvMerge_CellMouseClick;
+            _dgvMerge.CellDoubleClick += DgvMerge_CellDoubleClick;
+            _dgvMerge.CellBeginEdit += DgvMerge_CellBeginEdit;
+            _dgvMerge.CellEndEdit += DgvMerge_CellEndEdit;
+            _dgvMerge.DataError += (_, _) => { };
             _dgvMerge.KeyDown += DgvMerge_KeyDown;
+            _txtMergeOutputName.TextChanged += (_, _) => UpdateMergeOutputModeUi();
+            _txtMergeOutputDir.TextChanged += (_, _) => UpdateMergeOutputModeUi();
 
             var menu = new ContextMenuStrip();
             menu.Items.Add(new ToolStripMenuItem("添加 PDF (&A)", null, (s, e) => BtnAddMergePdfs_Click(s, e)));
             menu.Items.Add(new ToolStripMenuItem("识别成品尺寸 (&D)", null, (s, e) => BtnDetectFinishedSize_Click(s, e)));
+            _menuAssignFinishedSize = new ToolStripMenuItem("指定成品尺寸 (&S)") { Visible = false };
+            menu.Items.Add(_menuAssignFinishedSize);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("上移 (&U)", null, (s, e) => MoveSelectedMergeRow(-1)));
             menu.Items.Add(new ToolStripMenuItem("下移 (&W)", null, (s, e) => MoveSelectedMergeRow(1)));
             menu.Items.Add(new ToolStripMenuItem("移除选中项 (&R)\tDelete", null, (s, e) => RemoveSelectedMergeRows()));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("清空列表 (&C)", null, (s, e) => BtnClearMerge_Click(s, e)));
+            menu.Opening += MergeGridContextMenu_Opening;
             _dgvMerge.ContextMenuStrip = menu;
         }
 
@@ -292,7 +309,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
         }
 
-        private void AddMergeFiles(IEnumerable<string> pdfPaths)
+        internal void AddMergeFiles(IEnumerable<string> pdfPaths)
         {
             EnsureServices();
 
@@ -305,6 +322,7 @@ namespace WindowsFormsApp3.Forms.Panels
                 var item = _pdfSplitService.ReadMergeItemInfo(path);
                 if (item != null && item.PageCount > 0)
                 {
+                    item.InitialOrderIndex = ++_nextMergeOrderIndex;
                     _mergeItems.Add(item);
                     addedCount++;
                 }
@@ -326,11 +344,15 @@ namespace WindowsFormsApp3.Forms.Panels
                 _txtMergeOutputName.Text = $"合批待处理_{DateTime.Now:HHmm}.pdf";
             }
 
-            _finishedSizeSortAscending = null;
+            _mergeSortColumn = PdfMergeSortColumn.None;
+            _mergeSortAscending = true;
             _mergeResultBanner.Visible = false;
+            _lastMergedGroupResults.Clear();
+            UpdateMergeSortHeaders();
             RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
 
-            _lblMergeStatus.Text = $"已添加 {addedCount} 个 PDF（共 {_mergeItems.Count} 个文件），可直接合并或点击「识别成品尺寸」";
+            _lblMergeStatus.Text = $"已添加 {addedCount} 个 PDF（共 {_mergeItems.Count} 个文件），可点击任意列名排序、直接合并或点「识别成品尺寸」";
             _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
         }
 
@@ -346,15 +368,17 @@ namespace WindowsFormsApp3.Forms.Panels
                 return;
             }
 
-            // 点击识别按钮后才展开「成品尺寸」列
+            // 点击识别按钮后展开「成品尺寸」列，并显示方案 B 输出模式切换开关
             _isFinishedSizeColumnActive = true;
             ColumnMergeFinishedSize.Visible = true;
-            _finishedSizeSortAscending = null;
-            UpdateFinishedSizeSortHeaders();
+            if (_mergeSortColumn == PdfMergeSortColumn.FinishedSize)
+                _mergeSortColumn = PdfMergeSortColumn.None;
+            UpdateMergeSortHeaders();
 
             foreach (var item in _mergeItems)
             {
                 item.IsFinishedSizeDetected = false;
+                item.IsFinishedSizeManual = false;
                 item.FinishedSize = null;
             }
             RefreshMergeGrid(isScanning: true);
@@ -377,6 +401,7 @@ namespace WindowsFormsApp3.Forms.Panels
 
                     item.FinishedSize = detectedSize;
                     item.IsFinishedSizeDetected = true;
+                    item.IsFinishedSizeManual = false;
 
                     _mergeProgressBar.Value = (int)((double)(i + 1) / total * 100);
                     _lblMergeStatus.Text = $"正在识别成品尺寸 ({i + 1}/{total}): {item.FileName}";
@@ -386,8 +411,12 @@ namespace WindowsFormsApp3.Forms.Panels
                 int detectedCount = _mergeItems.Count(x => x.FinishedSize.HasValue);
                 _btnSortByFinishedSize.Visible = true;
                 _btnDetectFinishedSize.Text = "重新识别成品尺寸";
+                UpdateMergeOutputModeUi();
 
-                _lblMergeStatus.Text = $"识别完成：从内容提取到 {detectedCount}/{_mergeItems.Count} 个成品尺寸，可点击「按成品尺寸排序」";
+                int undetected = _mergeItems.Count - detectedCount;
+                _lblMergeStatus.Text = undetected > 0
+                    ? $"识别完成：已识别 {detectedCount}/{_mergeItems.Count} 个；未识别项可点击「未识别 ▾」选用已有尺寸或双击手填，并可切换「按成品尺寸分别合并」"
+                    : $"识别完成：全部 {detectedCount} 个已识别，可在底部切换「按成品尺寸分别合并」";
                 _lblMergeStatus.ForeColor = detectedCount > 0 ? Color.FromArgb(4, 120, 87) : Color.DarkOrange;
             }
             catch (OperationCanceledException)
@@ -395,6 +424,7 @@ namespace WindowsFormsApp3.Forms.Panels
                 _lblMergeStatus.Text = "已取消成品尺寸识别";
                 _lblMergeStatus.ForeColor = Color.DarkOrange;
                 RefreshMergeGrid();
+                UpdateMergeOutputModeUi();
             }
             catch (Exception ex)
             {
@@ -412,54 +442,136 @@ namespace WindowsFormsApp3.Forms.Panels
 
         private void BtnSortByFinishedSize_Click(object sender, EventArgs e)
         {
-            SortMergeByFinishedSize();
+            SortMergeByColumn(PdfMergeSortColumn.FinishedSize);
         }
 
         private void DgvMerge_ColumnHeaderMouseClick(object sender, DataGridViewCellMouseEventArgs e)
         {
-            if (_isMergeBusy || e.ColumnIndex < 0)
+            if (e.Button != MouseButtons.Left)
+                return;
+            SortMergeByColumnHeaderIndex(e.ColumnIndex);
+        }
+
+        internal void SortMergeByColumnHeaderIndex(int columnIndex)
+        {
+            if (_isMergeBusy || columnIndex < 0 || columnIndex >= _dgvMerge.Columns.Count || _mergeItems.Count < 2)
                 return;
 
-            if (_dgvMerge.Columns[e.ColumnIndex] == ColumnMergeFinishedSize && _isFinishedSizeColumnActive)
+            var col = _dgvMerge.Columns[columnIndex];
+            if (col == ColumnMergeIndex)
             {
-                SortMergeByFinishedSize();
+                _mergeSortColumn = PdfMergeSortColumn.None;
+                _mergeSortAscending = true;
+                var restored = PdfSplitService.SortMergeItems(_mergeItems, PdfMergeSortColumn.None, true);
+                _mergeItems.Clear();
+                _mergeItems.AddRange(restored);
+                UpdateMergeSortHeaders();
+                RefreshMergeGrid();
+                UpdateMergeOutputModeUi();
+                _lblMergeStatus.Text = "已恢复文件添加顺序";
+                _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
+            }
+            else if (col == ColumnMergeFileName)
+            {
+                SortMergeByColumn(PdfMergeSortColumn.FileName);
+            }
+            else if (col == ColumnMergePageSize)
+            {
+                SortMergeByColumn(PdfMergeSortColumn.PageSize);
+            }
+            else if (col == ColumnMergeFinishedSize && _isFinishedSizeColumnActive)
+            {
+                SortMergeByColumn(PdfMergeSortColumn.FinishedSize);
+            }
+            else if (col == ColumnMergePageCount)
+            {
+                SortMergeByColumn(PdfMergeSortColumn.PageCount);
+            }
+            else if (col == ColumnMergeRange)
+            {
+                _mergeSortColumn = PdfMergeSortColumn.None;
+                _mergeItems.Reverse();
+                UpdateMergeSortHeaders();
+                RefreshMergeGrid();
+                UpdateMergeOutputModeUi();
+                _lblMergeStatus.Text = "已将当前合并列表整体倒序";
+                _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
             }
         }
 
-        private void SortMergeByFinishedSize()
+        private void SortMergeByColumn(PdfMergeSortColumn column)
         {
-            if (_isMergeBusy || !_isFinishedSizeColumnActive || _mergeItems.Count < 2)
+            if (_isMergeBusy || _mergeItems.Count < 2)
+                return;
+            if (column == PdfMergeSortColumn.FinishedSize && !_isFinishedSizeColumnActive)
                 return;
 
-            bool nextAsc = !(_finishedSizeSortAscending ?? false);
-            _finishedSizeSortAscending = nextAsc;
+            bool nextAsc = _mergeSortColumn == column ? !_mergeSortAscending : true;
+            _mergeSortColumn = column;
+            _mergeSortAscending = nextAsc;
 
-            var sorted = PdfSplitService.SortMergeItemsByFinishedSize(_mergeItems, nextAsc);
+            var sorted = PdfSplitService.SortMergeItems(_mergeItems, column, nextAsc);
             _mergeItems.Clear();
             _mergeItems.AddRange(sorted);
 
-            UpdateFinishedSizeSortHeaders();
+            UpdateMergeSortHeaders();
             RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
 
-            _lblMergeStatus.Text = nextAsc
-                ? "已按成品尺寸从小到大排序，同尺寸文件已自动相邻排在一起"
-                : "已按成品尺寸从大到小排序，同尺寸文件已自动相邻排在一起";
-            _lblMergeStatus.ForeColor = Color.FromArgb(4, 120, 87);
+            string arrowText = nextAsc ? "升序 ↑" : "降序 ↓";
+            switch (column)
+            {
+                case PdfMergeSortColumn.FileName:
+                    _lblMergeStatus.Text = $"已按「原文件名」{arrowText}排列";
+                    _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
+                    break;
+                case PdfMergeSortColumn.PageSize:
+                    _lblMergeStatus.Text = $"已按「页面尺寸」{(nextAsc ? "从小到大" : "从大到小")}排列";
+                    _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
+                    break;
+                case PdfMergeSortColumn.FinishedSize:
+                    _lblMergeStatus.Text = nextAsc
+                        ? "已按成品尺寸从小到大排序，同尺寸文件已自动相邻排在一起"
+                        : "已按成品尺寸从大到小排序，同尺寸文件已自动相邻排在一起";
+                    _lblMergeStatus.ForeColor = Color.FromArgb(4, 120, 87);
+                    break;
+                case PdfMergeSortColumn.PageCount:
+                    _lblMergeStatus.Text = $"已按「页数」{(nextAsc ? "从少到多" : "从多到少")}排列";
+                    _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
+                    break;
+            }
         }
 
-        private void UpdateFinishedSizeSortHeaders()
+        private void UpdateMergeSortHeaders()
         {
-            string arrow = _finishedSizeSortAscending == true ? " ↑" : (_finishedSizeSortAscending == false ? " ↓" : "");
-            ColumnMergeFinishedSize.HeaderText = string.IsNullOrEmpty(arrow)
-                ? "成品尺寸 (内容) ⇅"
-                : $"成品尺寸 (内容){arrow}";
-            _btnSortByFinishedSize.Text = string.IsNullOrEmpty(arrow)
-                ? "按成品尺寸排序"
-                : $"成品尺寸排序{arrow}";
+            string ArrowFor(PdfMergeSortColumn col) =>
+                _mergeSortColumn != col ? " ⇅" : (_mergeSortAscending ? " ↑" : " ↓");
 
-            // 激活态使用柔和浅紫高亮，不与底部「合并为一个 PDF」主按钮争抢视觉焦点
+            ColumnMergeIndex.HeaderText = "顺序 ↺";
+            ColumnMergeFileName.HeaderText = "原文件名（支持直接拖入追加）" + ArrowFor(PdfMergeSortColumn.FileName);
+            ColumnMergePageSize.HeaderText = "页面尺寸" + ArrowFor(PdfMergeSortColumn.PageSize);
+            ColumnMergeFinishedSize.HeaderText = "成品尺寸 (内容)" + ArrowFor(PdfMergeSortColumn.FinishedSize);
+            ColumnMergePageCount.HeaderText = "页数" + ArrowFor(PdfMergeSortColumn.PageCount);
+            ColumnMergeRange.HeaderText = "合并后页码 ⇅";
+
+            // 高亮当前正在排序的列头
+            ColumnMergeFileName.HeaderCell.Style.ForeColor = _mergeSortColumn == PdfMergeSortColumn.FileName
+                ? Color.FromArgb(22, 119, 255) : Color.FromArgb(71, 85, 105);
+            ColumnMergePageSize.HeaderCell.Style.ForeColor = _mergeSortColumn == PdfMergeSortColumn.PageSize
+                ? Color.FromArgb(22, 119, 255) : Color.FromArgb(71, 85, 105);
+            ColumnMergeFinishedSize.HeaderCell.Style.ForeColor = _mergeSortColumn == PdfMergeSortColumn.FinishedSize
+                ? Color.FromArgb(109, 40, 217) : Color.FromArgb(71, 85, 105);
+            ColumnMergePageCount.HeaderCell.Style.ForeColor = _mergeSortColumn == PdfMergeSortColumn.PageCount
+                ? Color.FromArgb(22, 119, 255) : Color.FromArgb(71, 85, 105);
+
+            bool sortedByFinish = _mergeSortColumn == PdfMergeSortColumn.FinishedSize;
+            _btnSortByFinishedSize.Text = !sortedByFinish
+                ? "按成品尺寸排序"
+                : $"成品尺寸排序{(_mergeSortAscending ? " ↑" : " ↓")}";
+
+            // 激活态使用柔和浅紫高亮，不与底部主按钮争抢视觉焦点
             _btnSortByFinishedSize.Tag = "custom_style";
-            if (_finishedSizeSortAscending.HasValue)
+            if (sortedByFinish)
             {
                 _btnSortByFinishedSize.DefaultBack = Color.FromArgb(245, 243, 255);
                 _btnSortByFinishedSize.DefaultBorderColor = Color.FromArgb(196, 181, 253);
@@ -471,20 +583,14 @@ namespace WindowsFormsApp3.Forms.Panels
                 _btnSortByFinishedSize.DefaultBorderColor = Color.FromArgb(209, 217, 228);
                 _btnSortByFinishedSize.ForeColor = Color.FromArgb(30, 41, 59);
             }
+
+            bool sortedByName = _mergeSortColumn == PdfMergeSortColumn.FileName;
+            _btnSortByName.Text = !sortedByName ? "按名称" : $"按名称{(_mergeSortAscending ? " ↑" : " ↓")}";
         }
 
         private void BtnSortByName_Click(object sender, EventArgs e)
         {
-            if (_isMergeBusy || _mergeItems.Count < 2)
-                return;
-
-            _finishedSizeSortAscending = null;
-            UpdateFinishedSizeSortHeaders();
-            _mergeItems.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName));
-            RefreshMergeGrid();
-
-            _lblMergeStatus.Text = "已按原文件名顺序排列";
-            _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
+            SortMergeByColumn(PdfMergeSortColumn.FileName);
         }
 
         private void BtnMoveUpMerge_Click(object sender, EventArgs e)
@@ -511,9 +617,10 @@ namespace WindowsFormsApp3.Forms.Panels
             _mergeItems[idx] = _mergeItems[target];
             _mergeItems[target] = tmp;
 
-            _finishedSizeSortAscending = null;
-            UpdateFinishedSizeSortHeaders();
+            _mergeSortColumn = PdfMergeSortColumn.None;
+            UpdateMergeSortHeaders();
             RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
 
             if (target >= 0 && target < _dgvMerge.Rows.Count)
             {
@@ -561,6 +668,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
 
             RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
         }
 
         private void BtnClearMerge_Click(object sender, EventArgs e)
@@ -569,9 +677,12 @@ namespace WindowsFormsApp3.Forms.Panels
                 return;
 
             _mergeItems.Clear();
+            _nextMergeOrderIndex = 0;
             _mergeResultBanner.Visible = false;
+            _lastMergedGroupResults.Clear();
             ResetFinishedSizeColumnState();
             RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
 
             _lblMergeStatus.Text = "合并列表已清空";
             _lblMergeStatus.ForeColor = Color.Gray;
@@ -580,11 +691,14 @@ namespace WindowsFormsApp3.Forms.Panels
         private void ResetFinishedSizeColumnState()
         {
             _isFinishedSizeColumnActive = false;
-            _finishedSizeSortAscending = null;
+            _mergeSortColumn = PdfMergeSortColumn.None;
+            _mergeSortAscending = true;
+            _mergeBySizeMode = false;
             ColumnMergeFinishedSize.Visible = false;
             _btnSortByFinishedSize.Visible = false;
             _btnDetectFinishedSize.Text = "识别成品尺寸";
-            UpdateFinishedSizeSortHeaders();
+            UpdateMergeSortHeaders();
+            UpdateMergeOutputModeUi();
         }
 
         private void BtnChangeMergeDir_Click(object sender, EventArgs e)
@@ -608,90 +722,444 @@ namespace WindowsFormsApp3.Forms.Panels
             }
         }
 
-        private void RefreshMergeGrid(bool isScanning = false)
+        private void DgvMerge_CellMouseClick(object sender, DataGridViewCellMouseEventArgs e)
         {
-            bool hasItems = _mergeItems.Count > 0;
-            _mergeGridContainer.Padding = hasItems ? Padding.Empty : new Padding(14);
-            _mergeEmptyCard.Visible = !hasItems;
-            _dgvMerge.Visible = hasItems;
+            if (_isMergeBusy || !_isFinishedSizeColumnActive || e.Button != MouseButtons.Left)
+                return;
+            if (e.RowIndex < 0 || e.RowIndex >= _mergeItems.Count || e.ColumnIndex != ColumnMergeFinishedSize.Index)
+                return;
 
-            _dgvMerge.Rows.Clear();
-
-            int curPage = 1;
-            int totalPages = 0;
-
-            // 为按成品尺寸排序后的相邻同尺寸组分配柔和分组色，方便一眼核对同尺寸批次
-            var groupColorPalette = new[]
+            var item = _mergeItems[e.RowIndex];
+            var cellRect = _dgvMerge.GetCellDisplayRectangle(e.ColumnIndex, e.RowIndex, false);
+            bool clickedDropHotspot = e.X >= Math.Max(0, cellRect.Width - 26);
+            if (!item.FinishedSize.HasValue || clickedDropHotspot)
             {
-                Color.FromArgb(245, 250, 255),
-                Color.FromArgb(247, 245, 255),
-                Color.FromArgb(243, 252, 247)
-            };
-            var sizeGroupIndexMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-
-            for (int i = 0; i < _mergeItems.Count; i++)
-            {
-                var item = _mergeItems[i];
-                int pages = Math.Max(1, item.PageCount);
-                int startPage = curPage;
-                int endPage = curPage + pages - 1;
-                curPage = endPage + 1;
-                totalPages += pages;
-
-                string finishedText = item.IsFinishedSizeDetected
-                    ? (item.FinishedSize.HasValue ? PitStopFinishedSizeService.Format(item.FinishedSize.Value) : "未识别")
-                    : (isScanning ? "识别中..." : "待识别");
-
-                int rowIndex = _dgvMerge.Rows.Add(
-                    (i + 1).ToString(),
-                    item.FileName,
-                    item.PageSizeText,
-                    finishedText,
-                    $"{pages} 页",
-                    $"P{startPage} - P{endPage}"
-                );
-
-                var row = _dgvMerge.Rows[rowIndex];
-                row.Tag = item;
-
-                if (_isFinishedSizeColumnActive)
-                {
-                    var sizeCell = row.Cells[ColumnMergeFinishedSize.Index];
-                    if (item.IsFinishedSizeDetected && !item.FinishedSize.HasValue)
-                    {
-                        sizeCell.Style.ForeColor = Color.FromArgb(217, 119, 6);
-                    }
-                    else if (item.IsFinishedSizeDetected && item.FinishedSize.HasValue)
-                    {
-                        sizeCell.Style.ForeColor = Color.FromArgb(109, 40, 217);
-                        if (_finishedSizeSortAscending.HasValue)
-                        {
-                            string key = finishedText;
-                            if (!sizeGroupIndexMap.TryGetValue(key, out int groupIdx))
-                            {
-                                groupIdx = sizeGroupIndexMap.Count;
-                                sizeGroupIndexMap[key] = groupIdx;
-                            }
-                            row.DefaultCellStyle.BackColor = groupColorPalette[groupIdx % groupColorPalette.Length];
-                        }
-                    }
-                }
-            }
-
-            // 更新统计文本
-            if (!_isFinishedSizeColumnActive)
-            {
-                _lblMergeStats.Text = $"{_mergeItems.Count} 个文件 · 共 {totalPages} 页";
-            }
-            else
-            {
-                int detected = _mergeItems.Count(x => x.IsFinishedSizeDetected && x.FinishedSize.HasValue);
-                int undetected = _mergeItems.Count(x => x.IsFinishedSizeDetected && !x.FinishedSize.HasValue);
-                _lblMergeStats.Text = $"{_mergeItems.Count} 个文件 · 共 {totalPages} 页 · 已识别 {detected} / 未识别 {undetected}";
+                ShowFinishedSizePickerMenu(e.RowIndex, new Point(cellRect.Left, cellRect.Bottom));
             }
         }
 
+        private void DgvMerge_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (_isMergeBusy || !_isFinishedSizeColumnActive)
+                return;
+            if (e.RowIndex < 0 || e.RowIndex >= _mergeItems.Count || e.ColumnIndex != ColumnMergeFinishedSize.Index)
+                return;
+
+            BeginInlineEditFinishedSize(e.RowIndex);
+        }
+
+        private void DgvMerge_CellBeginEdit(object sender, DataGridViewCellCancelEventArgs e)
+        {
+            if (_isMergeBusy || !_isFinishedSizeColumnActive || e.ColumnIndex != ColumnMergeFinishedSize.Index ||
+                e.RowIndex < 0 || e.RowIndex >= _mergeItems.Count)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            var item = _mergeItems[e.RowIndex];
+            var cell = _dgvMerge.Rows[e.RowIndex].Cells[e.ColumnIndex];
+            cell.Value = item.FinishedSize.HasValue
+                ? FormattableString.Invariant($"{item.FinishedSize.Value.Width:0.##} × {item.FinishedSize.Value.Height:0.##}")
+                : string.Empty;
+        }
+
+        private void DgvMerge_CellEndEdit(object sender, DataGridViewCellEventArgs e)
+        {
+            if (_isRefreshingMergeGrid || e.ColumnIndex != ColumnMergeFinishedSize.Index ||
+                e.RowIndex < 0 || e.RowIndex >= _mergeItems.Count)
+                return;
+
+            string rawText = _dgvMerge.Rows[e.RowIndex].Cells[e.ColumnIndex].Value?.ToString();
+            if (!TryApplyFinishedSizeInput(e.RowIndex, rawText, out string error))
+            {
+                ShowWarning(error);
+            }
+
+            if (IsHandleCreated)
+                BeginInvoke(new Action(FinishCellEditRefresh));
+            else
+                FinishCellEditRefresh();
+        }
+
+        private void FinishCellEditRefresh()
+        {
+            if (IsDisposed)
+                return;
+            RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
+        }
+
+        private void MergeGridContextMenu_Opening(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (_menuAssignFinishedSize == null)
+                return;
+
+            _menuAssignFinishedSize.DropDownItems.Clear();
+            bool available = !_isMergeBusy && _isFinishedSizeColumnActive && _dgvMerge.SelectedRows.Count > 0;
+            _menuAssignFinishedSize.Visible = available;
+            if (!available)
+                return;
+
+            var targetIndices = GetTargetRowsForFinishedSizeAssign(_dgvMerge.CurrentRow?.Index ?? -1);
+            PopulateFinishedSizeMenuItems(_menuAssignFinishedSize.DropDownItems, targetIndices, allowInlineEditRowIndex: targetIndices.FirstOrDefault());
+        }
+
+        private void ShowFinishedSizePickerMenu(int rowIndex, Point clientLocation)
+        {
+            if (rowIndex < 0 || rowIndex >= _mergeItems.Count)
+                return;
+
+            var targetIndices = GetTargetRowsForFinishedSizeAssign(rowIndex);
+            var picker = new ContextMenuStrip();
+            PopulateFinishedSizeMenuItems(picker.Items, targetIndices, allowInlineEditRowIndex: rowIndex);
+            picker.Show(_dgvMerge, clientLocation);
+        }
+
+        private int[] GetTargetRowsForFinishedSizeAssign(int anchorRowIndex)
+        {
+            var selected = _dgvMerge.SelectedRows
+                .Cast<DataGridViewRow>()
+                .Select(r => r.Index)
+                .Where(i => i >= 0 && i < _mergeItems.Count)
+                .Distinct()
+                .OrderBy(i => i)
+                .ToArray();
+
+            if (anchorRowIndex >= 0 && (selected.Length <= 1 || !selected.Contains(anchorRowIndex)))
+                return new[] { anchorRowIndex };
+            return selected.Length > 0 ? selected : (anchorRowIndex >= 0 ? new[] { anchorRowIndex } : Array.Empty<int>());
+        }
+
+        private void PopulateFinishedSizeMenuItems(ToolStripItemCollection items, int[] targetIndices, int allowInlineEditRowIndex)
+        {
+            if (targetIndices.Length == 0)
+                return;
+
+            var distinctSizes = PdfSplitService.CollectDistinctRecognizedSizes(_mergeItems);
+            if (distinctSizes.Count > 0)
+            {
+                string headerText = targetIndices.Length > 1
+                    ? $"选用已识别尺寸（同时设为相同，共 {targetIndices.Length} 个）："
+                    : "选用已识别尺寸：";
+                items.Add(new ToolStripMenuItem(headerText) { Enabled = false });
+
+                SizeF? current = _mergeItems[targetIndices[0]].FinishedSize;
+                foreach (var sz in distinctSizes)
+                {
+                    string label = PitStopFinishedSizeService.Format(sz);
+                    bool isChecked = current.HasValue &&
+                        Math.Abs(current.Value.Width - sz.Width) <= 0.1f &&
+                        Math.Abs(current.Value.Height - sz.Height) <= 0.1f;
+                    var capturedSize = sz;
+                    var mi = new ToolStripMenuItem(label) { Checked = isChecked };
+                    mi.Click += (_, _) => ApplyFinishedSizeToRows(targetIndices, capturedSize);
+                    items.Add(mi);
+                }
+
+                items.Add(new ToolStripSeparator());
+            }
+
+            if (allowInlineEditRowIndex >= 0 && allowInlineEditRowIndex < _mergeItems.Count)
+            {
+                string editText = distinctSizes.Count > 0
+                    ? "手动填写新尺寸（双击单元格也可直接输入，如 45*45）…"
+                    : "手动填写成品尺寸（输入如 45*45 或 69×27）…";
+                var editItem = new ToolStripMenuItem(editText);
+                editItem.Click += (_, _) => BeginInlineEditFinishedSize(allowInlineEditRowIndex);
+                items.Add(editItem);
+            }
+
+            if (targetIndices.Any(i => _mergeItems[i].FinishedSize.HasValue))
+            {
+                var clearItem = new ToolStripMenuItem("清除成品尺寸（恢复为未识别）");
+                clearItem.Click += (_, _) => ApplyFinishedSizeToRows(targetIndices, null);
+                items.Add(clearItem);
+            }
+        }
+
+        private void BeginInlineEditFinishedSize(int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= _dgvMerge.Rows.Count || !ColumnMergeFinishedSize.Visible)
+                return;
+
+            _dgvMerge.CurrentCell = _dgvMerge.Rows[rowIndex].Cells[ColumnMergeFinishedSize.Index];
+            _dgvMerge.BeginEdit(true);
+        }
+
+        internal bool TryApplyFinishedSizeInput(int rowIndex, string rawText, out string errorMessage)
+        {
+            errorMessage = null;
+            if (rowIndex < 0 || rowIndex >= _mergeItems.Count)
+            {
+                errorMessage = "行索引超出范围。";
+                return false;
+            }
+
+            if (!PdfSplitService.TryParseFinishedSizeInput(rawText, out SizeF? parsed))
+            {
+                errorMessage = "成品尺寸格式无法识别，请输入「宽×高」或「宽*高」（如 45*45、69×27、105 148）。";
+                return false;
+            }
+
+            ApplyFinishedSizeToRows(new[] { rowIndex }, parsed);
+            return true;
+        }
+
+        private void ApplyFinishedSizeToRows(int[] rowIndices, SizeF? size)
+        {
+            if (rowIndices == null || rowIndices.Length == 0)
+                return;
+
+            foreach (int idx in rowIndices)
+            {
+                if (idx < 0 || idx >= _mergeItems.Count)
+                    continue;
+                var item = _mergeItems[idx];
+                item.IsFinishedSizeDetected = true;
+                item.FinishedSize = size;
+                item.IsFinishedSizeManual = size.HasValue;
+            }
+
+            if (_mergeSortColumn == PdfMergeSortColumn.FinishedSize)
+            {
+                var sorted = PdfSplitService.SortMergeItems(_mergeItems, PdfMergeSortColumn.FinishedSize, _mergeSortAscending);
+                _mergeItems.Clear();
+                _mergeItems.AddRange(sorted);
+            }
+
+            RefreshMergeGrid();
+            UpdateMergeOutputModeUi();
+
+            if (size.HasValue)
+            {
+                _lblMergeStatus.Text = rowIndices.Length > 1
+                    ? $"已为所选 {rowIndices.Length} 个文件设置成品尺寸：{PitStopFinishedSizeService.Format(size.Value)}"
+                    : $"已设置成品尺寸：{PitStopFinishedSizeService.Format(size.Value)}";
+                _lblMergeStatus.ForeColor = Color.FromArgb(4, 120, 87);
+            }
+            else
+            {
+                _lblMergeStatus.Text = "已恢复为未识别状态";
+                _lblMergeStatus.ForeColor = Color.FromArgb(180, 83, 9);
+            }
+        }
+
+        private void BtnMergeModeSingle_Click(object sender, EventArgs e)
+        {
+            SetMergeBySizeMode(false);
+        }
+
+        private void BtnMergeModeBySize_Click(object sender, EventArgs e)
+        {
+            SetMergeBySizeMode(true);
+        }
+
+        internal void SetMergeBySizeMode(bool bySize)
+        {
+            if (_isMergeBusy)
+                return;
+            _mergeBySizeMode = bySize && _isFinishedSizeColumnActive;
+            UpdateMergeOutputModeUi();
+            RefreshMergeGrid();
+        }
+
+        private void UpdateMergeOutputModeUi()
+        {
+            if (_mergeModeSwitchWrap == null || _btnExecuteMerge == null)
+                return;
+
+            bool showSwitch = _isFinishedSizeColumnActive;
+            _mergeModeSwitchWrap.Visible = showSwitch;
+            if (!showSwitch)
+                _mergeBySizeMode = false;
+
+            ApplyMergeModeChipStyle(_btnMergeModeSingle, !_mergeBySizeMode, Color.FromArgb(22, 119, 255));
+            ApplyMergeModeChipStyle(_btnMergeModeBySize, _mergeBySizeMode, Color.FromArgb(109, 40, 217));
+
+            _lblMergeFileNameTitle.Text = _mergeBySizeMode ? "输出文件前缀" : "合并文件名";
+
+            if (_mergeBySizeMode && _mergeItems.Count > 0)
+            {
+                string baseOutput = BuildBaseMergeOutputPath(out _);
+                var groups = PdfSplitService.BuildFinishedSizeGroups(_mergeItems, baseOutput);
+                int undetectedCount = _mergeItems.Count(x => !x.FinishedSize.HasValue);
+
+                _mergeGroupPreviewPanel.Visible = true;
+                if (undetectedCount > 0)
+                {
+                    _mergeGroupPreviewPanel.BackColor = Color.FromArgb(255, 251, 235);
+                    _lblMergeGroupPreview.ForeColor = Color.FromArgb(180, 83, 9);
+                    _lblMergeGroupPreview.Text =
+                        $"⚠ 有 {undetectedCount} 个未识别（点击表格「未识别 ▾」可选择或填写），按当前顺序将生成 {groups.Count} 个文件：" +
+                        string.Join(" ｜ ", groups.Select(g => $"{g.OutputFileName}({g.Items.Count}个·{g.TotalPages}页)"));
+                }
+                else
+                {
+                    _mergeGroupPreviewPanel.BackColor = Color.FromArgb(245, 243, 255);
+                    _lblMergeGroupPreview.ForeColor = Color.FromArgb(91, 33, 182);
+                    _lblMergeGroupPreview.Text =
+                        $"按当前顺序分为 {groups.Count} 个文件：" +
+                        string.Join(" ｜ ", groups.Select(g => $"{g.OutputFileName}({g.Items.Count}个·{g.TotalPages}页)"));
+                }
+
+                _btnExecuteMerge.Tag = "custom_style";
+                _btnExecuteMerge.Type = AntdUI.TTypeMini.Default;
+                _btnExecuteMerge.DefaultBack = Color.FromArgb(109, 40, 217);
+                _btnExecuteMerge.DefaultBorderColor = Color.FromArgb(109, 40, 217);
+                _btnExecuteMerge.ForeColor = Color.White;
+                _btnExecuteMerge.MinimumSize = new Size(228, 34);
+                _btnExecuteMerge.Text = groups.Count > 0 ? $"按成品尺寸分别合并 ({groups.Count} 个文件)" : "按成品尺寸分别合并";
+            }
+            else
+            {
+                _mergeGroupPreviewPanel.Visible = false;
+                _btnExecuteMerge.Tag = null;
+                _btnExecuteMerge.Type = AntdUI.TTypeMini.Primary;
+                _btnExecuteMerge.MinimumSize = new Size(162, 34);
+                _btnExecuteMerge.Text = "合并为一个 PDF";
+            }
+        }
+
+        private static void ApplyMergeModeChipStyle(AntdUI.Button btn, bool active, Color activeBack)
+        {
+            if (btn == null)
+                return;
+            btn.Tag = "custom_style";
+            btn.Type = AntdUI.TTypeMini.Default;
+            btn.BorderWidth = 0f;
+            if (active)
+            {
+                btn.DefaultBack = activeBack;
+                btn.DefaultBorderColor = activeBack;
+                btn.ForeColor = Color.White;
+            }
+            else
+            {
+                btn.DefaultBack = Color.Transparent;
+                btn.DefaultBorderColor = Color.Transparent;
+                btn.ForeColor = Color.FromArgb(71, 85, 105);
+            }
+        }
+
+        private void RefreshMergeGrid(bool isScanning = false)
+        {
+            _isRefreshingMergeGrid = true;
+            try
+            {
+                bool hasItems = _mergeItems.Count > 0;
+                _mergeGridContainer.Padding = hasItems ? Padding.Empty : new Padding(14);
+                _mergeEmptyCard.Visible = !hasItems;
+                _dgvMerge.Visible = hasItems;
+
+                _dgvMerge.Rows.Clear();
+
+                int curPage = 1;
+                int totalPages = 0;
+
+                // 为按成品尺寸排序或分组合并模式下的同尺寸组分配柔和分组色，方便一眼核对同尺寸批次
+                var groupColorPalette = new[]
+                {
+                    Color.FromArgb(245, 250, 255),
+                    Color.FromArgb(247, 245, 255),
+                    Color.FromArgb(243, 252, 247),
+                    Color.FromArgb(255, 251, 240)
+                };
+                var sizeGroupIndexMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < _mergeItems.Count; i++)
+                {
+                    var item = _mergeItems[i];
+                    int pages = Math.Max(1, item.PageCount);
+                    int startPage = curPage;
+                    int endPage = curPage + pages - 1;
+                    curPage = endPage + 1;
+                    totalPages += pages;
+
+                    string finishedText = item.IsFinishedSizeDetected
+                        ? (item.FinishedSize.HasValue ? $"{PitStopFinishedSizeService.Format(item.FinishedSize.Value)} ▾" : "未识别 ▾")
+                        : (isScanning ? "识别中..." : "待识别");
+
+                    int rowIndex = _dgvMerge.Rows.Add(
+                        (i + 1).ToString(),
+                        item.FileName,
+                        item.PageSizeText,
+                        finishedText,
+                        $"{pages} 页",
+                        $"P{startPage} - P{endPage}"
+                    );
+
+                    var row = _dgvMerge.Rows[rowIndex];
+                    row.Tag = item;
+
+                    if (_isFinishedSizeColumnActive)
+                    {
+                        var sizeCell = row.Cells[ColumnMergeFinishedSize.Index];
+                        if (item.IsFinishedSizeDetected && !item.FinishedSize.HasValue)
+                        {
+                            sizeCell.Style.ForeColor = Color.FromArgb(217, 119, 6);
+                            sizeCell.ToolTipText = "点击「未识别 ▾」从已识别尺寸中选择，或双击手动填写（如 45*45）";
+                        }
+                        else if (item.IsFinishedSizeDetected && item.FinishedSize.HasValue)
+                        {
+                            sizeCell.Style.ForeColor = item.IsFinishedSizeManual
+                                ? Color.FromArgb(29, 78, 216)
+                                : Color.FromArgb(109, 40, 217);
+                            sizeCell.ToolTipText = "点击右侧「▾」切换已识别尺寸，或双击手动修改";
+                            if (_mergeSortColumn == PdfMergeSortColumn.FinishedSize || _mergeBySizeMode)
+                            {
+                                string key = PitStopFinishedSizeService.Format(item.FinishedSize.Value);
+                                if (!sizeGroupIndexMap.TryGetValue(key, out int groupIdx))
+                                {
+                                    groupIdx = sizeGroupIndexMap.Count;
+                                    sizeGroupIndexMap[key] = groupIdx;
+                                }
+                                row.DefaultCellStyle.BackColor = groupColorPalette[groupIdx % groupColorPalette.Length];
+                            }
+                        }
+                    }
+                }
+
+                // 更新统计文本
+                if (!_isFinishedSizeColumnActive)
+                {
+                    _lblMergeStats.Text = $"{_mergeItems.Count} 个文件 · 共 {totalPages} 页";
+                }
+                else
+                {
+                    int detected = _mergeItems.Count(x => x.IsFinishedSizeDetected && x.FinishedSize.HasValue);
+                    int undetected = _mergeItems.Count(x => x.IsFinishedSizeDetected && !x.FinishedSize.HasValue);
+                    int groupCount = PdfSplitService.BuildFinishedSizeGroups(_mergeItems, "group").Count;
+                    _lblMergeStats.Text = $"{_mergeItems.Count} 个文件 · 共 {totalPages} 页 · 已识别 {detected} / 未识别 {undetected}（{groupCount} 组）";
+                }
+            }
+            finally
+            {
+                _isRefreshingMergeGrid = false;
+            }
+        }
+
+        private string BuildBaseMergeOutputPath(out string outputDir)
+        {
+            outputDir = _txtMergeOutputDir.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(outputDir) && _mergeItems.Count > 0)
+                outputDir = Path.GetDirectoryName(_mergeItems[0].FilePath);
+
+            string rawName = _txtMergeOutputName.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(rawName))
+                rawName = $"合批待处理_{DateTime.Now:HHmm}.pdf";
+
+            string cleanName = PdfMergeManifestHelper.EnsurePdfExtension(
+                PdfMergeManifestHelper.SanitizeFileName(PdfMergeManifestHelper.StripPdfExtension(rawName)));
+            return string.IsNullOrWhiteSpace(outputDir) ? cleanName : Path.Combine(outputDir, cleanName);
+        }
+
         private async void BtnExecuteMerge_Click(object sender, EventArgs e)
+        {
+            await ExecuteMergeAsync();
+        }
+
+        internal async Task ExecuteMergeAsync()
         {
             EnsureServices();
             if (_isMergeBusy)
@@ -703,64 +1171,103 @@ namespace WindowsFormsApp3.Forms.Panels
                 return;
             }
 
-            string outputDir = _txtMergeOutputDir.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(outputDir))
-            {
-                outputDir = Path.GetDirectoryName(_mergeItems[0].FilePath);
-            }
+            string outputPath = BuildBaseMergeOutputPath(out string outputDir);
             if (string.IsNullOrWhiteSpace(outputDir))
             {
                 ShowWarning("请先选择合并文件的保存目录。");
                 return;
             }
 
-            string rawName = _txtMergeOutputName.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(rawName))
-            {
-                rawName = $"合批待处理_{DateTime.Now:HHmm}.pdf";
-            }
-            string cleanName = PdfMergeManifestHelper.EnsurePdfExtension(
-                PdfMergeManifestHelper.SanitizeFileName(PdfMergeManifestHelper.StripPdfExtension(rawName)));
-            string outputPath = Path.Combine(outputDir, cleanName);
-
             var snapshot = _mergeItems.ToList();
+            bool bySize = _mergeBySizeMode && _isFinishedSizeColumnActive;
 
-            SetMergeBusyState(true, "正在合并 PDF 并写入拆分账本...");
+            SetMergeBusyState(true, bySize ? "正在按成品尺寸分别合并 PDF 并写入拆分账本..." : "正在合并 PDF 并写入拆分账本...");
             _mergeProgressBar.Value = 0;
             _mergeCts = new CancellationTokenSource();
+            _lastMergedGroupResults.Clear();
 
             try
             {
-                var result = await Task.Run(() => _pdfSplitService.MergePdfFiles(
-                    snapshot,
-                    outputPath,
-                    _mergeCts.Token,
-                    (current, total, message) =>
-                    {
-                        if (!IsDisposed && IsHandleCreated)
-                        {
-                            BeginInvoke(new Action(() =>
-                            {
-                                _mergeProgressBar.Value = (int)((double)current / total * 100);
-                                _lblMergeStatus.Text = message;
-                            }));
-                        }
-                    }), _mergeCts.Token);
-
-                if (result.Success)
+                if (bySize)
                 {
-                    _lastMergedPdfPath = result.OutputPath;
-                    _lblMergeResultInfo.Text = $"✓ 合并完成：{Path.GetFileName(result.OutputPath)}（{result.MergedFileCount} 个文件，共 {result.TotalPages} 页）· 已保存拆分账本";
-                    _mergeResultBanner.Visible = true;
-                    _lblMergeStatus.Text = $"合并完成：{result.OutputPath}";
-                    _lblMergeStatus.ForeColor = Color.FromArgb(4, 120, 87);
-                    RefreshTopHistoryHint();
+                    var groupedResult = await Task.Run(() => _pdfSplitService.MergePdfFilesByFinishedSize(
+                        snapshot,
+                        outputPath,
+                        _mergeCts.Token,
+                        (current, total, message) =>
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke(new Action(() =>
+                                {
+                                    _mergeProgressBar.Value = Math.Max(0, Math.Min(100, (int)((double)current / Math.Max(1, total) * 100)));
+                                    _lblMergeStatus.Text = message;
+                                }));
+                            }
+                        }), _mergeCts.Token);
+
+                    if (groupedResult.Success && groupedResult.GroupResults.Count > 0)
+                    {
+                        _lastMergedGroupResults.AddRange(groupedResult.GroupResults);
+                        _lastMergedPdfPath = groupedResult.GroupResults[0].OutputPath;
+                        string namesSummary = string.Join("、", groupedResult.GroupResults.Select(g => Path.GetFileName(g.OutputPath)));
+                        _lblMergeResultInfo.Text =
+                            $"✓ 已按成品尺寸分别合并生成 {groupedResult.GroupResults.Count} 个文件（{groupedResult.MergedFileCount} 个源 PDF，共 {groupedResult.TotalPages} 页）：{namesSummary}";
+                        _mergeResultBanner.Visible = true;
+                        _lblMergeStatus.Text = $"分组合并完成：共生成 {groupedResult.GroupResults.Count} 个文件（保存在 {outputDir}）";
+                        _lblMergeStatus.ForeColor = Color.FromArgb(4, 120, 87);
+                        RefreshTopHistoryHint();
+                    }
+                    else if (groupedResult.Canceled)
+                    {
+                        if (groupedResult.GroupResults.Count > 0)
+                        {
+                            _lastMergedGroupResults.AddRange(groupedResult.GroupResults);
+                            _lastMergedPdfPath = groupedResult.GroupResults[0].OutputPath;
+                        }
+                        _lblMergeStatus.Text = groupedResult.ErrorMessage ?? "合并操作已取消";
+                        _lblMergeStatus.ForeColor = Color.DarkOrange;
+                    }
+                    else
+                    {
+                        _lblMergeStatus.Text = $"按尺寸分别合并失败：{groupedResult.ErrorMessage}";
+                        _lblMergeStatus.ForeColor = Color.Red;
+                        ShowError($"按成品尺寸分别合并失败：\n{groupedResult.ErrorMessage}");
+                    }
                 }
                 else
                 {
-                    _lblMergeStatus.Text = $"合并失败：{result.ErrorMessage}";
-                    _lblMergeStatus.ForeColor = Color.Red;
-                    ShowError($"合并 PDF 失败：\n{result.ErrorMessage}");
+                    var result = await Task.Run(() => _pdfSplitService.MergePdfFiles(
+                        snapshot,
+                        outputPath,
+                        _mergeCts.Token,
+                        (current, total, message) =>
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke(new Action(() =>
+                                {
+                                    _mergeProgressBar.Value = (int)((double)current / total * 100);
+                                    _lblMergeStatus.Text = message;
+                                }));
+                            }
+                        }), _mergeCts.Token);
+
+                    if (result.Success)
+                    {
+                        _lastMergedPdfPath = result.OutputPath;
+                        _lblMergeResultInfo.Text = $"✓ 合并完成：{Path.GetFileName(result.OutputPath)}（{result.MergedFileCount} 个文件，共 {result.TotalPages} 页）· 已保存拆分账本";
+                        _mergeResultBanner.Visible = true;
+                        _lblMergeStatus.Text = $"合并完成：{result.OutputPath}";
+                        _lblMergeStatus.ForeColor = Color.FromArgb(4, 120, 87);
+                        RefreshTopHistoryHint();
+                    }
+                    else
+                    {
+                        _lblMergeStatus.Text = $"合并失败：{result.ErrorMessage}";
+                        _lblMergeStatus.ForeColor = Color.Red;
+                        ShowError($"合并 PDF 失败：\n{result.ErrorMessage}");
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -806,6 +1313,10 @@ namespace WindowsFormsApp3.Forms.Panels
             _btnRemoveMerge.Enabled = !busy;
             _btnClearMerge.Enabled = !busy;
             _btnChangeMergeDir.Enabled = !busy;
+            if (_btnMergeModeSingle != null)
+                _btnMergeModeSingle.Enabled = !busy;
+            if (_btnMergeModeBySize != null)
+                _btnMergeModeBySize.Enabled = !busy;
             _btnCancelMerge.Enabled = busy;
 
             if (!string.IsNullOrEmpty(statusText))
@@ -817,7 +1328,17 @@ namespace WindowsFormsApp3.Forms.Panels
 
         private void BtnOpenMergedFile_Click(object sender, EventArgs e)
         {
-            if (string.IsNullOrWhiteSpace(_lastMergedPdfPath) || !File.Exists(_lastMergedPdfPath))
+            if (_lastMergedGroupResults.Count > 1)
+            {
+                ShowMergedGroupPickerMenu(_btnOpenMergedFile, OpenMergedPath);
+                return;
+            }
+            OpenMergedPath(_lastMergedPdfPath);
+        }
+
+        private void OpenMergedPath(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
                 ShowWarning("合并文件不存在或已被移动。");
                 return;
@@ -827,7 +1348,7 @@ namespace WindowsFormsApp3.Forms.Panels
             {
                 Process.Start(new ProcessStartInfo
                 {
-                    FileName = _lastMergedPdfPath,
+                    FileName = filePath,
                     UseShellExecute = true
                 });
             }
@@ -865,11 +1386,36 @@ namespace WindowsFormsApp3.Forms.Panels
 
         private void BtnGoToSplitAfterMerge_Click(object sender, EventArgs e)
         {
+            if (_lastMergedGroupResults.Count > 1)
+            {
+                ShowMergedGroupPickerMenu(_btnGoToSplitAfterMerge, path =>
+                {
+                    SwitchMode(PanelMode.Split);
+                    if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                        LoadPdfFile(path);
+                });
+                return;
+            }
+
             SwitchMode(PanelMode.Split);
             if (!string.IsNullOrWhiteSpace(_lastMergedPdfPath) && File.Exists(_lastMergedPdfPath))
             {
                 LoadPdfFile(_lastMergedPdfPath);
             }
+        }
+
+        private void ShowMergedGroupPickerMenu(Control anchor, Action<string> onPick)
+        {
+            var menu = new ContextMenuStrip();
+            foreach (var grp in _lastMergedGroupResults)
+            {
+                string fileName = Path.GetFileName(grp.OutputPath);
+                var item = new ToolStripMenuItem($"{grp.SizeLabel} · {fileName}（{grp.MergedFileCount}个·{grp.TotalPages}页）");
+                string path = grp.OutputPath;
+                item.Click += (_, _) => onPick?.Invoke(path);
+                menu.Items.Add(item);
+            }
+            menu.Show(anchor, new Point(0, anchor.Height));
         }
 
         #endregion

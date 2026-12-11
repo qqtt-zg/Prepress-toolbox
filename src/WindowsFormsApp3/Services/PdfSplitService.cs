@@ -79,6 +79,21 @@ namespace WindowsFormsApp3.Services
         public int PageCount { get; set; }
 
         /// <summary>
+        /// 页宽（毫米，首页 TrimBox/MediaBox）
+        /// </summary>
+        public double PageWidthMm { get; set; }
+
+        /// <summary>
+        /// 页高（毫米，首页 TrimBox/MediaBox）
+        /// </summary>
+        public double PageHeightMm { get; set; }
+
+        /// <summary>
+        /// 导入列表时的原始顺序（用于点击「顺序」列头还原）
+        /// </summary>
+        public int InitialOrderIndex { get; set; }
+
+        /// <summary>
         /// 页面尺寸文本（如 94 × 58 mm）
         /// </summary>
         public string PageSizeText { get; set; } = "—";
@@ -87,6 +102,11 @@ namespace WindowsFormsApp3.Services
         /// 是否已执行过内容成品尺寸识别
         /// </summary>
         public bool IsFinishedSizeDetected { get; set; }
+
+        /// <summary>
+        /// 成品尺寸是否由用户手动填写或下拉选择指定
+        /// </summary>
+        public bool IsFinishedSizeManual { get; set; }
 
         /// <summary>
         /// 从 PDF 内容中识别到的成品尺寸（毫米）
@@ -99,6 +119,58 @@ namespace WindowsFormsApp3.Services
         public string FinishedSizeDisplay => !IsFinishedSizeDetected
             ? "未识别"
             : (FinishedSize.HasValue ? PitStopFinishedSizeService.Format(FinishedSize.Value) : "未识别");
+    }
+
+    /// <summary>
+    /// 合并 PDF 列表排序列
+    /// </summary>
+    public enum PdfMergeSortColumn
+    {
+        None = 0,
+        FileName = 1,
+        PageSize = 2,
+        FinishedSize = 3,
+        PageCount = 4
+    }
+
+    /// <summary>
+    /// 按成品尺寸分组后的单个输出组
+    /// </summary>
+    public sealed class PdfMergeSizeGroup
+    {
+        public string SizeLabel { get; set; }
+        public bool IsUnknownSize { get; set; }
+        public SizeF? FinishedSize { get; set; }
+        public string OutputPath { get; set; }
+        public string OutputFileName { get; set; }
+        public int TotalPages { get; set; }
+        public List<PdfMergeFileItem> Items { get; set; } = new List<PdfMergeFileItem>();
+    }
+
+    /// <summary>
+    /// 按成品尺寸分别合并时单个输出组的结果
+    /// </summary>
+    public sealed class PdfMergeBySizeGroupResult
+    {
+        public string SizeLabel { get; set; }
+        public bool IsUnknownSize { get; set; }
+        public string OutputPath { get; set; }
+        public int TotalPages { get; set; }
+        public int MergedFileCount { get; set; }
+        public PdfMergeManifest Manifest { get; set; }
+    }
+
+    /// <summary>
+    /// 按成品尺寸分别合并整体结果
+    /// </summary>
+    public sealed class PdfGroupedMergeResult
+    {
+        public bool Success { get; set; }
+        public bool Canceled { get; set; }
+        public int TotalPages { get; set; }
+        public int MergedFileCount { get; set; }
+        public string ErrorMessage { get; set; }
+        public List<PdfMergeBySizeGroupResult> GroupResults { get; set; } = new List<PdfMergeBySizeGroupResult>();
     }
 
     /// <summary>
@@ -401,11 +473,15 @@ namespace WindowsFormsApp3.Services
 
             int pageCount = GetSourcePageCount(pdfPath) ?? 0;
             string pageSizeText = "—";
+            double parsedWidthMm = 0;
+            double parsedHeightMm = 0;
             try
             {
                 if (IText7PdfTools.GetFirstPageSize(pdfPath, out double widthMm, out double heightMm)
                     && widthMm > 0 && heightMm > 0)
                 {
+                    parsedWidthMm = widthMm;
+                    parsedHeightMm = heightMm;
                     pageSizeText = $"{widthMm:0.##} × {heightMm:0.##} mm";
                 }
             }
@@ -419,6 +495,8 @@ namespace WindowsFormsApp3.Services
                 FilePath = pdfPath,
                 FileName = Path.GetFileName(pdfPath),
                 PageCount = pageCount,
+                PageWidthMm = parsedWidthMm,
+                PageHeightMm = parsedHeightMm,
                 PageSizeText = pageSizeText,
                 IsFinishedSizeDetected = false,
                 FinishedSize = null
@@ -496,6 +574,278 @@ namespace WindowsFormsApp3.Services
             });
 
             return list;
+        }
+
+        /// <summary>
+        /// 按指定列对合并列表排序
+        /// </summary>
+        public static List<PdfMergeFileItem> SortMergeItems(
+            IEnumerable<PdfMergeFileItem> items,
+            PdfMergeSortColumn column,
+            bool ascending = true)
+        {
+            if (items == null)
+                return new List<PdfMergeFileItem>();
+
+            if (column == PdfMergeSortColumn.FinishedSize)
+                return SortMergeItemsByFinishedSize(items, ascending);
+
+            var list = items.ToList();
+            if (column == PdfMergeSortColumn.None)
+                return list.OrderBy(x => x.InitialOrderIndex).ToList();
+
+            int dir = ascending ? 1 : -1;
+            list.Sort((a, b) =>
+            {
+                if (column == PdfMergeSortColumn.FileName)
+                {
+                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName) * dir;
+                }
+
+                if (column == PdfMergeSortColumn.PageCount)
+                {
+                    int cmp = a.PageCount.CompareTo(b.PageCount);
+                    if (cmp != 0)
+                        return cmp * dir;
+                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                }
+
+                if (column == PdfMergeSortColumn.PageSize)
+                {
+                    bool hasA = a.PageWidthMm > 0 && a.PageHeightMm > 0;
+                    bool hasB = b.PageWidthMm > 0 && b.PageHeightMm > 0;
+                    if (hasA && !hasB) return -1;
+                    if (!hasA && hasB) return 1;
+                    if (hasA && hasB)
+                    {
+                        double dw = a.PageWidthMm - b.PageWidthMm;
+                        if (Math.Abs(dw) > 0.1)
+                            return (dw < 0 ? -1 : 1) * dir;
+                        double dh = a.PageHeightMm - b.PageHeightMm;
+                        if (Math.Abs(dh) > 0.1)
+                            return (dh < 0 ? -1 : 1) * dir;
+                    }
+                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                }
+
+                return 0;
+            });
+
+            return list;
+        }
+
+        /// <summary>
+        /// 解析操作员手动输入的成品尺寸文本（兼容 45*45 / 45×45 / 45 45 / 45x45mm / 4.5*4.5cm 等；空白或「未识别」视为清空）
+        /// </summary>
+        public static bool TryParseFinishedSizeInput(string input, out SizeF? parsedSize)
+        {
+            parsedSize = null;
+            string cleaned = (input ?? string.Empty).Replace("▾", string.Empty).Trim();
+            if (string.IsNullOrEmpty(cleaned) ||
+                cleaned == "未识别" ||
+                cleaned == "待识别" ||
+                cleaned == "-" ||
+                cleaned == "—")
+            {
+                return true;
+            }
+
+            string normalized = cleaned.Normalize(System.Text.NormalizationForm.FormKC);
+            var match = System.Text.RegularExpressions.Regex.Match(
+                normalized,
+                @"^(?<w>\d+(?:\.\d+)?)[ \t]*(?:[x×*X]|[ \t]+)[ \t]*(?<h>\d+(?:\.\d+)?)[ \t]*(?<unit>mm|毫米|cm|厘米)?$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!match.Success)
+                return false;
+
+            if (!PitStopFinishedSizeService.TryParseTarget(match.Groups["w"].Value, match.Groups["h"].Value, out SizeF sizeMm))
+                return false;
+
+            string unit = match.Groups["unit"].Value;
+            if (unit.Equals("cm", StringComparison.OrdinalIgnoreCase) || unit == "厘米")
+                sizeMm = new SizeF(sizeMm.Width * 10f, sizeMm.Height * 10f);
+
+            parsedSize = sizeMm;
+            return true;
+        }
+
+        /// <summary>
+        /// 提取列表中所有已识别或已手动填写的去重成品尺寸（0.1mm 容差内合并），按从小到大排列
+        /// </summary>
+        public static List<SizeF> CollectDistinctRecognizedSizes(IEnumerable<PdfMergeFileItem> items)
+        {
+            var distinct = new List<SizeF>();
+            if (items == null)
+                return distinct;
+
+            foreach (var item in items)
+            {
+                if (!item.FinishedSize.HasValue)
+                    continue;
+                SizeF sz = item.FinishedSize.Value;
+                if (!distinct.Any(d => Math.Abs(d.Width - sz.Width) <= 0.1f && Math.Abs(d.Height - sz.Height) <= 0.1f))
+                    distinct.Add(sz);
+            }
+
+            distinct.Sort((a, b) =>
+            {
+                int cw = a.Width.CompareTo(b.Width);
+                return cw != 0 ? cw : a.Height.CompareTo(b.Height);
+            });
+            return distinct;
+        }
+
+        /// <summary>
+        /// 按当前列表顺序，将待合并文件按成品尺寸归组并生成独立输出文件名（未识别的单独归为 _未识别尺寸.pdf）
+        /// </summary>
+        public static List<PdfMergeSizeGroup> BuildFinishedSizeGroups(
+            IEnumerable<PdfMergeFileItem> items,
+            string baseOutputPath)
+        {
+            var groups = new List<PdfMergeSizeGroup>();
+            if (items == null)
+                return groups;
+
+            string directory = string.IsNullOrWhiteSpace(baseOutputPath)
+                ? string.Empty
+                : (Path.GetDirectoryName(baseOutputPath) ?? string.Empty);
+            string baseName = PdfMergeManifestHelper.SanitizeFileName(
+                PdfMergeManifestHelper.StripPdfExtension(
+                    string.IsNullOrWhiteSpace(baseOutputPath) ? "合批待处理" : Path.GetFileName(baseOutputPath)));
+            if (string.IsNullOrWhiteSpace(baseName))
+                baseName = "合批待处理";
+
+            foreach (var item in items)
+            {
+                if (item == null)
+                    continue;
+
+                PdfMergeSizeGroup targetGroup = null;
+                if (item.FinishedSize.HasValue)
+                {
+                    SizeF sz = item.FinishedSize.Value;
+                    targetGroup = groups.FirstOrDefault(g =>
+                        !g.IsUnknownSize &&
+                        g.FinishedSize.HasValue &&
+                        Math.Abs(g.FinishedSize.Value.Width - sz.Width) <= 0.1f &&
+                        Math.Abs(g.FinishedSize.Value.Height - sz.Height) <= 0.1f);
+
+                    if (targetGroup == null)
+                    {
+                        string compact = System.FormattableString.Invariant($"{sz.Width:0.##}×{sz.Height:0.##}mm");
+                        string fileName = $"{baseName}_{compact}.pdf";
+                        targetGroup = new PdfMergeSizeGroup
+                        {
+                            SizeLabel = PitStopFinishedSizeService.Format(sz),
+                            IsUnknownSize = false,
+                            FinishedSize = sz,
+                            OutputFileName = fileName,
+                            OutputPath = string.IsNullOrEmpty(directory) ? fileName : Path.Combine(directory, fileName)
+                        };
+                        groups.Add(targetGroup);
+                    }
+                }
+                else
+                {
+                    targetGroup = groups.FirstOrDefault(g => g.IsUnknownSize);
+                    if (targetGroup == null)
+                    {
+                        string fileName = $"{baseName}_未识别尺寸.pdf";
+                        targetGroup = new PdfMergeSizeGroup
+                        {
+                            SizeLabel = "未识别尺寸",
+                            IsUnknownSize = true,
+                            OutputFileName = fileName,
+                            OutputPath = string.IsNullOrEmpty(directory) ? fileName : Path.Combine(directory, fileName)
+                        };
+                        groups.Add(targetGroup);
+                    }
+                }
+
+                targetGroup.Items.Add(item);
+                targetGroup.TotalPages += Math.Max(1, item.PageCount);
+            }
+
+            return groups;
+        }
+
+        /// <summary>
+        /// 按识别或手填的成品尺寸分别合并成多个 PDF，每个输出文件各自写入独立的拆分账本
+        /// </summary>
+        public PdfGroupedMergeResult MergePdfFilesByFinishedSize(
+            List<PdfMergeFileItem> sourceItems,
+            string baseOutputPdfPath,
+            CancellationToken cancellationToken = default,
+            Action<int, int, string> progressCallback = null,
+            string manifestStorePath = null)
+        {
+            var groupedResult = new PdfGroupedMergeResult();
+            var groups = BuildFinishedSizeGroups(sourceItems, baseOutputPdfPath);
+            if (groups.Count == 0)
+            {
+                groupedResult.ErrorMessage = "待合并的 PDF 列表为空";
+                return groupedResult;
+            }
+
+            int totalSourceFiles = groups.Sum(g => g.Items.Count);
+            int processedBeforeGroup = 0;
+
+            try
+            {
+                for (int gi = 0; gi < groups.Count; gi++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var group = groups[gi];
+                    int offset = processedBeforeGroup;
+                    int groupIdx = gi + 1;
+                    int groupTotal = groups.Count;
+
+                    var single = MergePdfFiles(
+                        group.Items,
+                        group.OutputPath,
+                        cancellationToken,
+                        (cur, _, msg) => progressCallback?.Invoke(
+                            offset + cur,
+                            totalSourceFiles,
+                            $"[第 {groupIdx}/{groupTotal} 组 · {group.SizeLabel}] {msg}"),
+                        manifestStorePath);
+
+                    if (!single.Success)
+                    {
+                        groupedResult.ErrorMessage = $"合并分组「{group.SizeLabel}」失败：{single.ErrorMessage}";
+                        return groupedResult;
+                    }
+
+                    processedBeforeGroup += group.Items.Count;
+                    groupedResult.TotalPages += single.TotalPages;
+                    groupedResult.MergedFileCount += single.MergedFileCount;
+                    groupedResult.GroupResults.Add(new PdfMergeBySizeGroupResult
+                    {
+                        SizeLabel = group.SizeLabel,
+                        IsUnknownSize = group.IsUnknownSize,
+                        OutputPath = single.OutputPath,
+                        TotalPages = single.TotalPages,
+                        MergedFileCount = single.MergedFileCount,
+                        Manifest = single.Manifest
+                    });
+                }
+
+                groupedResult.Success = true;
+                return groupedResult;
+            }
+            catch (OperationCanceledException)
+            {
+                groupedResult.Canceled = true;
+                groupedResult.ErrorMessage = groupedResult.GroupResults.Count > 0
+                    ? $"已取消按尺寸分组合并（已完成 {groupedResult.GroupResults.Count} 组）"
+                    : "已取消按尺寸分组合并";
+                return groupedResult;
+            }
+            catch (Exception ex)
+            {
+                groupedResult.ErrorMessage = ex.Message;
+                return groupedResult;
+            }
         }
 
         /// <summary>

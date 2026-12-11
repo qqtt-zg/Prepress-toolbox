@@ -3,14 +3,17 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using iText.IO.Font;
 using iText.IO.Font.Constants;
 using iText.Kernel.Font;
 using iText.Kernel.Geom;
 using iText.Kernel.Pdf;
 using iText.Kernel.Pdf.Canvas;
+using WindowsFormsApp3.Forms.Panels;
 using WindowsFormsApp3.Helpers;
 using WindowsFormsApp3.Services;
 using Xunit;
@@ -194,6 +197,223 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal(2, rows[0].PageCount);
             Assert.Equal("文件B", rows[1].FileName);
             Assert.Equal(4, rows[1].PageCount);
+        }
+
+        [Fact]
+        public void SortMergeItems_SupportsFileNamePageSizePageCountAndInitialOrder()
+        {
+            var items = new List<PdfMergeFileItem>
+            {
+                new PdfMergeFileItem { InitialOrderIndex = 1, FileName = "B.pdf", PageWidthMm = 100, PageHeightMm = 150, PageCount = 3 },
+                new PdfMergeFileItem { InitialOrderIndex = 2, FileName = "C.pdf", PageWidthMm = 49, PageHeightMm = 49, PageCount = 10 },
+                new PdfMergeFileItem { InitialOrderIndex = 3, FileName = "A.pdf", PageWidthMm = 73, PageHeightMm = 31, PageCount = 1 }
+            };
+
+            Assert.Equal(new[] { "A.pdf", "B.pdf", "C.pdf" },
+                PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.FileName, true).Select(x => x.FileName));
+            Assert.Equal(new[] { "C.pdf", "B.pdf", "A.pdf" },
+                PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.FileName, false).Select(x => x.FileName));
+
+            Assert.Equal(new[] { "C.pdf", "A.pdf", "B.pdf" },
+                PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.PageSize, true).Select(x => x.FileName));
+            Assert.Equal(new[] { "B.pdf", "A.pdf", "C.pdf" },
+                PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.PageSize, false).Select(x => x.FileName));
+
+            Assert.Equal(new[] { "A.pdf", "B.pdf", "C.pdf" },
+                PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.PageCount, true).Select(x => x.FileName));
+            Assert.Equal(new[] { "C.pdf", "B.pdf", "A.pdf" },
+                PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.PageCount, false).Select(x => x.FileName));
+
+            var ascNames = PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.FileName, true);
+            Assert.Equal(new[] { "B.pdf", "C.pdf", "A.pdf" },
+                PdfSplitService.SortMergeItems(ascNames, PdfMergeSortColumn.None, true).Select(x => x.FileName));
+        }
+
+        [Fact]
+        public void TryParseFinishedSizeInput_SupportsCommonPrintFormatsUnitsAndClear()
+        {
+            Assert.True(PdfSplitService.TryParseFinishedSizeInput("45*45", out SizeF? s1));
+            Assert.Equal(new SizeF(45f, 45f), s1);
+
+            Assert.True(PdfSplitService.TryParseFinishedSizeInput("６９×２７ mm ▾", out SizeF? s2));
+            Assert.Equal(new SizeF(69f, 27f), s2);
+
+            Assert.True(PdfSplitService.TryParseFinishedSizeInput("4.5 x 3.2 厘米", out SizeF? s3));
+            Assert.Equal(45f, s3.Value.Width, 1);
+            Assert.Equal(32f, s3.Value.Height, 1);
+
+            Assert.True(PdfSplitService.TryParseFinishedSizeInput("未识别", out SizeF? cleared));
+            Assert.Null(cleared);
+
+            Assert.False(PdfSplitService.TryParseFinishedSizeInput("abc", out _));
+        }
+
+        [Fact]
+        public void MergePdfFilesByFinishedSize_CreatesSeparatePdfsWithIndependentManifests()
+        {
+            string f1 = Path.Combine(_tempDir, "名片_45x45_1.pdf");
+            string f2 = Path.Combine(_tempDir, "外箱_69x27.pdf");
+            string f3 = Path.Combine(_tempDir, "铭牌_45x45_2.pdf");
+            string f4 = Path.Combine(_tempDir, "未识别_无字.pdf");
+            CreateTestPdf(f1, 2, "成品尺寸: 45x45mm");
+            CreateTestPdf(f2, 3, "成品尺寸: 69x27mm");
+            CreateTestPdf(f3, 4, "成品尺寸: 45x45mm");
+            CreateTestPdf(f4, 1, "纯图形无尺寸");
+
+            var service = new PdfSplitService();
+            var items = new List<PdfMergeFileItem>
+            {
+                service.ReadMergeItemInfo(f1),
+                service.ReadMergeItemInfo(f2),
+                service.ReadMergeItemInfo(f3),
+                service.ReadMergeItemInfo(f4)
+            };
+            items[0].FinishedSize = new SizeF(45, 45);
+            items[0].IsFinishedSizeDetected = true;
+            items[1].FinishedSize = new SizeF(69, 27);
+            items[1].IsFinishedSizeDetected = true;
+            items[2].FinishedSize = new SizeF(45, 45);
+            items[2].IsFinishedSizeDetected = true;
+            items[3].FinishedSize = null;
+            items[3].IsFinishedSizeDetected = true;
+
+            string baseOutput = Path.Combine(_tempDir, "合批输出.pdf");
+            string storePath = Path.Combine(_tempDir, "grouped-manifests.json");
+            var result = service.MergePdfFilesByFinishedSize(items, baseOutput, manifestStorePath: storePath);
+
+            Assert.True(result.Success);
+            Assert.Equal(3, result.GroupResults.Count);
+            Assert.Equal(10, result.TotalPages);
+            Assert.Equal(4, result.MergedFileCount);
+
+            var g45 = result.GroupResults.Single(g => !g.IsUnknownSize && g.SizeLabel.StartsWith("45"));
+            Assert.Equal("合批输出_45×45mm.pdf", Path.GetFileName(g45.OutputPath));
+            Assert.Equal(6, g45.TotalPages);
+            Assert.Equal(new[] { "名片_45x45_1.pdf", "铭牌_45x45_2.pdf" },
+                PdfMergeManifestHelper.TryFindManifestForPdf(g45.OutputPath, storePath).Items.Select(x => x.FileName).ToArray());
+
+            var g69 = result.GroupResults.Single(g => !g.IsUnknownSize && g.SizeLabel.StartsWith("69"));
+            Assert.Equal("合批输出_69×27mm.pdf", Path.GetFileName(g69.OutputPath));
+            Assert.Equal(3, g69.TotalPages);
+
+            var gUnk = result.GroupResults.Single(g => g.IsUnknownSize);
+            Assert.Equal("合批输出_未识别尺寸.pdf", Path.GetFileName(gUnk.OutputPath));
+            Assert.Equal(1, gUnk.TotalPages);
+        }
+
+        [UIFact]
+        public async Task PdfSplitPanel_HeaderClicksSortAllColumns_SupportsManualSizeAndSchemeBGroupedMerge()
+        {
+            string outDir = Path.Combine(_tempDir, "merged_ui_out");
+            Directory.CreateDirectory(outDir);
+            string pB = Path.Combine(_tempDir, "B_2p.pdf");
+            string pA = Path.Combine(_tempDir, "A_4p.pdf");
+            string pC = Path.Combine(_tempDir, "C_1p.pdf");
+            CreateTestPdfWithMmSize(pB, 2, "成品尺寸: 45x45mm", 49f, 49f);
+            CreateTestPdfWithMmSize(pA, 4, "已转曲纯图稿件", 100f, 100f);
+            CreateTestPdfWithMmSize(pC, 1, "成品尺寸: 69x27mm", 73f, 31f);
+
+            using var host = new Form { Width = 1120, Height = 720 };
+            using var panel = new PdfSplitPanel { Dock = DockStyle.Fill };
+            host.Controls.Add(panel);
+            host.Show();
+            Application.DoEvents();
+
+            var dgv = Assert.IsType<Krypton.Toolkit.KryptonDataGridView>(Assert.Single(panel.Controls.Find("_dgvMerge", true)));
+            var txtOutName = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputName", true)));
+            var txtOutDir = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputDir", true)));
+            var btnDetect = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnDetectFinishedSize", true)));
+            var switchWrap = Assert.Single(panel.Controls.Find("_mergeModeSwitchWrap", true));
+            var btnModeBySize = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnMergeModeBySize", true)));
+            var btnExec = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnExecuteMerge", true)));
+            var previewLbl = Assert.Single(panel.Controls.Find("_lblMergeGroupPreview", true));
+
+            panel.AddMergeFiles(new[] { pB, pA, pC });
+            txtOutName.Text = "批次测试";
+            txtOutDir.Text = outDir;
+
+            // 1. 验证点击列名可排序：原文件名、页数、页面尺寸、以及点击「顺序」恢复初始顺序
+            int colIdxName = dgv.Columns["ColumnMergeFileName"].Index;
+            int colIdxPageSize = dgv.Columns["ColumnMergePageSize"].Index;
+            int colIdxPages = dgv.Columns["ColumnMergePageCount"].Index;
+            int colIdxOrder = dgv.Columns["ColumnMergeIndex"].Index;
+
+            panel.SortMergeByColumnHeaderIndex(colIdxName);
+            Assert.Equal(new[] { "A_4p.pdf", "B_2p.pdf", "C_1p.pdf" },
+                dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
+
+            panel.SortMergeByColumnHeaderIndex(colIdxName);
+            Assert.Equal(new[] { "C_1p.pdf", "B_2p.pdf", "A_4p.pdf" },
+                dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
+
+            panel.SortMergeByColumnHeaderIndex(colIdxPages);
+            Assert.Equal(new[] { "C_1p.pdf", "B_2p.pdf", "A_4p.pdf" },
+                dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
+
+            panel.SortMergeByColumnHeaderIndex(colIdxPageSize);
+            Assert.Equal(new[] { "B_2p.pdf", "C_1p.pdf", "A_4p.pdf" },
+                dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
+
+            panel.SortMergeByColumnHeaderIndex(colIdxOrder);
+            Assert.Equal(new[] { "B_2p.pdf", "A_4p.pdf", "C_1p.pdf" },
+                dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
+
+            // 2. 识别成品尺寸后，展开「成品尺寸」列与方案 B 模式切换胶囊
+            var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            onClick.Invoke(btnDetect, new object[] { EventArgs.Empty });
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && (!btnDetect.Text.Contains("重新识别") || !btnExec.Enabled))
+            {
+                Application.DoEvents();
+                await Task.Delay(25);
+            }
+            Assert.True(dgv.Columns["ColumnMergeFinishedSize"].Visible);
+            Assert.True(switchWrap.Visible);
+            Assert.Equal("未识别 ▾", dgv.Rows[1].Cells["ColumnMergeFinishedSize"].Value?.ToString());
+
+            // 3. 给未识别的第 2 行（A_4p.pdf）手动填写尺寸 45*45，并验证成品尺寸列排序和去重可选清单
+            Assert.True(panel.TryApplyFinishedSizeInput(1, "45*45", out _));
+            Assert.Equal("45 × 45 mm ▾", dgv.Rows[1].Cells["ColumnMergeFinishedSize"].Value?.ToString());
+            Assert.Equal(new[] { new SizeF(45f, 45f), new SizeF(69f, 27f) },
+                PdfSplitService.CollectDistinctRecognizedSizes(
+                    dgv.Rows.Cast<DataGridViewRow>().Select(r => (PdfMergeFileItem)r.Tag)));
+
+            // 4. 切换到方案 B「按成品尺寸分别合并」，检查预览条与执行生成独立分组 PDF
+            onClick.Invoke(btnModeBySize, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Assert.Equal("按成品尺寸分别合并 (2 个文件)", btnExec.Text);
+            Assert.Contains("批次测试_45×45mm.pdf(2个·6页)", previewLbl.Text);
+            Assert.Contains("批次测试_69×27mm.pdf(1个·1页)", previewLbl.Text);
+
+            await panel.ExecuteMergeAsync();
+            string out45 = Path.Combine(outDir, "批次测试_45×45mm.pdf");
+            string out69 = Path.Combine(outDir, "批次测试_69×27mm.pdf");
+            Assert.True(File.Exists(out45));
+            Assert.True(File.Exists(out69));
+            Assert.Equal(6, new PdfSplitService().GetSourcePageCount(out45));
+            Assert.Equal(1, new PdfSplitService().GetSourcePageCount(out69));
+        }
+
+        private static void CreateTestPdfWithMmSize(string path, int pageCount, string textContent, float widthMm, float heightMm)
+        {
+            float ptPerMm = 72f / 25.4f;
+            var size = new PageSize(widthMm * ptPerMm, heightMm * ptPerMm);
+            string fontPath = FindChineseFontPath();
+            using var writer = new PdfWriter(path);
+            using var pdf = new PdfDocument(writer);
+            PdfFont font = !string.IsNullOrEmpty(fontPath)
+                ? PdfFontFactory.CreateFont(fontPath, PdfEncodings.IDENTITY_H, PdfFontFactory.EmbeddingStrategy.PREFER_EMBEDDED)
+                : PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+
+            for (int i = 0; i < pageCount; i++)
+            {
+                var page = pdf.AddNewPage(size);
+                new PdfCanvas(page).BeginText()
+                    .SetFontAndSize(font, 8)
+                    .MoveText(10, 20)
+                    .ShowText(textContent)
+                    .EndText();
+            }
         }
 
         private static void CreateTestPdf(string path, int pageCount, string textContent)

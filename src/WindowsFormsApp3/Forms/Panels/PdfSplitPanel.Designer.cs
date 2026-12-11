@@ -120,7 +120,13 @@ namespace WindowsFormsApp3.Forms.Panels
             this.ColumnMergeRange = new System.Windows.Forms.DataGridViewTextBoxColumn();
 
             this._mergeOutputDivider = new System.Windows.Forms.Panel();
+            this._mergeGroupPreviewPanel = new System.Windows.Forms.Panel();
+            this._lblMergeGroupPreview = new AntdUI.Label();
             this._mergeOutputPanel = new System.Windows.Forms.TableLayoutPanel();
+            this._mergeModeSwitchWrap = new CleanCardPanel();
+            this._mergeModeSwitchFlow = new System.Windows.Forms.FlowLayoutPanel();
+            this._btnMergeModeSingle = new AntdUI.Button();
+            this._btnMergeModeBySize = new AntdUI.Button();
             this._lblMergeFileNameTitle = new AntdUI.Label();
             this._txtMergeOutputName = new AntdUI.Input();
             this._lblMergeDirTitle = new AntdUI.Label();
@@ -344,6 +350,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._mergeMainCard.Controls.Add(this._mergeToolbarPanel);
             this._mergeMainCard.Controls.Add(this._mergeOutputDivider);
             this._mergeMainCard.Controls.Add(this._mergeOutputPanel);
+            this._mergeMainCard.Controls.Add(this._mergeGroupPreviewPanel);
 
             this._mergeToolbarPanel.Dock = DockStyle.Top;
             this._mergeToolbarPanel.Height = 48;
@@ -374,6 +381,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnAddMergePdfs.Click += new EventHandler(this.BtnAddMergePdfs_Click);
 
             StyleSecondaryButton(this._btnDetectFinishedSize, "识别成品尺寸", "ScanOutlined", 118, 30);
+            this._btnDetectFinishedSize.Name = "_btnDetectFinishedSize";
             this._btnDetectFinishedSize.Margin = new Padding(0, 0, 6, 0);
             this._btnDetectFinishedSize.Click += new EventHandler(this.BtnDetectFinishedSize_Click);
 
@@ -433,7 +441,8 @@ namespace WindowsFormsApp3.Forms.Panels
 
             ConfigureGridStyle(this._dgvMerge);
             this._dgvMerge.Name = "_dgvMerge";
-            this._dgvMerge.ReadOnly = true;
+            this._dgvMerge.ReadOnly = false;
+            this._dgvMerge.EditMode = DataGridViewEditMode.EditProgrammatically;
             this._dgvMerge.Dock = DockStyle.Fill;
             this._dgvMerge.Columns.AddRange(new DataGridViewColumn[]
             {
@@ -446,56 +455,58 @@ namespace WindowsFormsApp3.Forms.Panels
             });
 
             this.ColumnMergeIndex.Name = "ColumnMergeIndex";
-            this.ColumnMergeIndex.HeaderText = "顺序";
+            this.ColumnMergeIndex.HeaderText = "顺序 ↺";
+            this.ColumnMergeIndex.ToolTipText = "点击恢复初始添加顺序";
             this.ColumnMergeIndex.ReadOnly = true;
-            this.ColumnMergeIndex.Width = 54;
+            this.ColumnMergeIndex.Width = 60;
             this.ColumnMergeIndex.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             this.ColumnMergeIndex.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            this.ColumnMergeIndex.SortMode = DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeIndex.SortMode = DataGridViewColumnSortMode.Programmatic;
 
             this.ColumnMergeFileName.Name = "ColumnMergeFileName";
-            this.ColumnMergeFileName.HeaderText = "原文件名（支持直接拖入追加）";
+            this.ColumnMergeFileName.HeaderText = "原文件名（支持直接拖入追加） ⇅";
             this.ColumnMergeFileName.ReadOnly = true;
             this.ColumnMergeFileName.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-            this.ColumnMergeFileName.SortMode = DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeFileName.SortMode = DataGridViewColumnSortMode.Programmatic;
             this.ColumnMergeFileName.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             this.ColumnMergeFileName.DefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
             this.ColumnMergeFileName.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
             this.ColumnMergeFileName.HeaderCell.Style.Padding = new Padding(12, 0, 0, 0);
 
             this.ColumnMergePageSize.Name = "ColumnMergePageSize";
-            this.ColumnMergePageSize.HeaderText = "页面尺寸";
+            this.ColumnMergePageSize.HeaderText = "页面尺寸 ⇅";
             this.ColumnMergePageSize.ReadOnly = true;
-            this.ColumnMergePageSize.Width = 118;
+            this.ColumnMergePageSize.Width = 126;
             this.ColumnMergePageSize.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             this.ColumnMergePageSize.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            this.ColumnMergePageSize.SortMode = DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergePageSize.SortMode = DataGridViewColumnSortMode.Programmatic;
 
-            // 成品尺寸列默认隐藏，只有点击「识别成品尺寸」后才显示
+            // 成品尺寸列默认隐藏，只有点击「识别成品尺寸」后才显示；支持点击下拉选已识别尺寸或双击手填
             this.ColumnMergeFinishedSize.Name = "ColumnMergeFinishedSize";
             this.ColumnMergeFinishedSize.HeaderText = "成品尺寸 (内容) ⇅";
-            this.ColumnMergeFinishedSize.ReadOnly = true;
-            this.ColumnMergeFinishedSize.Width = 138;
+            this.ColumnMergeFinishedSize.ReadOnly = false;
+            this.ColumnMergeFinishedSize.Width = 152;
             this.ColumnMergeFinishedSize.Visible = false;
             this.ColumnMergeFinishedSize.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             this.ColumnMergeFinishedSize.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
             this.ColumnMergeFinishedSize.SortMode = DataGridViewColumnSortMode.Programmatic;
 
             this.ColumnMergePageCount.Name = "ColumnMergePageCount";
-            this.ColumnMergePageCount.HeaderText = "页数";
+            this.ColumnMergePageCount.HeaderText = "页数 ⇅";
             this.ColumnMergePageCount.ReadOnly = true;
-            this.ColumnMergePageCount.Width = 68;
+            this.ColumnMergePageCount.Width = 76;
             this.ColumnMergePageCount.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             this.ColumnMergePageCount.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            this.ColumnMergePageCount.SortMode = DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergePageCount.SortMode = DataGridViewColumnSortMode.Programmatic;
 
             this.ColumnMergeRange.Name = "ColumnMergeRange";
-            this.ColumnMergeRange.HeaderText = "合并后页码";
+            this.ColumnMergeRange.HeaderText = "合并后页码 ⇅";
+            this.ColumnMergeRange.ToolTipText = "点击整体倒序";
             this.ColumnMergeRange.ReadOnly = true;
-            this.ColumnMergeRange.Width = 104;
+            this.ColumnMergeRange.Width = 110;
             this.ColumnMergeRange.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             this.ColumnMergeRange.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            this.ColumnMergeRange.SortMode = DataGridViewColumnSortMode.NotSortable;
+            this.ColumnMergeRange.SortMode = DataGridViewColumnSortMode.Programmatic;
 
             // 合并输出条（嵌入主卡片底部，微灰底区分）
             this._mergeOutputDivider.Dock = DockStyle.Bottom;
@@ -506,19 +517,68 @@ namespace WindowsFormsApp3.Forms.Panels
             this._mergeOutputPanel.Height = 46;
             this._mergeOutputPanel.BackColor = subtleBg;
             this._mergeOutputPanel.Padding = new Padding(12, 7, 12, 7);
-            this._mergeOutputPanel.ColumnCount = 5;
+            this._mergeOutputPanel.ColumnCount = 6;
             this._mergeOutputPanel.RowCount = 1;
-            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84F));
-            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 236F));
-            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 68F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 212F));
+            this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 62F));
             this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             this._mergeOutputPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74F));
             this._mergeOutputPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            this._mergeOutputPanel.Controls.Add(this._lblMergeFileNameTitle, 0, 0);
-            this._mergeOutputPanel.Controls.Add(this._txtMergeOutputName, 1, 0);
-            this._mergeOutputPanel.Controls.Add(this._lblMergeDirTitle, 2, 0);
-            this._mergeOutputPanel.Controls.Add(this._txtMergeOutputDir, 3, 0);
-            this._mergeOutputPanel.Controls.Add(this._btnChangeMergeDir, 4, 0);
+            this._mergeOutputPanel.Controls.Add(this._mergeModeSwitchWrap, 0, 0);
+            this._mergeOutputPanel.Controls.Add(this._lblMergeFileNameTitle, 1, 0);
+            this._mergeOutputPanel.Controls.Add(this._txtMergeOutputName, 2, 0);
+            this._mergeOutputPanel.Controls.Add(this._lblMergeDirTitle, 3, 0);
+            this._mergeOutputPanel.Controls.Add(this._txtMergeOutputDir, 4, 0);
+            this._mergeOutputPanel.Controls.Add(this._btnChangeMergeDir, 5, 0);
+
+            this._mergeModeSwitchWrap.Name = "_mergeModeSwitchWrap";
+            this._mergeModeSwitchWrap.Visible = false;
+            this._mergeModeSwitchWrap.BackColor = Color.White;
+            this._mergeModeSwitchWrap.BorderColor = Color.FromArgb(203, 213, 225);
+            this._mergeModeSwitchWrap.CornerRadius = 6;
+            this._mergeModeSwitchWrap.Padding = new Padding(2);
+            this._mergeModeSwitchWrap.Size = new Size(214, 30);
+            this._mergeModeSwitchWrap.Margin = new Padding(0, 1, 12, 1);
+            this._mergeModeSwitchWrap.Controls.Add(this._mergeModeSwitchFlow);
+
+            this._mergeModeSwitchFlow.Dock = DockStyle.Fill;
+            this._mergeModeSwitchFlow.WrapContents = false;
+            this._mergeModeSwitchFlow.BackColor = Color.Transparent;
+            this._mergeModeSwitchFlow.Controls.Add(this._btnMergeModeSingle);
+            this._mergeModeSwitchFlow.Controls.Add(this._btnMergeModeBySize);
+
+            this._btnMergeModeSingle.Name = "_btnMergeModeSingle";
+            this._btnMergeModeSingle.Text = "合为一个 PDF";
+            this._btnMergeModeSingle.Radius = 5;
+            this._btnMergeModeSingle.Size = new Size(92, 24);
+            this._btnMergeModeSingle.Font = new Font("微软雅黑", 8.25F, FontStyle.Bold);
+            this._btnMergeModeSingle.Margin = new Padding(0, 0, 2, 0);
+            this._btnMergeModeSingle.Click += new EventHandler(this.BtnMergeModeSingle_Click);
+
+            this._btnMergeModeBySize.Name = "_btnMergeModeBySize";
+            this._btnMergeModeBySize.Text = "按成品尺寸分别合并";
+            this._btnMergeModeBySize.Radius = 5;
+            this._btnMergeModeBySize.Size = new Size(116, 24);
+            this._btnMergeModeBySize.Font = new Font("微软雅黑", 8.25F, FontStyle.Bold);
+            this._btnMergeModeBySize.Margin = new Padding(0);
+            this._btnMergeModeBySize.Click += new EventHandler(this.BtnMergeModeBySize_Click);
+
+            this._mergeGroupPreviewPanel.Name = "_mergeGroupPreviewPanel";
+            this._mergeGroupPreviewPanel.Dock = DockStyle.Bottom;
+            this._mergeGroupPreviewPanel.Height = 32;
+            this._mergeGroupPreviewPanel.Visible = false;
+            this._mergeGroupPreviewPanel.BackColor = Color.FromArgb(245, 243, 255);
+            this._mergeGroupPreviewPanel.Padding = new Padding(12, 4, 12, 6);
+            this._mergeGroupPreviewPanel.Controls.Add(this._lblMergeGroupPreview);
+
+            this._lblMergeGroupPreview.Name = "_lblMergeGroupPreview";
+            this._lblMergeGroupPreview.Dock = DockStyle.Fill;
+            this._lblMergeGroupPreview.ForeColor = Color.FromArgb(91, 33, 182);
+            this._lblMergeGroupPreview.Font = new Font("微软雅黑", 8.25F);
+            this._lblMergeGroupPreview.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblMergeGroupPreview.AutoEllipsis = true;
 
             this._lblMergeFileNameTitle.Text = "合并文件名";
             this._lblMergeFileNameTitle.Dock = DockStyle.Fill;
@@ -560,7 +620,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._mergeBottomPanel.Dock = DockStyle.Fill;
             this._mergeBottomPanel.ColumnCount = 4;
             this._mergeBottomPanel.RowCount = 1;
-            this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 162F));
+            this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76F));
             this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180F));
             this._mergeBottomPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -576,6 +636,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnExecuteMerge.Type = AntdUI.TTypeMini.Primary;
             this._btnExecuteMerge.Radius = 6;
             this._btnExecuteMerge.Font = new Font("微软雅黑", 9.25F, FontStyle.Bold);
+            this._btnExecuteMerge.Size = new Size(162, 34);
             this._btnExecuteMerge.Dock = DockStyle.Fill;
             this._btnExecuteMerge.Margin = new Padding(0, 1, 8, 1);
             this._btnExecuteMerge.Click += new EventHandler(this.BtnExecuteMerge_Click);
@@ -1127,7 +1188,13 @@ namespace WindowsFormsApp3.Forms.Panels
         private DataGridViewTextBoxColumn ColumnMergeRange;
 
         private Panel _mergeOutputDivider;
+        private Panel _mergeGroupPreviewPanel;
+        private AntdUI.Label _lblMergeGroupPreview;
         private TableLayoutPanel _mergeOutputPanel;
+        private CleanCardPanel _mergeModeSwitchWrap;
+        private FlowLayoutPanel _mergeModeSwitchFlow;
+        private AntdUI.Button _btnMergeModeSingle;
+        private AntdUI.Button _btnMergeModeBySize;
         private AntdUI.Label _lblMergeFileNameTitle;
         private AntdUI.Input _txtMergeOutputName;
         private AntdUI.Label _lblMergeDirTitle;
