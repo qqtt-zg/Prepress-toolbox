@@ -1,11 +1,24 @@
 namespace WindowsFormsApp3.Models
 {
+    public enum PitStopDockEdge
+    {
+        None = 0,
+        Left = 1,
+        Right = 2,
+        Top = 3
+    }
+
     public sealed class PitStopSerialOptions
     {
         public bool Enabled { get; set; }
         public int? Left { get; set; }
         public int? Top { get; set; }
-        public string WorkDirectory { get; set; }
+        /// <summary>屏幕边缘自动吸附停靠方向（None=自由位置，Left/Right/Top=贴边自动收起）。</summary>
+        public PitStopDockEdge DockEdge { get; set; } = PitStopDockEdge.None;
+        /// <summary>贴边后是否按图钉固定保持展开不自动缩回。</summary>
+        public bool DockPinned { get; set; }
+        /// <summary>「读当前页」时原稿备份与标色工作副本目录（留空则使用默认系统缓存目录）。</summary>
+        public string BackupDirectory { get; set; }
         public int TailWidth { get; set; } = 4;
         public bool SmartDiff { get; set; }
         public string Variable { get; set; } = "%Page Number%";
@@ -30,7 +43,9 @@ namespace WindowsFormsApp3.Models
             Enabled = Enabled,
             Left = Left,
             Top = Top,
-            WorkDirectory = WorkDirectory,
+            DockEdge = DockEdge,
+            DockPinned = DockPinned,
+            BackupDirectory = BackupDirectory,
             TailWidth = TailWidth,
             SmartDiff = SmartDiff,
             Variable = Variable,

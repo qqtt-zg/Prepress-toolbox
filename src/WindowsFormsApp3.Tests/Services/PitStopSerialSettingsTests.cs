@@ -74,7 +74,7 @@ namespace WindowsFormsApp3.Tests.Services
                     IncludeDetectedPrefix = true,
                     Left = -1170,
                     Top = 135,
-                    WorkDirectory = @"\\车间\印前"
+                    BackupDirectory = @"\\车间\印前\备份"
                 };
                 service.CommitChanges();
                 service.Dispose();
@@ -86,7 +86,7 @@ namespace WindowsFormsApp3.Tests.Services
                 Assert.True(service.PitStopSerialOptions.IncludeDetectedPrefix);
                 Assert.Equal(-1170, service.PitStopSerialOptions.Left);
                 Assert.Equal(135, service.PitStopSerialOptions.Top);
-                Assert.Equal(@"\\车间\印前", service.PitStopSerialOptions.WorkDirectory);
+                Assert.Equal(@"\\车间\印前\备份", service.PitStopSerialOptions.BackupDirectory);
                 Assert.Equal(178, service.MaterialFormX);
                 Assert.Equal(479, service.MaterialFormY);
             }
@@ -130,6 +130,67 @@ namespace WindowsFormsApp3.Tests.Services
                 service?.Dispose();
                 Environment.SetEnvironmentVariable("CODEX_APPDATA_ROOT", originalRoot);
                 try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        [StaFact]
+        public void BackupDirectorySettingPreservesOtherOptionsAndCleansOnlyUnusedFiles()
+        {
+            string backupRoot = Path.Combine(Path.GetTempPath(), "PitStop-backup-setting-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(backupRoot);
+            string activeBackup = Path.Combine(backupRoot, "[原稿备份]_active.pdf");
+            string staleBackup = Path.Combine(backupRoot, "[原稿备份]_stale.pdf");
+            string workSubDir = Path.Combine(backupRoot, "TaggedWork", "20261211090000_aaaaaa");
+            Directory.CreateDirectory(workSubDir);
+            string staleWorkCopy = Path.Combine(workSubDir, "old_job.pdf");
+            File.WriteAllText(activeBackup, "active");
+            File.WriteAllText(staleBackup, "stale");
+            File.WriteAllText(staleWorkCopy, "stale-work");
+
+            try
+            {
+                var previous = new PitStopSerialOptions
+                {
+                    Enabled = true,
+                    DockEdge = PitStopDockEdge.Right,
+                    DockPinned = true,
+                    SendToMonitorCopy = true,
+                    AutoTagFirstCodeColor = false,
+                    BackupDirectory = backupRoot
+                };
+
+                using var form = new PitStopSerialSettingsForm(previous, activeBackup);
+                Assert.Empty(form.Controls.Find("PitStopWorkDirectory", true));
+                var backupInput = Assert.Single(form.Controls.Find("PitStopBackupDirectory", true));
+                var statusLabel = Assert.Single(form.Controls.Find("PitStopBackupStatus", true));
+                var cleanBtn = Assert.Single(form.Controls.Find("PitStopCleanBackupDirectory", true));
+
+                Assert.Equal(backupRoot, backupInput.Text);
+                Assert.Contains("3 个", statusLabel.Text);
+
+                var onClick = typeof(System.Windows.Forms.Control).GetMethod(
+                    "OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                onClick.Invoke(cleanBtn, new object[] { EventArgs.Empty });
+
+                // 当前正在使用的原稿备份被保护跳过，其余冗余备份与 TaggedWork 子目录均被清理
+                Assert.True(File.Exists(activeBackup));
+                Assert.False(File.Exists(staleBackup));
+                Assert.False(File.Exists(staleWorkCopy));
+                Assert.False(Directory.Exists(workSubDir));
+                Assert.Contains("1 个", statusLabel.Text);
+
+                string nextDir = Path.Combine(backupRoot, "NextDir");
+                backupInput.Text = nextDir;
+                var saved = form.ReadOptions(previous);
+                Assert.Equal(nextDir, saved.BackupDirectory);
+                Assert.Equal(PitStopDockEdge.Right, saved.DockEdge);
+                Assert.True(saved.DockPinned);
+                Assert.True(saved.SendToMonitorCopy);
+                Assert.False(saved.AutoTagFirstCodeColor);
+            }
+            finally
+            {
+                try { if (Directory.Exists(backupRoot)) Directory.Delete(backupRoot, true); } catch { }
             }
         }
     }

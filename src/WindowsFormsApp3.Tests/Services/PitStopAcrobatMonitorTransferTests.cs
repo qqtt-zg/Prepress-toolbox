@@ -434,6 +434,134 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.True(File.Exists(Path.Combine(_monitorDir, Path.GetFileName(pdfPath))));
         }
 
+        [Fact]
+        public void SelectMatchingOpenDocumentIndex_NeverMatchesDifferentDirectorySameFileName()
+        {
+            var openDocs = new (string FullPath, string FileName)[]
+            {
+                (@"D:\其他目录\订单.pdf", "订单.pdf")
+            };
+
+            // 即使 Acrobat 中仅打开一个同名文件，且允许兜底，只要已读出不同目录路径就绝不能误选
+            int idxFallbackAllowed = PitStopAcrobatMonitorTransferService.SelectMatchingOpenDocumentIndex(
+                openDocs, @"D:\生产目录\订单.pdf", allowFileNameFallback: true, out bool unverified1);
+            Assert.Equal(-1, idxFallbackAllowed);
+            Assert.False(unverified1);
+
+            int idxStrict = PitStopAcrobatMonitorTransferService.SelectMatchingOpenDocumentIndex(
+                openDocs, @"D:\生产目录\订单.pdf", allowFileNameFallback: false, out bool unverified2);
+            Assert.Equal(-1, idxStrict);
+            Assert.False(unverified2);
+
+            // 多个同名文件同时打开时，只精确命中完整路径一致的标签页
+            var multiDocs = new (string FullPath, string FileName)[]
+            {
+                (null, "订单.pdf"),
+                (@"D:\其他目录\订单.pdf", "订单.pdf"),
+                (@"d:\生产目录\订单.pdf", "订单.pdf")
+            };
+            int exactIdx = PitStopAcrobatMonitorTransferService.SelectMatchingOpenDocumentIndex(
+                multiDocs, @"D:\生产目录\订单.pdf", allowFileNameFallback: false, out _);
+            Assert.Equal(2, exactIdx);
+
+            // 无法读出路径的受保护同名文档：严格模式下不盲目命中，同时标记为未验证同名
+            var unknownPathDocs = new (string FullPath, string FileName)[]
+            {
+                (null, "订单.pdf")
+            };
+            int unknownStrict = PitStopAcrobatMonitorTransferService.SelectMatchingOpenDocumentIndex(
+                unknownPathDocs, @"D:\生产目录\订单.pdf", allowFileNameFallback: false, out bool unverified3);
+            Assert.Equal(-1, unknownStrict);
+            Assert.True(unverified3);
+        }
+
+        [Fact]
+        public void ShouldBlockCloseForUnsavedState_ProtectsDirtyOrUnknownUnlessExplicitlyDiscarding()
+        {
+            // 默认安全模式：未保存或无法确认保存状态时必须拦住关闭
+            Assert.True(PitStopAcrobatMonitorTransferService.ShouldBlockCloseForUnsavedState(
+                discardUnsavedChanges: false, canReadNeedsSave: true, needsSave: true));
+            Assert.True(PitStopAcrobatMonitorTransferService.ShouldBlockCloseForUnsavedState(
+                discardUnsavedChanges: false, canReadNeedsSave: false, needsSave: false));
+
+            // 已确认无未保存修改时放行
+            Assert.False(PitStopAcrobatMonitorTransferService.ShouldBlockCloseForUnsavedState(
+                discardUnsavedChanges: false, canReadNeedsSave: true, needsSave: false));
+
+            // 仅恢复备份等明确放弃修改的场景允许直接关闭
+            Assert.False(PitStopAcrobatMonitorTransferService.ShouldBlockCloseForUnsavedState(
+                discardUnsavedChanges: true, canReadNeedsSave: true, needsSave: true));
+            Assert.False(PitStopAcrobatMonitorTransferService.ShouldBlockCloseForUnsavedState(
+                discardUnsavedChanges: true, canReadNeedsSave: false, needsSave: true));
+        }
+
+        [UIFact]
+        public async Task DuplicateSavedPdfToCopiesAsync_SavesBeforeClosingAndAbortsOnSaveOrCloseFailure()
+        {
+            string pdfPath = Path.Combine(_sourceDir, "690 HYS000165 6张 补份防丢改测试.pdf");
+            WriteMultiPagePdf(pdfPath, 49f, 49f, 3, "25391270462100001", "25391270462100003");
+
+            var callOrder = new List<string>();
+            bool failSave = true;
+            bool failClose = false;
+
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(
+                view,
+                _ => { },
+                saveInAcrobat: _ =>
+                {
+                    callOrder.Add("save");
+                    return failSave
+                        ? new AcrobatDocActionResult { Success = false, DocumentWasOpen = true, Message = "Acrobat 自动保存失败，请先按 Ctrl+S 保存。" }
+                        : new AcrobatDocActionResult { Success = true, DocumentWasOpen = true };
+                },
+                closeInAcrobat: (_, _) =>
+                {
+                    callOrder.Add("close");
+                    return Task.FromResult(failClose
+                        ? new AcrobatDocActionResult { Success = false, DocumentWasOpen = true, Message = "Acrobat 中文档仍有未保存修改，已停止关闭。" }
+                        : new AcrobatDocActionResult { Success = true, DocumentWasOpen = true });
+                },
+                getMonitorDirectory: () => _monitorDir);
+
+            await presenter.OpenPathAsync(pdfPath, 1);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(PitStopSerialPresenter);
+            type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+            type.GetField("_ocrSerial", flags).SetValue(presenter,
+                "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+            type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+
+            // 1. 保存失败：必须立即中止，绝不调用关闭，也不改写磁盘 PDF
+            var saveFailedRes = await presenter.DuplicateSavedPdfToCopiesAsync(
+                pdfPath, PdfSplitService.PageCopyPattern.ContinuousRepeat, PitStopDuplicatePostAction.KeepLocal);
+            Assert.False(saveFailedRes.Success);
+            Assert.Contains("Ctrl+S", saveFailedRes.Message);
+            Assert.Equal(new[] { "save" }, callOrder.ToArray());
+            Assert.Equal(3, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+
+            // 2. 保存成功但关闭失败：必须立即中止，绝不强行覆盖磁盘 PDF
+            callOrder.Clear();
+            failSave = false;
+            failClose = true;
+            var closeFailedRes = await presenter.DuplicateSavedPdfToCopiesAsync(
+                pdfPath, PdfSplitService.PageCopyPattern.ContinuousRepeat, PitStopDuplicatePostAction.KeepLocal);
+            Assert.False(closeFailedRes.Success);
+            Assert.Contains("未保存修改", closeFailedRes.Message);
+            Assert.Equal(new[] { "save", "close" }, callOrder.ToArray());
+            Assert.Equal(3, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+
+            // 3. 保存与关闭均成功：先保存后关闭，正常补成 6 页并保留原地
+            callOrder.Clear();
+            failClose = false;
+            var okRes = await presenter.DuplicateSavedPdfToCopiesAsync(
+                pdfPath, PdfSplitService.PageCopyPattern.ContinuousRepeat, PitStopDuplicatePostAction.KeepLocal);
+            Assert.True(okRes.Success, okRes.Message);
+            Assert.Equal(new[] { "save", "close" }, callOrder.ToArray());
+            Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+        }
+
         private static void WritePdf(string path, float widthMm, float heightMm)
         {
             using var pdf = new PdfDocument(new PdfWriter(path));

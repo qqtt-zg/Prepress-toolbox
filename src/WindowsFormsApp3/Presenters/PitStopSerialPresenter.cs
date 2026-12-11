@@ -30,6 +30,7 @@ namespace WindowsFormsApp3.Presenters
         private readonly Action<string> _openDroppedFile;
         private readonly Func<string, AcrobatDocActionResult> _saveInAcrobat;
         private readonly Func<string, CancellationToken, Task<AcrobatDocActionResult>> _closeInAcrobat;
+        private readonly Func<string, CancellationToken, Task<AcrobatDocActionResult>> _closeDiscardInAcrobat;
         private readonly Func<string> _getMonitorDirectory;
         private readonly Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> _checkLinkedDocumentState;
         private readonly bool _hasCustomLinkCloseCheck;
@@ -37,7 +38,6 @@ namespace WindowsFormsApp3.Presenters
         private readonly System.Windows.Forms.Timer _linkWatchTimer;
         private CancellationTokenSource _work;
         private string _path;
-        private string _candidatePath;
         private PitStopPdfPageText _page;
         private (long Length, long WriteTime, ulong FileId, uint Volume) _fileVersion;
         private SizeF? _targetSize;
@@ -57,6 +57,11 @@ namespace WindowsFormsApp3.Presenters
         private bool _finishedSizeAlertOpen;
         private bool _restoreBackupInProgress;
         private PitStopFinishedSizeForm _activeFinishedSizeAlert;
+        private bool _crossCheckManuallyConfirmed;
+        private bool _sourceCrossCheckClean;
+        private string _lastAlertedCrossCheckSignature;
+        private bool _crossCheckAlertOpen;
+        private PitStopCrossCheckAlertForm _activeCrossCheckAlert;
         private Task _sizeRefreshTask = Task.CompletedTask;
         private AcrobatActiveDocState _link;
         private IntPtr[] _trackedDocViewHandles = Array.Empty<IntPtr>();
@@ -79,6 +84,8 @@ namespace WindowsFormsApp3.Presenters
         internal Func<PitStopQuickReleaseRequest, PitStopSerialCounter> QuickReleasePrompt { get; set; }
         /// <summary>供单元测试拦截「保存并移动未完成」强提醒通知（title, message）。</summary>
         internal Action<string, string> TransferAlertHandler { get; set; }
+        /// <summary>供单元测试拦截固定信息待核对/冲突弹窗并返回处理动作。</summary>
+        internal Func<PitStopCrossCheckAlertContext, PitStopCrossCheckAlertOutcome> CrossCheckAlertPrompt { get; set; }
         /// <summary>供单元测试等待放行后的自动标色后台任务完成。</summary>
         internal Task PendingPostReleaseRecolorTask { get; private set; } = Task.CompletedTask;
         private bool _captureInProgress;
@@ -142,10 +149,13 @@ namespace WindowsFormsApp3.Presenters
             _view = view;
             _saveOptions = saveOptions;
             _isPaused = isPaused ?? (() => false);
-            _backupService = backupService ?? new PitStopBackupService();
+            _backupService = backupService ?? new PitStopBackupService(() => Options.BackupDirectory);
             _openDroppedFile = openDroppedFile ?? PitStopAcrobatMonitorTransferService.OpenInAcrobatOrDefault;
             _saveInAcrobat = saveInAcrobat ?? PitStopAcrobatMonitorTransferService.SaveIfOpenInAcrobat;
             _closeInAcrobat = closeInAcrobat ?? PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync;
+            _closeDiscardInAcrobat = closeInAcrobat ??
+                ((path, token) => PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync(
+                    path, token, discardUnsavedChanges: true));
             _getMonitorDirectory = getMonitorDirectory ?? (() => AppSettings.LastInputDir);
             _hasCustomLinkCloseCheck = checkLinkedDocumentState != null;
             _checkLinkedDocumentState = checkLinkedDocumentState ??
@@ -156,6 +166,7 @@ namespace WindowsFormsApp3.Presenters
             _view.Command += Dispatch;
             _view.FileDropped += OpenDropped;
             _view.PositionChanged += SavePosition;
+            _view.DockStateChanged += SaveDockState;
             _view.VisibleChanged += ViewVisibilityChanged;
             _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
             SyncFirstCodeColorView();
@@ -181,12 +192,11 @@ namespace WindowsFormsApp3.Presenters
             }
 
             ClearDocument();
-            _candidatePath = state?.NeedsSave == true ? null : await FindDirectoryCandidateAsync(token);
             token.ThrowIfCancellationRequested();
-            string message = state?.NeedsSave == true ? "Acrobat 有未保存修改或上次保存失败。请保存后重读。" :
-                _candidatePath == null ? "无法确认当前页。请先切到 Acrobat 的目标页再读取，或选择 PDF。" :
-                "已找到同名候选。请选择 PDF 确认完整路径，再核对页码。";
-            _view.Display(null, message, _candidatePath ?? "", 0, 0);
+            string message = state?.NeedsSave == true
+                ? "Acrobat 有未保存修改或上次保存失败。请保存后重读。"
+                : "无法确认当前页。请先切到 Acrobat 的目标页再读取，或拖入 PDF。";
+            _view.Display(null, message, "", 0, 0);
         }
 
         public void Dispose()
@@ -197,11 +207,13 @@ namespace WindowsFormsApp3.Presenters
             _view.Command -= Dispatch;
             _view.FileDropped -= OpenDropped;
             _view.PositionChanged -= SavePosition;
+            _view.DockStateChanged -= SaveDockState;
             _view.VisibleChanged -= ViewVisibilityChanged;
             _linkWatchTimer.Stop();
             _linkWatchTimer.Dispose();
             StopWorkCopyWatcher();
             CloseActiveFinishedSizeAlert();
+            CloseActiveCrossCheckAlert();
             CleanupOriginalBackup();
             CleanupTaggedWorkCopy();
             _automaticFillWork?.Cancel();
@@ -451,16 +463,20 @@ namespace WindowsFormsApp3.Presenters
             });
         }
 
+        private void SaveDockState(PitStopDockEdge edge, bool pinned)
+        {
+            AppSettings.UpdatePitStopSerialOptions(options =>
+            {
+                options.DockEdge = edge;
+                options.DockPinned = pinned;
+            });
+        }
+
         private async Task PickFileAsync(CancellationToken token)
         {
             using (var dialog = new OpenFileDialog { Filter = "PDF 文件 (*.pdf)|*.pdf", CheckFileExists = true,
                 Title = "请选择实际要核对的 PDF" })
             {
-                if (_candidatePath != null)
-                {
-                    dialog.InitialDirectory = Path.GetDirectoryName(_candidatePath);
-                    dialog.FileName = _candidatePath;
-                }
                 if (dialog.ShowDialog(_view) == DialogResult.OK)
                     await ReadPdfAsync(dialog.FileName, 1, null, token);
                 _view.EnsureTopMost();
@@ -522,6 +538,10 @@ namespace WindowsFormsApp3.Presenters
             if (!sameFile)
             {
                 CloseActiveFinishedSizeAlert();
+                CloseActiveCrossCheckAlert();
+                _crossCheckManuallyConfirmed = false;
+                _sourceCrossCheckClean = false;
+                _lastAlertedCrossCheckSignature = null;
                 StopWorkCopyWatcher();
                 CleanupOriginalBackup();
                 CleanupTaggedWorkCopy();
@@ -572,7 +592,6 @@ namespace WindowsFormsApp3.Presenters
             _savedSizeReadFailed = false;
             if (!sameFile || oldVersion != read.Version)
                 _lastAlertedFinishedSignature = null;
-            _candidatePath = null;
             _link = link;
             _trackedDocViewHandles = link != null
                 ? _resolver.CaptureDocumentViewHandles(link.AcrobatPid, path)
@@ -1046,6 +1065,21 @@ namespace WindowsFormsApp3.Presenters
                 return false;
             }
 
+            if (NeedsCrossCheckAttention(out var rawCrossForSend))
+            {
+                CloseActiveCrossCheckAlert();
+                _lastAlertedCrossCheckSignature = null;
+                bool showed = TryNotifyCrossCheckPending(triggeredBySendToMonitor: true);
+                if (!showed && rawCrossForSend.EffectiveStatus == PitStopPoStatus.Mismatch)
+                {
+                    NotifyTransferAlert($"文件未{verb}（{rawCrossForSend.BadgeText ?? "固定信息冲突"}）",
+                        $"固定信息存在冲突，已拦截送入监控目录！\n\n文件：{fileName}\n详情：{rawCrossForSend.StatusMessage}\n\n请核对无误后再重新送出。");
+                }
+                _view.ShowStatus("固定信息尚未核对或存在冲突，已拦截送入监控！请先确认。");
+                LogHelper.Warn($"[PitStop 送入监控] 固定信息「{rawCrossForSend.BadgeText ?? rawCrossForSend.StatusMessage}」未确认，已拦截{verb}：{currentPath}");
+                return false;
+            }
+
             bool usingWorkCopy = IsUsingTaggedWorkCopy;
             string sourceOriginalToDelete = !copyMode && usingWorkCopy ? _sourceOriginalPath : null;
             LogHelper.Info($"[PitStop 送入监控] 开始{verb}：{currentPath} -> {monitorDir}（工作副本={usingWorkCopy}，原稿={sourceOriginalToDelete ?? "无"}）");
@@ -1297,7 +1331,13 @@ namespace WindowsFormsApp3.Presenters
 
             _po = PitStopSerialParserService.AnalyzePo(_page.Lines, _body, _instructions, InstructionAnchors,
                 _ocrBody, _ocrInstructions);
-            var crossSummary = SummarizeCrossChecks(_po);
+            var rawCrossSummary = SummarizeCrossChecks(_po, confirmedManually: false);
+            if (rawCrossSummary.HasAny && rawCrossSummary.EffectiveStatus == PitStopPoStatus.Consistent)
+            {
+                _sourceCrossCheckClean = true;
+                CloseActiveCrossCheckAlert();
+            }
+            var crossSummary = SummarizeCrossChecks(_po, _crossCheckManuallyConfirmed);
             bool hasPo = crossSummary.HasAny;
             string poMessage = crossSummary.StatusMessage;
             string poDetails = crossSummary.DetailsText;
@@ -1375,6 +1415,7 @@ namespace WindowsFormsApp3.Presenters
             });
             SyncFirstCodeColorView();
             UpdateFinishedSizeStatus();
+            TryNotifyCrossCheckPending(triggeredBySendToMonitor: false);
         }
 
         private async Task ShowFinishedSizeAsync(CancellationToken token)
@@ -1699,7 +1740,7 @@ namespace WindowsFormsApp3.Presenters
 
         /// <summary>
         /// 号段已齐但仅生成每号 1 页（未按一式 N 份）时，复用 PdfSplitService.CopyPagesWithPattern
-        /// 自动关闭 Acrobat 标签页、补齐份数落盘并复核，按用户选择保留原地或移动/复制到监控目录，随后清空助手。
+        /// 先自动保存并安全关闭 Acrobat 标签页、补齐份数落盘并复核，按用户选择保留原地或移动/复制到监控目录，随后清空助手。
         /// </summary>
         internal async Task<(bool Success, string Message)> DuplicateSavedPdfToCopiesAsync(
             string targetPath,
@@ -1743,11 +1784,45 @@ namespace WindowsFormsApp3.Presenters
             string tempDupPath = null;
             try
             {
-                // 1. 先自动关闭 Acrobat 中已打开的当前标签页并等待文件锁释放
-                var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
-                if (syncSourceOriginal)
+                // 1. 先自动保存并安全关闭 Acrobat 中已打开的当前标签页，等待文件锁释放。
+                //    任一步失败立即中止，避免丢弃未保存改动或在文件仍被占用时强行覆盖。
+                var saveResult = await Task.Run(() => _saveInAcrobat(targetPath));
+                if (!saveResult.Success)
                 {
-                    await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
+                    string reason = saveResult.Message ?? "Acrobat 自动保存未完成，请先手动按 Ctrl+S 保存后重试。";
+                    if (!_disposed)
+                        _view.ShowStatus(reason);
+                    return (false, reason);
+                }
+
+                var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
+                if (!closeResult.Success)
+                {
+                    string reason = closeResult.Message ?? "未能关闭 Acrobat 中的标签页或文件仍被占用，请先手动关闭后重试。";
+                    if (!_disposed)
+                        _view.ShowStatus(reason);
+                    return (false, reason);
+                }
+
+                if (syncSourceOriginal && File.Exists(_sourceOriginalPath))
+                {
+                    var origSaveResult = await Task.Run(() => _saveInAcrobat(_sourceOriginalPath));
+                    if (!origSaveResult.Success)
+                    {
+                        string reason = origSaveResult.Message ?? "原目录文件在 Acrobat 中未能自动保存，请先手动保存并关闭后重试。";
+                        if (!_disposed)
+                            _view.ShowStatus(reason);
+                        return (false, reason);
+                    }
+
+                    var origCloseResult = await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
+                    if (!origCloseResult.Success)
+                    {
+                        string reason = origCloseResult.Message ?? "原目录文件仍被 Acrobat 或其他程序占用，请先手动关闭后重试。";
+                        if (!_disposed)
+                            _view.ShowStatus(reason);
+                        return (false, reason);
+                    }
                 }
 
                 // 2. 落盘前再核对一次实际页数：若确为单份页数则补齐，避免重复翻倍；
@@ -1919,16 +1994,16 @@ namespace WindowsFormsApp3.Presenters
             bool closedTargetInAcrobat = false;
             try
             {
-                // 1. 先自动关闭 Acrobat 中已打开的当前标签页并等待文件锁释放（不弹保存确认）
-                var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
+                // 1. 先自动关闭 Acrobat 中已打开的当前标签页并等待文件锁释放（恢复原稿备份场景允许放弃未保存修改）
+                var closeResult = await _closeDiscardInAcrobat(targetPath, CancellationToken.None);
                 closedTargetInAcrobat = closeResult.Success && closeResult.DocumentWasOpen;
 
                 bool syncSourceOriginal = IsUsingTaggedWorkCopy &&
                     !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
                     !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase);
-                if (syncSourceOriginal)
+                if (syncSourceOriginal && File.Exists(_sourceOriginalPath))
                 {
-                    await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
+                    await _closeDiscardInAcrobat(_sourceOriginalPath, CancellationToken.None);
                 }
 
                 // 2. 用改前原稿备份替换工作文件（标色工作副本模式下同步还原原目录原始文件）
@@ -2116,6 +2191,147 @@ namespace WindowsFormsApp3.Presenters
             {
                 try { alert.Close(); }
                 catch { }
+            }
+        }
+
+        private void CloseActiveCrossCheckAlert()
+        {
+            var alert = _activeCrossCheckAlert;
+            _activeCrossCheckAlert = null;
+            _crossCheckAlertOpen = false;
+            if (alert != null && !alert.IsDisposed)
+            {
+                try { alert.Close(); }
+                catch { }
+            }
+        }
+
+        private static List<PitStopInfoFieldCheckResult> CollectCrossCheckItems(PitStopPoResult po)
+        {
+            var items = new List<PitStopInfoFieldCheckResult>();
+            if (po == null)
+                return items;
+            if (po.HasDetectedPo)
+            {
+                items.Add(new PitStopInfoFieldCheckResult
+                {
+                    FieldName = "PO",
+                    Status = po.Status,
+                    BodyValues = po.BodyValues ?? Array.Empty<string>(),
+                    InstructionValues = po.InstructionValues ?? Array.Empty<string>(),
+                    HasDetected = true,
+                    IsAutoSplit = po.IsAutoSplit
+                });
+            }
+            if (po.AdditionalChecks != null)
+            {
+                foreach (var check in po.AdditionalChecks)
+                {
+                    if (check?.HasDetected == true)
+                        items.Add(check);
+                }
+            }
+            return items;
+        }
+
+        private bool NeedsCrossCheckAttention(out CrossCheckSummary rawSummary)
+        {
+            rawSummary = SummarizeCrossChecks(_po, confirmedManually: false);
+            if (!rawSummary.HasAny || rawSummary.EffectiveStatus == PitStopPoStatus.Consistent || _crossCheckManuallyConfirmed)
+                return false;
+
+            // 原稿已两区核对一致后，生成多页成品并裁掉说明区引发的“单侧/待框选”不重复误报；但明确冲突始终拦截。
+            bool croppedAfterVerified = _sourceCrossCheckClean && (_pageCountCheckedAfterRead || (_page != null && _page.TotalPages > 1));
+            if (croppedAfterVerified && rawSummary.EffectiveStatus != PitStopPoStatus.Mismatch)
+                return false;
+
+            return true;
+        }
+
+        private bool TryNotifyCrossCheckPending(bool triggeredBySendToMonitor)
+        {
+            if (_disposed || _page == null || _crossCheckAlertOpen || _captureInProgress || _pasteInProgress || _isPaused())
+                return false;
+            if (!NeedsCrossCheckAttention(out var rawSummary))
+                return false;
+
+            string docKey = string.IsNullOrWhiteSpace(_sourceOriginalPath) ? _path : _sourceOriginalPath;
+            string signature = $"{docKey}|{rawSummary.EffectiveStatus}|{rawSummary.DetailsText}";
+            if (!triggeredBySendToMonitor && string.Equals(_lastAlertedCrossCheckSignature, signature, StringComparison.Ordinal))
+                return false;
+            if (CrossCheckAlertPrompt == null && (!_view.Visible || !_view.IsHandleCreated))
+                return false;
+
+            _lastAlertedCrossCheckSignature = signature;
+            var items = CollectCrossCheckItems(_po);
+            bool isMismatch = rawSummary.EffectiveStatus == PitStopPoStatus.Mismatch;
+            var context = new PitStopCrossCheckAlertContext
+            {
+                Title = isMismatch
+                    ? "PitStop 固定信息核对提醒 - 存在冲突"
+                    : (rawSummary.EffectiveStatus == PitStopPoStatus.SingleSideOnly
+                        ? "PitStop 固定信息核对提醒 - 正文未读到文字"
+                        : "PitStop 固定信息核对提醒 - 请框选确认区域"),
+                Banner = isMismatch
+                    ? $"检测到固定信息冲突（{rawSummary.StatusMessage}），请核对后再继续！"
+                    : (rawSummary.EffectiveStatus == PitStopPoStatus.SingleSideOnly
+                        ? "说明区检出固定信息，但正文未读到文字（可能已转曲或暂留空白），请目视或框选核对！"
+                        : "原稿暂未识别出明确的「正文 / 说明」分界锚点，请点击「框选两区核对」或人工确认！"),
+                FileName = Path.GetFileName(_path ?? ""),
+                EffectiveStatus = rawSummary.EffectiveStatus,
+                TriggeredBySendToMonitor = triggeredBySendToMonitor,
+                Items = items
+            };
+
+            if (CrossCheckAlertPrompt != null)
+            {
+                _crossCheckAlertOpen = true;
+                try
+                {
+                    var outcome = CrossCheckAlertPrompt(context);
+                    ApplyCrossCheckAlertOutcome(outcome);
+                }
+                finally
+                {
+                    _crossCheckAlertOpen = false;
+                }
+                return true;
+            }
+
+            var alertForm = new PitStopCrossCheckAlertForm(context);
+            _activeCrossCheckAlert = alertForm;
+            _crossCheckAlertOpen = true;
+            alertForm.FormClosed += (_, _) =>
+            {
+                if (ReferenceEquals(_activeCrossCheckAlert, alertForm))
+                    _activeCrossCheckAlert = null;
+                _crossCheckAlertOpen = false;
+                var outcome = alertForm.Outcome;
+                alertForm.Dispose();
+                if (!_disposed && _page != null)
+                {
+                    ApplyCrossCheckAlertOutcome(outcome);
+                    if (_view.Visible && !_view.IsDisposed)
+                        _view.EnsureTopMost();
+                }
+            };
+            alertForm.Show(_view);
+            return true;
+        }
+
+        private void ApplyCrossCheckAlertOutcome(PitStopCrossCheckAlertOutcome outcome)
+        {
+            if (_disposed || _page == null)
+                return;
+
+            if (outcome == PitStopCrossCheckAlertOutcome.ConfirmedManually)
+            {
+                _crossCheckManuallyConfirmed = true;
+                RefreshAnalysis();
+            }
+            else if (outcome == PitStopCrossCheckAlertOutcome.PickRegions)
+            {
+                Dispatch(PitStopHelperCommand.Regions);
             }
         }
 
@@ -2436,6 +2652,9 @@ namespace WindowsFormsApp3.Presenters
                     _body = form.Body;
                     _instructions = form.Instructions;
                     _ocrBody = _ocrInstructions = null;
+                    _crossCheckManuallyConfirmed = false;
+                    _sourceCrossCheckClean = false;
+                    _lastAlertedCrossCheckSignature = null;
                 }
                 _view.EnsureTopMost();
             }
@@ -2497,8 +2716,18 @@ namespace WindowsFormsApp3.Presenters
                         _isManuallyReleased = false;
                         _mappingConfirmed = false;
                         break;
-                    case PitStopOcrArea.Body: _ocrBody = review.ReviewedText; break;
-                    case PitStopOcrArea.Instructions: _ocrInstructions = review.ReviewedText; break;
+                    case PitStopOcrArea.Body:
+                        _ocrBody = review.ReviewedText;
+                        _crossCheckManuallyConfirmed = false;
+                        _sourceCrossCheckClean = false;
+                        _lastAlertedCrossCheckSignature = null;
+                        break;
+                    case PitStopOcrArea.Instructions:
+                        _ocrInstructions = review.ReviewedText;
+                        _crossCheckManuallyConfirmed = false;
+                        _sourceCrossCheckClean = false;
+                        _lastAlertedCrossCheckSignature = null;
+                        break;
                 }
             }
 
@@ -2747,7 +2976,7 @@ namespace WindowsFormsApp3.Presenters
 
         private void EditOptions()
         {
-            using (var form = new PitStopSerialSettingsForm(Options))
+            using (var form = new PitStopSerialSettingsForm(Options, _originalBackupPath, _taggedWorkCopyPath))
             {
                 if (form.ShowDialog(_view) != DialogResult.OK)
                 {
@@ -3105,33 +3334,10 @@ namespace WindowsFormsApp3.Presenters
             _ => fieldName ?? ""
         };
 
-        private static CrossCheckSummary SummarizeCrossChecks(PitStopPoResult po)
+        private static CrossCheckSummary SummarizeCrossChecks(PitStopPoResult po, bool confirmedManually = false)
         {
             var summary = new CrossCheckSummary();
-            if (po == null)
-                return summary;
-
-            var items = new List<PitStopInfoFieldCheckResult>();
-            if (po.HasDetectedPo)
-            {
-                items.Add(new PitStopInfoFieldCheckResult
-                {
-                    FieldName = "PO",
-                    Status = po.Status,
-                    BodyValues = po.BodyValues ?? Array.Empty<string>(),
-                    InstructionValues = po.InstructionValues ?? Array.Empty<string>(),
-                    HasDetected = true,
-                    IsAutoSplit = po.IsAutoSplit
-                });
-            }
-            if (po.AdditionalChecks != null)
-            {
-                foreach (var check in po.AdditionalChecks)
-                {
-                    if (check?.HasDetected == true)
-                        items.Add(check);
-                }
-            }
+            var items = CollectCrossCheckItems(po);
             if (items.Count == 0)
                 return summary;
 
@@ -3146,6 +3352,21 @@ namespace WindowsFormsApp3.Presenters
                     : $"{item.FieldName}：正文 {bodyText}　说明 {instText}");
             }
             summary.DetailsText = string.Join("\n", detailLines);
+
+            if (confirmedManually)
+            {
+                summary.EffectiveStatus = PitStopPoStatus.Consistent;
+                summary.BadgeText = "已人工核对";
+                var confirmedParts = items.Select(i =>
+                {
+                    string val = i.InstructionValues.Count > 0 ? i.InstructionValues[0]
+                        : (i.BodyValues.Count > 0 ? i.BodyValues[0] : "已确认");
+                    return $"{ShortFieldLabel(i.FieldName)} {val}";
+                });
+                summary.StatusMessage = "固定信息已人工确认放行（" + string.Join(" · ", confirmedParts) + "）";
+                summary.PriorityMismatchMessage = null;
+                return summary;
+            }
 
             var mismatches = items.Where(i => i.Status == PitStopPoStatus.Mismatch).ToList();
             if (mismatches.Count > 0)
@@ -3249,33 +3470,6 @@ namespace WindowsFormsApp3.Presenters
             current.WindowHandle == previous.WindowHandle && current.PageNumber == previous.PageNumber &&
             current.TotalPages == previous.TotalPages && current.Seq > previous.Seq &&
             string.Equals(current.NormalizedFilePath, previous.NormalizedFilePath, StringComparison.OrdinalIgnoreCase);
-
-        private async Task<string> FindDirectoryCandidateAsync(CancellationToken token)
-        {
-            string folder = Options.WorkDirectory;
-            if (string.IsNullOrWhiteSpace(folder))
-                return null;
-
-            var title = new StringBuilder(1024);
-            PitStopFloatingNative.GetWindowText(PitStopFloatingNative.GetForegroundWindow(), title, title.Capacity);
-            const string separator = " - Adobe Acrobat";
-            string text = title.ToString();
-            int index = text.LastIndexOf(separator, StringComparison.OrdinalIgnoreCase);
-            if (index <= 0)
-                return null;
-
-            string titleName = text.Substring(0, index);
-            string filename = titleName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? titleName : titleName + ".pdf";
-            return await Task.Run(() =>
-            {
-                if (!Directory.Exists(folder))
-                    return null;
-                var matches = Directory.EnumerateFiles(folder, "*.pdf")
-                    .Where(path => string.Equals(Path.GetFileName(path), filename, StringComparison.OrdinalIgnoreCase))
-                    .Take(2).ToArray();
-                return matches.Length == 1 ? matches[0] : null;
-            }, token);
-        }
 
         internal PitStopSmartPreflightValues BuildSmartPreflightValues()
         {
@@ -3763,7 +3957,11 @@ namespace WindowsFormsApp3.Presenters
             _pendingSizeVersion = null;
             _savedSizeReadFailed = false;
             _lastAlertedFinishedSignature = null;
+            _lastAlertedCrossCheckSignature = null;
+            _crossCheckManuallyConfirmed = false;
+            _sourceCrossCheckClean = false;
             CloseActiveFinishedSizeAlert();
+            CloseActiveCrossCheckAlert();
             CleanupOriginalBackup();
             CleanupTaggedWorkCopy();
             _firstCodeTagged = false;

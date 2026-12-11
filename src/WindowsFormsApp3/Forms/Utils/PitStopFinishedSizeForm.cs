@@ -490,9 +490,9 @@ namespace WindowsFormsApp3.Forms.Utils
                     };
                     dupSub.Text = selectedPostAction switch
                     {
-                        PitStopDuplicatePostAction.MoveToMonitor => "自动关 Acrobat → 补齐核对后移至监控并清空助手",
-                        PitStopDuplicatePostAction.CopyToMonitor => "自动关 Acrobat → 补齐核对后复制到监控并清空助手",
-                        _ => "自动关 Acrobat → 补齐核对后保留原地并清空助手"
+                        PitStopDuplicatePostAction.MoveToMonitor => "自动保存并关 Acrobat → 补齐核对后移至监控并清空助手",
+                        PitStopDuplicatePostAction.CopyToMonitor => "自动保存并关 Acrobat → 补齐核对后复制到监控并清空助手",
+                        _ => "自动保存并关 Acrobat → 补齐核对后保留原地并清空助手"
                     };
                 }
 

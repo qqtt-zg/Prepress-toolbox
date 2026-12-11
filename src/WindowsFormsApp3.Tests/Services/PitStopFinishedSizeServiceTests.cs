@@ -746,6 +746,7 @@ namespace WindowsFormsApp3.Tests.Services
             using var presenter = new PitStopSerialPresenter(view, _ => { },
                 backupService: backupService,
                 openDroppedFile: _ => reopenCalled = true,
+                saveInAcrobat: _ => new AcrobatDocActionResult { Success = true, DocumentWasOpen = true },
                 closeInAcrobat: (_, _) =>
                 {
                     closeCalled = true;

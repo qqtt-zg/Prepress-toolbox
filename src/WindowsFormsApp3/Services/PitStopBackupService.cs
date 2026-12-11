@@ -66,27 +66,40 @@ namespace WindowsFormsApp3.Services
     /// </summary>
     internal sealed class PitStopBackupService
     {
+        internal static readonly string DefaultBackupDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PrepressToolbox", "PitStopBackups");
+
+        internal static readonly string DefaultDisputeLogDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PrepressToolbox", "PitStopVerifyLogs");
+
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
-        private readonly string _backupDirectory;
+        private readonly string _fixedBackupDirectory;
+        private readonly Func<string> _getConfiguredBackupDirectory;
         private readonly string _disputeLogDirectory;
 
-        public PitStopBackupService()
-            : this(
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "PrepressToolbox", "PitStopBackups"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "PrepressToolbox", "PitStopVerifyLogs"))
+        public PitStopBackupService(Func<string> getConfiguredBackupDirectory = null)
         {
+            _getConfiguredBackupDirectory = getConfiguredBackupDirectory;
+            _disputeLogDirectory = DefaultDisputeLogDirectory;
         }
 
         internal PitStopBackupService(string backupDirectory, string disputeLogDirectory)
         {
-            _backupDirectory = backupDirectory;
-            _disputeLogDirectory = disputeLogDirectory;
+            _fixedBackupDirectory = backupDirectory;
+            _disputeLogDirectory = disputeLogDirectory ?? DefaultDisputeLogDirectory;
         }
 
-        internal string BackupDirectory => _backupDirectory;
+        internal static string ResolveBackupDirectory(string configuredDirectory) =>
+            string.IsNullOrWhiteSpace(configuredDirectory)
+                ? DefaultBackupDirectory
+                : configuredDirectory.Trim();
+
+        internal string BackupDirectory => _fixedBackupDirectory ??
+            ResolveBackupDirectory(_getConfiguredBackupDirectory?.Invoke());
+
         internal string DisputeLogDirectory => _disputeLogDirectory;
 
         /// <summary>
@@ -97,10 +110,11 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
                 return null;
 
+            string backupDir = BackupDirectory;
             try
             {
-                Directory.CreateDirectory(_backupDirectory);
-                CleanupStaleBackups(TimeSpan.FromHours(24));
+                Directory.CreateDirectory(backupDir);
+                CleanupStaleBackups(TimeSpan.FromHours(24), backupDir);
 
                 string baseName = SanitizeFileName(Path.GetFileNameWithoutExtension(sourcePath));
                 if (baseName.Length > 48)
@@ -108,7 +122,7 @@ namespace WindowsFormsApp3.Services
                 string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
                 string shortId = Guid.NewGuid().ToString("N").Substring(0, 6);
                 // 备份文件名自带“[原稿备份]_”前缀，便于在 Acrobat 并排审核时一眼区分原稿与修改后文件。
-                string backupPath = Path.Combine(_backupDirectory, $"[原稿备份]_{baseName}_{stamp}_{shortId}.pdf");
+                string backupPath = Path.Combine(backupDir, $"[原稿备份]_{baseName}_{stamp}_{shortId}.pdf");
 
                 using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete))
@@ -203,12 +217,13 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(sourcePath))
                 return null;
 
-            Directory.CreateDirectory(_backupDirectory);
-            CleanupStaleBackups(TimeSpan.FromHours(24));
+            string backupDir = BackupDirectory;
+            Directory.CreateDirectory(backupDir);
+            CleanupStaleBackups(TimeSpan.FromHours(24), backupDir);
 
             string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
             string shortId = Guid.NewGuid().ToString("N").Substring(0, 6);
-            string workDir = Path.Combine(_backupDirectory, "TaggedWork", $"{stamp}_{shortId}");
+            string workDir = Path.Combine(backupDir, "TaggedWork", $"{stamp}_{shortId}");
             Directory.CreateDirectory(workDir);
 
             string fileName = Path.GetFileName(sourcePath);
@@ -229,9 +244,9 @@ namespace WindowsFormsApp3.Services
             try
             {
                 string dir = Path.GetDirectoryName(workingCopyPath);
-                string workRoot = Path.Combine(_backupDirectory, "TaggedWork");
+                string parent = !string.IsNullOrEmpty(dir) ? Path.GetDirectoryName(dir) : null;
                 if (!string.IsNullOrEmpty(dir) &&
-                    dir.StartsWith(workRoot, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(Path.GetFileName(parent), "TaggedWork", StringComparison.OrdinalIgnoreCase) &&
                     Directory.Exists(dir) &&
                     !Directory.EnumerateFileSystemEntries(dir).Any())
                 {
@@ -326,24 +341,104 @@ namespace WindowsFormsApp3.Services
         /// <summary>
         /// 清理超过保留时长的历史孤儿备份（如上次程序异常退出遗留）。
         /// </summary>
-        internal void CleanupStaleBackups(TimeSpan maxAge)
+        internal void CleanupStaleBackups(TimeSpan maxAge) => CleanupStaleBackups(maxAge, BackupDirectory);
+
+        internal static void CleanupStaleBackups(TimeSpan maxAge, string backupDir)
         {
+            CleanupBackupsInternal(backupDir, DateTime.UtcNow - maxAge, excludedPaths: null);
+        }
+
+        /// <summary>
+        /// 统计备份目录及 TaggedWork 子目录内当前累积的 PDF 文件数量。
+        /// </summary>
+        internal static int CountBackupPdfFiles(string directory)
+        {
+            string resolved = ResolveBackupDirectory(directory);
             try
             {
-                if (!Directory.Exists(_backupDirectory))
-                    return;
-                DateTime thresholdUtc = DateTime.UtcNow - maxAge;
-                foreach (string file in Directory.EnumerateFiles(_backupDirectory, "*.pdf"))
+                if (!Directory.Exists(resolved))
+                    return 0;
+                int count = Directory.EnumerateFiles(resolved, "*.pdf").Count();
+                string workRoot = Path.Combine(resolved, "TaggedWork");
+                if (Directory.Exists(workRoot))
                 {
-                    try
+                    foreach (string dir in Directory.EnumerateDirectories(workRoot))
                     {
-                        if (File.GetLastWriteTimeUtc(file) < thresholdUtc)
-                            File.Delete(file);
+                        try { count += Directory.EnumerateFiles(dir, "*.pdf").Count(); }
+                        catch { }
                     }
-                    catch { }
                 }
+                return count;
+            }
+            catch { return 0; }
+        }
 
-                string workRoot = Path.Combine(_backupDirectory, "TaggedWork");
+        /// <summary>
+        /// 立即清理备份目录内的冗余 PDF 与空子目录，并自动跳过当前正在使用的备份/工作副本及被占用的文件。
+        /// </summary>
+        internal static (int Deleted, int Skipped) CleanupBackupsNow(string directory, params string[] excludedPaths) =>
+            CleanupBackupsInternal(ResolveBackupDirectory(directory), DateTime.MaxValue, excludedPaths);
+
+        internal static bool OpenBackupDirectory(string directory, out string errorMessage)
+        {
+            errorMessage = null;
+            string resolved = ResolveBackupDirectory(directory);
+            try
+            {
+                Directory.CreateDirectory(resolved);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = resolved,
+                    UseShellExecute = true
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "无法打开备份目录：" + ex.Message;
+                return false;
+            }
+        }
+
+        private static (int Deleted, int Skipped) CleanupBackupsInternal(string backupDir, DateTime thresholdUtc,
+            IEnumerable<string> excludedPaths)
+        {
+            int deleted = 0;
+            int skipped = 0;
+            var protectedSet = new HashSet<string>(
+                (excludedPaths ?? Array.Empty<string>()).Where(p => !string.IsNullOrWhiteSpace(p)),
+                StringComparer.OrdinalIgnoreCase);
+
+            bool DeleteIfEligible(string file)
+            {
+                if (protectedSet.Contains(file))
+                {
+                    skipped++;
+                    return false;
+                }
+                if (thresholdUtc != DateTime.MaxValue && File.GetLastWriteTimeUtc(file) >= thresholdUtc)
+                    return false;
+                try
+                {
+                    File.Delete(file);
+                    deleted++;
+                    return true;
+                }
+                catch
+                {
+                    skipped++;
+                    return false;
+                }
+            }
+
+            try
+            {
+                if (!Directory.Exists(backupDir))
+                    return (0, 0);
+                foreach (string file in Directory.EnumerateFiles(backupDir, "*.pdf"))
+                    DeleteIfEligible(file);
+
+                string workRoot = Path.Combine(backupDir, "TaggedWork");
                 if (Directory.Exists(workRoot))
                 {
                     foreach (string dir in Directory.EnumerateDirectories(workRoot))
@@ -351,12 +446,9 @@ namespace WindowsFormsApp3.Services
                         try
                         {
                             foreach (string file in Directory.EnumerateFiles(dir, "*.pdf"))
-                            {
-                                if (File.GetLastWriteTimeUtc(file) < thresholdUtc)
-                                    File.Delete(file);
-                            }
+                                DeleteIfEligible(file);
                             if (!Directory.EnumerateFileSystemEntries(dir).Any() &&
-                                Directory.GetLastWriteTimeUtc(dir) < thresholdUtc)
+                                (thresholdUtc == DateTime.MaxValue || Directory.GetLastWriteTimeUtc(dir) < thresholdUtc))
                             {
                                 Directory.Delete(dir, false);
                             }
@@ -366,6 +458,7 @@ namespace WindowsFormsApp3.Services
                 }
             }
             catch { }
+            return (deleted, skipped);
         }
 
         internal static bool OpenWithDefaultApp(string filePath, out string errorMessage)

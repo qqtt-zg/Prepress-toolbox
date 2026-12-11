@@ -205,13 +205,13 @@ namespace WindowsFormsApp3.Tests.Forms
                 confirmed.SetValue(presenter, selected);
                 mapping.SetValue(presenter, true);
 
-                presenter.ApplyOptions(new PitStopSerialOptions { WorkDirectory = @"D:\当天稿件", IncludeDetectedPrefix = true });
+                presenter.ApplyOptions(new PitStopSerialOptions { BackupDirectory = @"D:\当天稿件", IncludeDetectedPrefix = true });
                 Assert.Same(selected, confirmed.GetValue(presenter));
                 Assert.True((bool)mapping.GetValue(presenter));
 
                 presenter.ApplyOptions(new PitStopSerialOptions
                 {
-                    WorkDirectory = @"D:\当天稿件",
+                    BackupDirectory = @"D:\当天稿件",
                     IncludeDetectedPrefix = true,
                     TailWidth = 5
                 });
@@ -865,18 +865,354 @@ namespace WindowsFormsApp3.Tests.Forms
                 Assert.Contains("26.12.2026", status.Text);
                 Assert.Contains("2BXII", status.Text);
                 Assert.True(copyPoBtn.Enabled);
+                var activeCrossField = typeof(PitStopSerialPresenter).GetField("_activeCrossCheckAlert",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.Null(activeCrossField.GetValue(presenter));
 
                 await presenter.OpenPathAsync(mismatchPdf, 1);
                 Assert.Equal("批号 冲突", badge.Text);
                 Assert.Contains("批号冲突", status.Text);
                 Assert.Contains("2BXI", status.Text);
                 Assert.Contains("2BXII", status.Text);
+                var openedAlert = Assert.IsType<PitStopCrossCheckAlertForm>(activeCrossField.GetValue(presenter));
+                Assert.True(openedAlert.Visible);
             }
             finally
             {
                 AppSettings.PitStopSerialOptions = savedOptions;
                 if (File.Exists(matchPdf)) File.Delete(matchPdf);
                 if (File.Exists(mismatchPdf)) File.Delete(mismatchPdf);
+            }
+        }
+
+        [UIFact]
+        public async Task CrossCheckAlertPopsOnOpenInterceptsSendToMonitorAndAllowsManualConfirmation()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStopCrossAlert_" + Guid.NewGuid().ToString("N"));
+            string srcDir = Path.Combine(tempRoot, "src");
+            string monDir = Path.Combine(tempRoot, "mon");
+            Directory.CreateDirectory(srcDir);
+            Directory.CreateDirectory(monDir);
+            string pdfPath = Path.Combine(srcDir, "798 HYS000219 4张 固定信息弹窗测试.pdf");
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions { AutoTagFirstCodeColor = false, SendToMonitorCopy = false };
+
+            string fontPath = new[]
+            {
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources", "Fonts", "NotoSansSC-Regular.ttf"),
+                @"C:\Windows\Fonts\simhei.ttf"
+            }.FirstOrDefault(File.Exists);
+
+            using (var doc = new PdfDocument(new PdfWriter(pdfPath)))
+            {
+                var page = doc.AddNewPage(new iText.Kernel.Geom.PageSize(708, 564));
+                var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                var cjkFont = fontPath != null
+                    ? PdfFontFactory.CreateFont(fontPath, iText.IO.Font.PdfEncodings.IDENTITY_H, PdfFontFactory.EmbeddingStrategy.FORCE_EMBEDDED)
+                    : font;
+                var c = new PdfCanvas(page);
+                c.BeginText().SetFontAndSize(font, 10).SetTextMatrix(128, 430).ShowText("XPO Logistics").EndText();
+                c.BeginText().SetFontAndSize(font, 8).SetTextMatrix(128, 294).ShowText("Cust. Order No.").EndText();
+                c.BeginText().SetFontAndSize(font, 12).SetTextMatrix(128, 274).ShowText("73843958").EndText();
+                c.BeginText().SetFontAndSize(font, 8).SetTextMatrix(296, 194).ShowText("Lot No.").EndText();
+                c.BeginText().SetFontAndSize(font, 12).SetTextMatrix(296, 178).ShowText("2BXI").EndText();
+                c.BeginText().SetFontAndSize(cjkFont, 12)
+                    .SetTextMatrix(390, 345).ShowText("更改内容：")
+                    .SetTextMatrix(390, 315).ShowText("Cust. Order No.：73843958")
+                    .SetTextMatrix(390, 290).ShowText("Carton No.：1-2到2-2")
+                    .SetTextMatrix(390, 265).ShowText("Lot No.：2BXII")
+                    .SetTextMatrix(390, 240).ShowText("一式两份，白色贴纸")
+                    .SetTextMatrix(390, 215).ShowText("尺寸：105*148MM")
+                    .EndText();
+            }
+
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(
+                view,
+                options => AppSettings.PitStopSerialOptions = options,
+                saveInAcrobat: p =>
+                {
+                    float w = 105f * 72f / 25.4f;
+                    float h = 148f * 72f / 25.4f;
+                    using var outDoc = new PdfDocument(new PdfWriter(p));
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    foreach (string code in new[] { "1-2", "1-2", "2-2", "2-2" })
+                    {
+                        var pg = outDoc.AddNewPage(new iText.Kernel.Geom.PageSize(w, h));
+                        pg.SetTrimBox(new iText.Kernel.Geom.Rectangle(0, 0, w, h));
+                        new PdfCanvas(pg).BeginText().SetFontAndSize(font, 10).SetTextMatrix(20, 40).ShowText(code).EndText();
+                    }
+                    return new AcrobatDocActionResult { Success = true, DocumentWasOpen = true };
+                },
+                closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true }),
+                getMonitorDirectory: () => monDir);
+
+            try
+            {
+                view.Show();
+                var activeCrossField = typeof(PitStopSerialPresenter).GetField("_activeCrossCheckAlert",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var badge = Assert.Single(view.Controls.Find("PitStopPoBadge", true));
+                var status = Assert.Single(view.Controls.Find("PitStopStatus", true));
+
+                // 1. 打开原稿时即刻弹出固定信息核对提醒窗
+                await presenter.OpenPathAsync(pdfPath, 1);
+                var alert1 = Assert.IsType<PitStopCrossCheckAlertForm>(activeCrossField.GetValue(presenter));
+                Assert.True(alert1.Visible);
+                Assert.Equal("批号 冲突", badge.Text);
+
+                // 2. 点「暂不处理」关闭弹窗
+                var dismissBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alert1.Controls.Find("PitStopCrossCheckDismiss", true)));
+                dismissBtn.PerformClick();
+                Application.DoEvents();
+                Assert.Null(activeCrossField.GetValue(presenter));
+                Assert.Equal("批号 冲突", badge.Text);
+
+                // 3. 未确认直接点「保存并移至监控」-> 拦截并重新弹窗提醒
+                bool blocked = await presenter.SendToMonitorAsync();
+                Assert.False(blocked);
+                Assert.False(File.Exists(Path.Combine(monDir, Path.GetFileName(pdfPath))));
+                var alert2 = Assert.IsType<PitStopCrossCheckAlertForm>(activeCrossField.GetValue(presenter));
+                Assert.True(alert2.Visible);
+
+                // 4. 在弹窗里点「确认以此稿继续（已复核）」-> 助手变绿「已人工核对」，再次送监控顺利放行
+                var confirmBtn = Assert.IsType<AntdUI.Button>(Assert.Single(alert2.Controls.Find("PitStopCrossCheckConfirmManual", true)));
+                confirmBtn.PerformClick();
+                Application.DoEvents();
+                Assert.Null(activeCrossField.GetValue(presenter));
+                Assert.Equal("已人工核对", badge.Text);
+                Assert.Contains("已人工确认放行", status.Text);
+
+                bool passed = await presenter.SendToMonitorAsync();
+                Assert.True(passed);
+                Assert.True(File.Exists(Path.Combine(monDir, Path.GetFileName(pdfPath))));
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        [UIFact]
+        public void EdgeDockCollapsesToHandleAndExpandsOnHoverInsideWorkingArea()
+        {
+            using var view = new PitStopSerialFloatingForm();
+            view.Show();
+            Application.DoEvents();
+
+            var handle = Assert.Single(view.Controls.Find("PitStopEdgeHandle", true));
+            var card = Assert.Single(view.Controls.Find("PitStopCardContainer", true));
+
+            // 1. 停靠右侧闲置时自动缩成竖向「助手」小耳朵，且完整留在屏幕工作区内不跨副屏
+            int expandedWidth = view.ClientSize.Width;
+            view.SetDockForTest(PitStopDockEdge.Right, pinned: false);
+            Application.DoEvents();
+            Assert.True(view.IsEdgeCollapsed);
+            Assert.True(handle.Visible);
+            Assert.False(card.Visible);
+            Assert.True(view.ClientSize.Width < expandedWidth && view.ClientSize.Width <= 60 && view.ClientSize.Height >= 60);
+            var rightWork = Screen.FromControl(view).WorkingArea;
+            Assert.Equal(rightWork.Right, view.Right);
+            Assert.True(rightWork.Contains(view.Bounds));
+
+            // 2. 鼠标移入小耳朵立即滑出完整卡片并紧贴右边缘
+            view.EvaluateEdgeDock(cursorInside: true);
+            Application.DoEvents();
+            Assert.False(view.IsEdgeCollapsed);
+            Assert.False(handle.Visible);
+            Assert.True(card.Visible);
+            Assert.Equal(expandedWidth, view.ClientSize.Width);
+            Assert.Equal(rightWork.Right, view.Right);
+
+            // 3. 鼠标移开需连续 3 个检测周期（约 360ms）才缩回，防抖动误收
+            view.EvaluateEdgeDock(cursorInside: false);
+            Assert.False(view.IsEdgeCollapsed);
+            view.EvaluateEdgeDock(cursorInside: false);
+            Assert.False(view.IsEdgeCollapsed);
+            view.EvaluateEdgeDock(cursorInside: false);
+            Assert.True(view.IsEdgeCollapsed);
+
+            // 4. 停靠顶部时缩成横向「助手」小耳朵
+            view.SetDockForTest(PitStopDockEdge.Top, pinned: false);
+            Application.DoEvents();
+            Assert.True(view.IsEdgeCollapsed);
+            Assert.True(view.ClientSize.Width >= 70 && view.ClientSize.Height <= 50);
+            var topWork = Screen.FromControl(view).WorkingArea;
+            Assert.Equal(topWork.Top, view.Top);
+        }
+
+        [UIFact]
+        public void EdgeDockStaysExpandedWhenConflictQuickReleaseOrSizeMismatchExists()
+        {
+            using var view = new PitStopSerialFloatingForm();
+            view.Show();
+            Application.DoEvents();
+
+            view.SetDockForTest(PitStopDockEdge.Right, pinned: false);
+            Assert.True(view.IsEdgeCollapsed);
+
+            // 存在两区冲突时：Display 后即使鼠标不在窗内也不自动缩回
+            view.Display(new PitStopFloatingDisplayModel
+            {
+                HasDocument = true,
+                SourceLabel = "Acrobat",
+                FileName = "conflict.pdf",
+                StatusMessage = "批号冲突",
+                PoStatus = PitStopPoStatus.Mismatch,
+                PageNumber = 1,
+                TotalPages = 1
+            });
+            for (int i = 0; i < 4; i++)
+                view.EvaluateEdgeDock(cursorInside: false);
+            Assert.False(view.IsEdgeCollapsed);
+
+            // 成品尺寸不符时同样锁定展开
+            view.Display(new PitStopFloatingDisplayModel
+            {
+                HasDocument = true,
+                SourceLabel = "Acrobat",
+                FileName = "size-bad.pdf",
+                StatusMessage = "已就绪",
+                PoStatus = PitStopPoStatus.Consistent,
+                PageNumber = 1,
+                TotalPages = 1
+            });
+            view.ShowFinishedSize("尺寸不符", "实测 40×40", matches: false);
+            for (int i = 0; i < 4; i++)
+                view.EvaluateEdgeDock(cursorInside: false);
+            Assert.False(view.IsEdgeCollapsed);
+
+            // 一键快速放行按钮可用时同样锁定展开
+            view.ShowFinishedSize("出血合格", "实测 49×49", matches: true);
+            view.Display(new PitStopFloatingDisplayModel
+            {
+                HasDocument = true,
+                SourceLabel = "Acrobat",
+                FileName = "quick-release.pdf",
+                StatusMessage = "待一键放行",
+                PoStatus = PitStopPoStatus.Consistent,
+                CanQuickRelease = true,
+                PageNumber = 1,
+                TotalPages = 1
+            });
+            for (int i = 0; i < 4; i++)
+                view.EvaluateEdgeDock(cursorInside: false);
+            Assert.False(view.IsEdgeCollapsed);
+
+            // 隐患全部消除后恢复移开自动缩回
+            view.Display(new PitStopFloatingDisplayModel
+            {
+                HasDocument = true,
+                SourceLabel = "Acrobat",
+                FileName = "clean.pdf",
+                StatusMessage = "已就绪",
+                PoStatus = PitStopPoStatus.Consistent,
+                CanQuickRelease = false,
+                PageNumber = 1,
+                TotalPages = 1
+            });
+            for (int i = 0; i < 3; i++)
+                view.EvaluateEdgeDock(cursorInside: false);
+            Assert.True(view.IsEdgeCollapsed);
+        }
+
+        [UIFact]
+        public void PinButtonSnapsToEdgeTogglesPinnedAndPersistsDockOptions()
+        {
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions();
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+            try
+            {
+                view.Show();
+                Application.DoEvents();
+
+                var pinButton = Assert.Single(view.Controls.Find("PitStopPinDock", true));
+                var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.NotNull(onClick);
+
+                // 1. 自由模式下点击图钉：自动吸附最近边缘并保存 DockEdge
+                Assert.Equal(PitStopDockEdge.None, view.DockEdge);
+                onClick.Invoke(pinButton, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Assert.NotEqual(PitStopDockEdge.None, view.DockEdge);
+                Assert.False(view.DockPinned);
+                Assert.Equal(view.DockEdge, AppSettings.PitStopSerialOptions.DockEdge);
+                Assert.False(AppSettings.PitStopSerialOptions.DockPinned);
+
+                // 2. 再次点击图钉：开启常驻钉住，移开鼠标不再缩回并持久化 DockPinned=true
+                onClick.Invoke(pinButton, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Assert.True(view.DockPinned);
+                Assert.True(AppSettings.PitStopSerialOptions.DockPinned);
+                for (int i = 0; i < 4; i++)
+                    view.EvaluateEdgeDock(cursorInside: false);
+                Assert.False(view.IsEdgeCollapsed);
+
+                // 3. 第三次点击图钉：取消常驻钉住，恢复移开自动缩回
+                onClick.Invoke(pinButton, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Assert.False(view.DockPinned);
+                Assert.False(AppSettings.PitStopSerialOptions.DockPinned);
+                for (int i = 0; i < 3; i++)
+                    view.EvaluateEdgeDock(cursorInside: false);
+                Assert.True(view.IsEdgeCollapsed);
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+            }
+        }
+
+        [UIFact]
+        public async Task PresenterStoresBackupInConfiguredBackupDirectoryAndFollowsOptionUpdates()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "PitStop-custom-backup-" + Guid.NewGuid().ToString("N"));
+            string backupDir1 = Path.Combine(tempRoot, "BackupA");
+            string backupDir2 = Path.Combine(tempRoot, "BackupB");
+            string pdf1 = Path.Combine(tempRoot, "sample1.pdf");
+            string pdf2 = Path.Combine(tempRoot, "sample2.pdf");
+            Directory.CreateDirectory(tempRoot);
+
+            var savedOptions = AppSettings.PitStopSerialOptions;
+            AppSettings.PitStopSerialOptions = new PitStopSerialOptions { BackupDirectory = backupDir1 };
+
+            using var view = new PitStopSerialFloatingForm();
+            using var presenter = new PitStopSerialPresenter(view, options => AppSettings.PitStopSerialOptions = options);
+            try
+            {
+                void WriteSamplePdf(string path, string text)
+                {
+                    using var doc = new PdfDocument(new PdfWriter(path));
+                    var font = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                    new PdfCanvas(doc.AddNewPage()).BeginText().SetFontAndSize(font, 10)
+                        .MoveText(40, 500).ShowText(text).EndText();
+                }
+
+                WriteSamplePdf(pdf1, "SERIAL: AB0001-AB0002");
+                WriteSamplePdf(pdf2, "SERIAL: CD0001-CD0002");
+
+                await presenter.OpenPathAsync(pdf1, 1);
+                string firstBackup = presenter.CurrentBackupPath;
+                Assert.False(string.IsNullOrEmpty(firstBackup));
+                Assert.True(File.Exists(firstBackup));
+                Assert.Equal(Path.GetFullPath(backupDir1), Path.GetFullPath(Path.GetDirectoryName(firstBackup)));
+
+                // 运行中动态改配新备份目录，读取新稿件立即生效且旧备份自动清理
+                presenter.ApplyOptions(new PitStopSerialOptions { BackupDirectory = backupDir2 });
+                await presenter.OpenPathAsync(pdf2, 1);
+                string secondBackup = presenter.CurrentBackupPath;
+                Assert.False(string.IsNullOrEmpty(secondBackup));
+                Assert.True(File.Exists(secondBackup));
+                Assert.Equal(Path.GetFullPath(backupDir2), Path.GetFullPath(Path.GetDirectoryName(secondBackup)));
+                Assert.False(File.Exists(firstBackup));
+            }
+            finally
+            {
+                AppSettings.PitStopSerialOptions = savedOptions;
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
             }
         }
     }

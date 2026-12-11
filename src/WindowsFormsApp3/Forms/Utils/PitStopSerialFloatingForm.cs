@@ -50,12 +50,15 @@ namespace WindowsFormsApp3.Forms.Utils
         private const int BaseWidth = 292;
         private const int DropShadowStyle = 0x00020000;
 
+        private readonly Panel _cardContainer;
+        private readonly EdgeDockHandleControl _edgeHandle;
         private readonly Panel _headerPanel;
         private readonly Label _gripLabel;
         private readonly Label _pageTag;
         private readonly Label _source;
         private readonly Label _headerCountTag;
         private readonly CrispFlatButton _quickReleaseButton;
+        private readonly PinToggleButton _pinButton;
         private readonly Button _detailsButton;
         private readonly Button _hideButton;
 
@@ -120,10 +123,18 @@ namespace WindowsFormsApp3.Forms.Utils
         private Color _baseStatusColor = Color.FromArgb(71, 84, 103);
         private bool _isDragHovering;
         private readonly Timer _topMostWatchdog;
+        private readonly Timer _edgeDockTimer;
+        private PitStopDockEdge _dockEdge = PitStopDockEdge.None;
+        private bool _dockPinned;
+        private bool _isEdgeCollapsed;
+        private int _edgeLeaveTicks;
+        private Size _expandedSize;
+        private Point _expandedAnchor;
 
         public event Action<PitStopHelperCommand> Command;
         public event Action<string> FileDropped;
         public event Action<Point> PositionChanged;
+        public event Action<PitStopDockEdge, bool> DockStateChanged;
 
         public PitStopSerialFloatingForm()
         {
@@ -210,6 +221,10 @@ namespace WindowsFormsApp3.Forms.Utils
             _quickReleaseButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.QuickRelease);
             _tips.SetToolTip(_quickReleaseButton, "按首码确认放行：保留首码并输入放行数量，解锁「填变量」和「复制字段」");
 
+            _pinButton = new PinToggleButton(() => ToggleEdgePin())
+            {
+                Name = "PitStopPinDock"
+            };
             _detailsButton = CreateGhostButton("PitStopDetails", "详情");
             _detailsButton.Click += (_, _) => ToggleDetails();
             _hideButton = CreateGhostButton("PitStopHide", "×");
@@ -218,7 +233,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _headerPanel.Controls.AddRange(new Control[]
             {
-                _gripLabel, _pageTag, _source, _headerCountTag, _quickReleaseButton, _detailsButton, _hideButton
+                _gripLabel, _pageTag, _source, _headerCountTag, _quickReleaseButton, _pinButton, _detailsButton, _hideButton
             });
             BindDrag(_headerPanel);
             BindDrag(_gripLabel);
@@ -348,36 +363,40 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _detailsPanel.Controls.AddRange(new Control[] { _preview, _reviewRow, _extraRow });
 
-            Controls.AddRange(new Control[] { _headerPanel, _statusPanel, _rangeCard, _autoTagRow, _primaryRow, _monitorRow, _detailsPanel });
+            _cardContainer = new Panel
+            {
+                Name = "PitStopCardContainer",
+                Dock = DockStyle.Fill,
+                BackColor = Color.White,
+                AllowDrop = true
+            };
+            _cardContainer.Paint += (_, e) => PaintCardFrame(e.Graphics, _cardContainer.ClientSize);
+            _cardContainer.Controls.AddRange(new Control[]
+            {
+                _headerPanel, _statusPanel, _rangeCard, _autoTagRow, _primaryRow, _monitorRow, _detailsPanel
+            });
 
-            DragEnter += (sender, e) =>
-            {
-                bool valid = TryGetPdf(e, out _);
-                e.Effect = valid ? DragDropEffects.Copy : DragDropEffects.None;
-                if (_isDragHovering != valid)
+            _edgeHandle = new EdgeDockHandleControl(
+                () => _dockEdge,
+                () => CurrentStatusDotColor(),
+                () => HasEdgeAlertHighlight(),
+                () =>
                 {
-                    _isDragHovering = valid;
-                    Invalidate();
-                }
-            };
-            DragLeave += (_, _) =>
+                    if (_isEdgeCollapsed)
+                        SetEdgeCollapsed(false);
+                })
             {
-                if (_isDragHovering)
-                {
-                    _isDragHovering = false;
-                    Invalidate();
-                }
+                Name = "PitStopEdgeHandle",
+                Dock = DockStyle.Fill,
+                Visible = false,
+                AllowDrop = true
             };
-            DragDrop += (_, e) =>
-            {
-                if (_isDragHovering)
-                {
-                    _isDragHovering = false;
-                    Invalidate();
-                }
-                if (TryGetPdf(e, out var path))
-                    FileDropped?.Invoke(path);
-            };
+
+            Controls.AddRange(new Control[] { _cardContainer, _edgeHandle });
+
+            BindFileDrop(this);
+            BindFileDrop(_cardContainer);
+            BindFileDrop(_edgeHandle);
 
             _topMostWatchdog = new Timer { Interval = 800 };
             _topMostWatchdog.Tick += (_, _) =>
@@ -388,6 +407,14 @@ namespace WindowsFormsApp3.Forms.Utils
                 }
             };
 
+            _edgeDockTimer = new Timer { Interval = 120 };
+            _edgeDockTimer.Tick += (_, _) =>
+            {
+                if (Visible && _dockEdge != PitStopDockEdge.None)
+                    EvaluateEdgeDock(Bounds.Contains(Cursor.Position));
+            };
+
+            UpdatePinButtonVisuals();
             Display(null, "点「读当前页」，或直接拖入 PDF。", "", 0, 0);
         }
 
@@ -434,6 +461,7 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 _topMostWatchdog.Stop();
             }
+            UpdateEdgeTimerRunning();
         }
 
         internal bool IsNativeTopMost() =>
@@ -466,7 +494,14 @@ namespace WindowsFormsApp3.Forms.Utils
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            var g = e.Graphics;
+            if (!_isEdgeCollapsed)
+                PaintCardFrame(e.Graphics, ClientSize);
+        }
+
+        private void PaintCardFrame(Graphics g, Size size)
+        {
+            if (size.Width <= 1 || size.Height <= 1)
+                return;
             int barWidth = ScalePx(3);
             Color accent = _canQuickRelease
                 ? Color.FromArgb(217, 119, 6)
@@ -474,17 +509,24 @@ namespace WindowsFormsApp3.Forms.Utils
                     ? Color.FromArgb(224, 30, 132)
                     : GetAccentColor(_poStatus, _hasDocument, _hidePoBadge));
             using (var barBrush = new SolidBrush(accent))
-                g.FillRectangle(barBrush, 0, 0, barWidth, ClientSize.Height);
+                g.FillRectangle(barBrush, 0, 0, barWidth, size.Height);
 
             using (var borderPen = new Pen(_isDragHovering ? Color.FromArgb(22, 119, 255) : Color.FromArgb(192, 203, 216),
                 _isDragHovering ? 2f : 1f))
-                g.DrawRectangle(borderPen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                g.DrawRectangle(borderPen, 0, 0, size.Width - 1, size.Height - 1);
         }
 
         public void RestorePosition(PitStopSerialOptions options)
         {
-            Point desired = new Point(options.Left ?? Cursor.Position.X, options.Top ?? Cursor.Position.Y);
+            _dockEdge = options?.DockEdge ?? PitStopDockEdge.None;
+            _dockPinned = options?.DockPinned ?? false;
+            Point desired = new Point(options?.Left ?? Cursor.Position.X, options?.Top ?? Cursor.Position.Y);
             MoveInsideScreen(desired);
+            _isEdgeCollapsed = _dockEdge != PitStopDockEdge.None && !ShouldKeepExpandedDueToState() &&
+                (!Visible || !Bounds.Contains(Cursor.Position));
+            ApplyDockedGeometry();
+            UpdatePinButtonVisuals();
+            UpdateEdgeTimerRunning();
         }
 
         public void Display(string source, string message, string preview, int page, int pageCount,
@@ -619,7 +661,9 @@ namespace WindowsFormsApp3.Forms.Utils
             ApplyFirstCodeColorVisuals();
 
             Relayout();
-            Invalidate();
+            InvalidateVisuals();
+            if (_dockEdge != PitStopDockEdge.None)
+                EvaluateEdgeDock(Visible && Bounds.Contains(Cursor.Position));
         }
 
         internal void UpdateFirstCodeColorState(bool autoTagEnabled, bool isTagged, bool busy, bool canTag, string taggedSummary = null)
@@ -629,7 +673,7 @@ namespace WindowsFormsApp3.Forms.Utils
             _firstCodeColorBusy = busy;
             _canRecolorFirstCode = canTag;
             ApplyFirstCodeColorVisuals(taggedSummary);
-            Invalidate();
+            InvalidateVisuals();
         }
 
         private void ApplyFirstCodeColorVisuals(string taggedSummary = null)
@@ -780,6 +824,9 @@ namespace WindowsFormsApp3.Forms.Utils
             LastFinishedSizeLabel = label ?? "";
             LastFinishedSizeDescription = description ?? "";
             LastFinishedSizeMatches = matches;
+            InvalidateVisuals();
+            if (_dockEdge != PitStopDockEdge.None)
+                EvaluateEdgeDock(Visible && Bounds.Contains(Cursor.Position));
         }
 
         protected override void Dispose(bool disposing)
@@ -788,6 +835,8 @@ namespace WindowsFormsApp3.Forms.Utils
             {
                 _topMostWatchdog.Stop();
                 _topMostWatchdog.Dispose();
+                _edgeDockTimer.Stop();
+                _edgeDockTimer.Dispose();
                 _tips.Dispose();
                 _uiFont.Dispose();
                 _uiBoldFont.Dispose();
@@ -826,6 +875,7 @@ namespace WindowsFormsApp3.Forms.Utils
             int pageTagW = Math.Max(ScalePx(36), TextRenderer.MeasureText(_pageTag.Text ?? "", _uiSmallBoldFont,
                 Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
             int hideW = ScalePx(20);
+            int pinW = ScalePx(20);
             int detailsW = Math.Max(ScalePx(34), TextRenderer.MeasureText(_detailsButton.Text ?? "详情", _uiSmallFont,
                 Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
 
@@ -833,7 +883,9 @@ namespace WindowsFormsApp3.Forms.Utils
             _hideButton.SetBounds(rightEdge - hideW, 0, hideW, headerH);
             rightEdge -= hideW + ScalePx(1);
             _detailsButton.SetBounds(rightEdge - detailsW, 0, detailsW, headerH);
-            rightEdge -= detailsW + ScalePx(3);
+            rightEdge -= detailsW + ScalePx(2);
+            _pinButton.SetBounds(rightEdge - pinW, 0, pinW, headerH);
+            rightEdge -= pinW + ScalePx(3);
 
             if (_quickReleaseButton.Visible)
             {
@@ -1016,8 +1068,9 @@ namespace WindowsFormsApp3.Forms.Utils
                 y += dy;
             }
 
-            ClientSize = new Size(width, y + padBottom);
-            MoveInsideScreen(Location);
+            _expandedSize = new Size(width, y + padBottom);
+            MoveInsideScreen(_expandedAnchor == Point.Empty && Location != Point.Empty ? Location : _expandedAnchor);
+            ApplyDockedGeometry();
             if (Visible && IsHandleCreated && PitStopFloatingNative.IsWindowEnabled(Handle))
                 EnsureTopMost();
         }
@@ -1040,10 +1093,17 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private void MoveInsideScreen(Point desired)
         {
+            Size targetSize = _expandedSize.Width > 0 && _expandedSize.Height > 0 ? _expandedSize : ClientSize;
             var work = Screen.FromPoint(desired).WorkingArea;
-            Location = new Point(
-                Math.Max(work.Left, Math.Min(desired.X, work.Right - Width)),
-                Math.Max(work.Top, Math.Min(desired.Y, work.Bottom - Height)));
+            int clampedX = Math.Max(work.Left, Math.Min(desired.X, work.Right - targetSize.Width));
+            int clampedY = Math.Max(work.Top, Math.Min(desired.Y, work.Bottom - targetSize.Height));
+            _expandedAnchor = _dockEdge switch
+            {
+                PitStopDockEdge.Right => new Point(work.Right - targetSize.Width, clampedY),
+                PitStopDockEdge.Left => new Point(work.Left, clampedY),
+                PitStopDockEdge.Top => new Point(clampedX, work.Top),
+                _ => new Point(clampedX, clampedY)
+            };
         }
 
         private void ApplyStatusBadge(PitStopPoStatus status, bool hasDoc, bool hideBadge, string customBadgeText = null)
@@ -1427,9 +1487,37 @@ namespace WindowsFormsApp3.Forms.Utils
             _dragSource = null;
             if (control.Capture)
                 control.Capture = false;
-            MoveInsideScreen(Location);
+
+            var currentLoc = Location;
+            var work = Screen.FromPoint(currentLoc).WorkingArea;
+            Size fullSize = _expandedSize.Width > 0 && _expandedSize.Height > 0 ? _expandedSize : Size;
+            int snapThreshold = ScalePx(22);
+            PitStopDockEdge nextEdge = PitStopDockEdge.None;
+            if (!_isEdgeCollapsed)
+            {
+                if (work.Right - (currentLoc.X + fullSize.Width) <= snapThreshold)
+                    nextEdge = PitStopDockEdge.Right;
+                else if (currentLoc.X - work.Left <= snapThreshold)
+                    nextEdge = PitStopDockEdge.Left;
+                else if (currentLoc.Y - work.Top <= snapThreshold)
+                    nextEdge = PitStopDockEdge.Top;
+            }
+
+            if (nextEdge != _dockEdge)
+            {
+                _dockEdge = nextEdge;
+                if (_dockEdge == PitStopDockEdge.None)
+                    _dockPinned = false;
+            }
+            MoveInsideScreen(currentLoc);
+            ApplyDockedGeometry();
+            UpdatePinButtonVisuals();
+            UpdateEdgeTimerRunning();
             if (commitPosition)
-                PositionChanged?.Invoke(Location);
+            {
+                PositionChanged?.Invoke(_expandedAnchor);
+                DockStateChanged?.Invoke(_dockEdge, _dockPinned);
+            }
         }
 
         private int ScalePx(int px96) => (int)Math.Round(px96 * DeviceDpi / 96.0);
@@ -2059,6 +2147,400 @@ namespace WindowsFormsApp3.Forms.Utils
                 path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
                 path.CloseFigure();
                 return path;
+            }
+        }
+
+        internal PitStopDockEdge DockEdge => _dockEdge;
+        internal bool DockPinned => _dockPinned;
+        internal bool IsEdgeCollapsed => _isEdgeCollapsed;
+
+        internal void SetDockForTest(PitStopDockEdge edge, bool pinned = false)
+        {
+            _dockEdge = edge;
+            _dockPinned = pinned;
+            _isEdgeCollapsed = edge != PitStopDockEdge.None && !pinned && !ShouldKeepExpandedDueToState();
+            MoveInsideScreen(_expandedAnchor);
+            ApplyDockedGeometry();
+            UpdatePinButtonVisuals();
+            UpdateEdgeTimerRunning();
+        }
+
+        internal void EvaluateEdgeDock(bool cursorInside)
+        {
+            if (_dockEdge == PitStopDockEdge.None)
+            {
+                _edgeLeaveTicks = 0;
+                if (_isEdgeCollapsed)
+                    SetEdgeCollapsed(false);
+                return;
+            }
+
+            if (cursorInside || _isDragHovering || _dragOrigin != null || ShouldKeepExpandedDueToState())
+            {
+                _edgeLeaveTicks = 0;
+                if (_isEdgeCollapsed)
+                    SetEdgeCollapsed(false);
+                return;
+            }
+
+            if (!_isEdgeCollapsed)
+            {
+                _edgeLeaveTicks++;
+                if (_edgeLeaveTicks >= 3)
+                {
+                    _edgeLeaveTicks = 0;
+                    SetEdgeCollapsed(true);
+                }
+            }
+        }
+
+        private bool ShouldKeepExpandedDueToState() =>
+            _dockPinned || _canQuickRelease || _poStatus == PitStopPoStatus.Mismatch ||
+            _pausedOnOtherTab || LastFinishedSizeMatches == false;
+
+        private bool HasEdgeAlertHighlight() =>
+            _canQuickRelease || _poStatus == PitStopPoStatus.Mismatch ||
+            _pausedOnOtherTab || LastFinishedSizeMatches == false;
+
+        private Color CurrentStatusDotColor()
+        {
+            if (!_hasDocument)
+                return Color.FromArgb(148, 163, 184);
+            if (_poStatus == PitStopPoStatus.Mismatch || LastFinishedSizeMatches == false)
+                return Color.FromArgb(220, 38, 38);
+            if (_canQuickRelease || _pausedOnOtherTab ||
+                _poStatus == PitStopPoStatus.NeedsReview || _poStatus == PitStopPoStatus.SingleSideOnly)
+                return Color.FromArgb(217, 119, 6);
+            if (_firstCodeTagged && _hasPdfPage)
+                return Color.FromArgb(224, 30, 132);
+            return Color.FromArgb(22, 163, 74);
+        }
+
+        private void SetEdgeCollapsed(bool collapsed)
+        {
+            if (_dockEdge == PitStopDockEdge.None)
+                collapsed = false;
+            if (_isEdgeCollapsed == collapsed)
+                return;
+
+            _isEdgeCollapsed = collapsed;
+            _edgeLeaveTicks = 0;
+            ApplyDockedGeometry();
+            InvalidateVisuals();
+        }
+
+        private void ToggleEdgePin()
+        {
+            if (_dockEdge == PitStopDockEdge.None)
+            {
+                var work = Screen.FromControl(this).WorkingArea;
+                int distRight = Math.Max(0, work.Right - Right);
+                int distLeft = Math.Max(0, Left - work.Left);
+                int distTop = Math.Max(0, Top - work.Top);
+                _dockEdge = distTop < distRight && distTop < distLeft
+                    ? PitStopDockEdge.Top
+                    : (distLeft < distRight ? PitStopDockEdge.Left : PitStopDockEdge.Right);
+                _dockPinned = false;
+                MoveInsideScreen(Location);
+            }
+            else
+            {
+                _dockPinned = !_dockPinned;
+            }
+
+            _edgeLeaveTicks = 0;
+            if (_dockPinned && _isEdgeCollapsed)
+                _isEdgeCollapsed = false;
+            ApplyDockedGeometry();
+            UpdatePinButtonVisuals();
+            UpdateEdgeTimerRunning();
+            PositionChanged?.Invoke(_expandedAnchor);
+            DockStateChanged?.Invoke(_dockEdge, _dockPinned);
+        }
+
+        private void UpdatePinButtonVisuals()
+        {
+            _pinButton.UpdateState(_dockEdge, _dockPinned);
+            string tip = _dockEdge == PitStopDockEdge.None
+                ? "吸附到屏幕边缘（移开缩成「助手」小耳朵，悬停滑出）"
+                : (_dockPinned
+                    ? "已钉住常驻展开：点击恢复移开自动缩回"
+                    : "贴边自动收起已开启：点击钉住不缩回");
+            _tips.SetToolTip(_pinButton, tip);
+        }
+
+        private void UpdateEdgeTimerRunning()
+        {
+            if (Visible && _dockEdge != PitStopDockEdge.None && !IsDisposed)
+                _edgeDockTimer.Start();
+            else
+                _edgeDockTimer.Stop();
+        }
+
+        private Size GetEdgeHandleSize(PitStopDockEdge edge) =>
+            edge == PitStopDockEdge.Top
+                ? new Size(ScalePx(78), ScalePx(22))
+                : new Size(ScalePx(24), ScalePx(68));
+
+        private void ApplyDockedGeometry()
+        {
+            if (_expandedSize.Width <= 0 || _expandedSize.Height <= 0)
+                return;
+
+            var work = Screen.FromPoint(_expandedAnchor).WorkingArea;
+            if (_isEdgeCollapsed && _dockEdge != PitStopDockEdge.None)
+            {
+                Size handleSize = GetEdgeHandleSize(_dockEdge);
+                Point collapsedLoc;
+                if (_dockEdge == PitStopDockEdge.Right)
+                {
+                    int cy = Math.Max(work.Top, Math.Min(_expandedAnchor.Y + ScalePx(16), work.Bottom - handleSize.Height));
+                    collapsedLoc = new Point(work.Right - handleSize.Width, cy);
+                }
+                else if (_dockEdge == PitStopDockEdge.Left)
+                {
+                    int cy = Math.Max(work.Top, Math.Min(_expandedAnchor.Y + ScalePx(16), work.Bottom - handleSize.Height));
+                    collapsedLoc = new Point(work.Left, cy);
+                }
+                else
+                {
+                    int cx = Math.Max(work.Left, Math.Min(_expandedAnchor.X + (_expandedSize.Width - handleSize.Width) / 2, work.Right - handleSize.Width));
+                    collapsedLoc = new Point(cx, work.Top);
+                }
+
+                _cardContainer.Visible = false;
+                _edgeHandle.Visible = true;
+                ClientSize = handleSize;
+                Location = collapsedLoc;
+                _edgeHandle.Invalidate();
+            }
+            else
+            {
+                _edgeHandle.Visible = false;
+                _cardContainer.Visible = true;
+                ClientSize = _expandedSize;
+                Location = _expandedAnchor;
+            }
+        }
+
+        private void InvalidateVisuals()
+        {
+            Invalidate();
+            _cardContainer?.Invalidate();
+            _edgeHandle?.Invalidate();
+        }
+
+        private void BindFileDrop(Control target)
+        {
+            target.DragEnter += (_, e) =>
+            {
+                bool valid = TryGetPdf(e, out string _);
+                e.Effect = valid ? DragDropEffects.Copy : DragDropEffects.None;
+                if (_isDragHovering != valid)
+                {
+                    _isDragHovering = valid;
+                    if (valid && _isEdgeCollapsed)
+                        SetEdgeCollapsed(false);
+                    InvalidateVisuals();
+                }
+            };
+            target.DragLeave += (_, _) =>
+            {
+                if (_isDragHovering)
+                {
+                    _isDragHovering = false;
+                    InvalidateVisuals();
+                }
+            };
+            target.DragDrop += (_, e) =>
+            {
+                if (_isDragHovering)
+                {
+                    _isDragHovering = false;
+                    InvalidateVisuals();
+                }
+                if (TryGetPdf(e, out var path))
+                    FileDropped?.Invoke(path);
+            };
+        }
+
+        /// <summary>
+        /// 方案 1A 边缘拉手：贴边缩回后只露出 24×68（侧边）或 78×22（顶边）小耳朵，
+        /// 固定显示端正汉字「助手」+ 状态小圆点，鼠标悬停或拖入 PDF 靠近即刻展开。
+        /// </summary>
+        private sealed class EdgeDockHandleControl : Control
+        {
+            private readonly Func<PitStopDockEdge> _getEdge;
+            private readonly Func<Color> _getDotColor;
+            private readonly Func<bool> _isAlert;
+            private readonly Action _onHoverExpand;
+
+            public EdgeDockHandleControl(Func<PitStopDockEdge> getEdge, Func<Color> getDotColor,
+                Func<bool> isAlert, Action onHoverExpand)
+            {
+                _getEdge = getEdge;
+                _getDotColor = getDotColor;
+                _isAlert = isAlert;
+                _onHoverExpand = onHoverExpand;
+                Cursor = Cursors.Hand;
+                TabStop = false;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            }
+
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                base.OnMouseEnter(e);
+                _onHoverExpand?.Invoke();
+            }
+
+            protected override void OnMouseHover(EventArgs e)
+            {
+                base.OnMouseHover(e);
+                _onHoverExpand?.Invoke();
+            }
+
+            protected override void OnClick(EventArgs e)
+            {
+                base.OnClick(e);
+                _onHoverExpand?.Invoke();
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
+
+                PitStopDockEdge edge = _getEdge();
+                Color dotColor = _getDotColor();
+                bool alert = _isAlert();
+                Color back = alert ? Color.FromArgb(254, 242, 242) : Color.White;
+                Color border = alert ? Color.FromArgb(252, 165, 165) : Color.FromArgb(192, 203, 216);
+
+                using (var bgBrush = new SolidBrush(back))
+                    g.FillRectangle(bgBrush, ClientRectangle);
+
+                int stripe = Math.Max(2, s(2));
+                using (var stripeBrush = new SolidBrush(dotColor))
+                {
+                    if (edge == PitStopDockEdge.Right)
+                        g.FillRectangle(stripeBrush, Width - stripe, 0, stripe, Height);
+                    else if (edge == PitStopDockEdge.Left)
+                        g.FillRectangle(stripeBrush, 0, 0, stripe, Height);
+                    else
+                        g.FillRectangle(stripeBrush, 0, 0, Width, stripe);
+                }
+
+                using (var pen = new Pen(border, 1f))
+                    g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+
+                int dotSize = Math.Max(6, s(7));
+                Color textColor = alert ? Color.FromArgb(185, 28, 28) : Color.FromArgb(30, 41, 59);
+                using (var textFont = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold))
+                {
+                    if (edge == PitStopDockEdge.Top)
+                    {
+                        int dotX = s(10);
+                        int dotY = (Height - dotSize) / 2;
+                        using (var dotBrush = new SolidBrush(dotColor))
+                            g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+                        var textRect = new Rectangle(dotX + dotSize + s(4), 0, Math.Max(10, Width - dotX - dotSize - s(8)), Height);
+                        TextRenderer.DrawText(g, "助手", textFont, textRect, textColor,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                    }
+                    else
+                    {
+                        int dotX = (Width - dotSize) / 2;
+                        int dotY = s(9);
+                        using (var dotBrush = new SolidBrush(dotColor))
+                            g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+                        int topCharY = dotY + dotSize + s(6);
+                        int charH = s(16);
+                        var r1 = new Rectangle(0, topCharY, Width, charH);
+                        var r2 = new Rectangle(0, topCharY + charH, Width, charH);
+                        TextRenderer.DrawText(g, "助", textFont, r1, textColor,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                        TextRenderer.DrawText(g, "手", textFont, r2, textColor,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                    }
+                }
+            }
+        }
+
+        private sealed class PinToggleButton : Control
+        {
+            private readonly Action _onClick;
+            private PitStopDockEdge _edge = PitStopDockEdge.None;
+            private bool _pinned;
+            private bool _hovered;
+
+            public PinToggleButton(Action onClick)
+            {
+                _onClick = onClick;
+                Cursor = Cursors.Hand;
+                TabStop = false;
+                BackColor = Color.White;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            }
+
+            public void UpdateState(PitStopDockEdge edge, bool pinned)
+            {
+                _edge = edge;
+                _pinned = pinned;
+                Invalidate();
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { _hovered = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnClick(EventArgs e) { base.OnClick(e); _onClick?.Invoke(); }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                bool activePin = _edge != PitStopDockEdge.None && _pinned;
+                Color bg = activePin
+                    ? Color.FromArgb(239, 246, 255)
+                    : (_hovered ? Color.FromArgb(241, 245, 249) : Color.White);
+                using (var bgBrush = new SolidBrush(bg))
+                    g.FillRectangle(bgBrush, ClientRectangle);
+                if (activePin)
+                {
+                    using (var border = new Pen(Color.FromArgb(147, 197, 253), 1f))
+                        g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                }
+
+                // 矢量图钉图标：未钉住为斜向灰色线条，已钉住为竖直蓝色实心
+                Color fg = activePin ? Color.FromArgb(29, 78, 216)
+                    : (_edge != PitStopDockEdge.None ? Color.FromArgb(22, 119, 255) : Color.FromArgb(100, 116, 139));
+                float cx = Width * 0.5f;
+                float cy = Height * 0.5f;
+                var saved = g.Save();
+                g.TranslateTransform(cx, cy);
+                if (!activePin)
+                    g.RotateTransform(32f);
+
+                using (var pen = new Pen(fg, 1.35f))
+                using (var brush = new SolidBrush(fg))
+                {
+                    if (activePin)
+                    {
+                        g.FillRectangle(brush, -3.5f, -5.5f, 7f, 2f);
+                        g.FillRectangle(brush, -2.5f, -3.5f, 5f, 4f);
+                        g.FillRectangle(brush, -4.5f, 0.5f, 9f, 1.8f);
+                    }
+                    else
+                    {
+                        g.DrawLine(pen, -3f, -5.5f, 3f, -5.5f);
+                        g.DrawLine(pen, -2f, -5.5f, -2.5f, 0.5f);
+                        g.DrawLine(pen, 2f, -5.5f, 2.5f, 0.5f);
+                        g.DrawLine(pen, -4.5f, 0.5f, 4.5f, 0.5f);
+                    }
+                    g.DrawLine(pen, 0f, 2f, 0f, 6.5f);
+                }
+                g.Restore(saved);
             }
         }
     }

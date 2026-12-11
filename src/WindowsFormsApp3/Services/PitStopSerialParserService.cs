@@ -1902,8 +1902,30 @@ namespace WindowsFormsApp3.Services
 
         private static string NormalizeWidth(string text)
         {
-            return new string(text.Select(value =>
-                value >= '！' && value <= '～' ? (char)(value - 0xFEE0) : value == '　' ? ' ' : value).ToArray());
+            if (string.IsNullOrEmpty(text))
+                return text;
+
+            var chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char value = chars[i];
+                if (value >= '！' && value <= '～')
+                {
+                    chars[i] = (char)(value - 0xFEE0);
+                }
+                else if (value == '　')
+                {
+                    chars[i] = ' ';
+                }
+                else if (value >= '\u2F00' && value <= '\u2FD5')
+                {
+                    // 思源黑体/Noto 等 CJK 字体常将「一/二/寸」等映射为康熙部首码位（如 U+2F00），按同长度归一化以保持切片索引一致。
+                    string normalizedChar = value.ToString().Normalize(NormalizationForm.FormKC);
+                    if (normalizedChar.Length == 1)
+                        chars[i] = normalizedChar[0];
+                }
+            }
+            return new string(chars);
         }
     }
 }

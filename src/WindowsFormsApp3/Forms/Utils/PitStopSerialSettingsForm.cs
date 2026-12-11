@@ -3,12 +3,13 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 using WindowsFormsApp3.Models;
+using WindowsFormsApp3.Services;
 
 namespace WindowsFormsApp3.Forms.Utils
 {
     internal sealed class PitStopSerialSettingsForm : Form
     {
-        private readonly AntdUI.Input _directory;
+        private readonly AntdUI.Input _backupDirectory;
         private readonly AntdUI.Input _width;
         private readonly AntdUI.Input _variable;
         private readonly AntdUI.Input _action;
@@ -20,7 +21,7 @@ namespace WindowsFormsApp3.Forms.Utils
         private readonly AntdUI.Checkbox _autoFillPreflight;
         private readonly AntdUI.Checkbox _includeDetectedPrefix;
 
-        public PitStopSerialSettingsForm(PitStopSerialOptions options)
+        public PitStopSerialSettingsForm(PitStopSerialOptions options, params string[] activeProtectedPaths)
         {
             Text = "PitStop 流水号助手设置";
             StartPosition = FormStartPosition.CenterParent;
@@ -55,7 +56,7 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             var subTitleLabel = new Label
             {
-                Text = "管理自动化偏好、PitStop 动作预设与兜底识别参数",
+                Text = "管理自动化偏好、PitStop 动作预设与备份/识别参数",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 Bounds = new Rectangle(18, 31, 460, 18)
@@ -125,50 +126,74 @@ namespace WindowsFormsApp3.Forms.Utils
             presetCard.Controls.Add(presetFields);
             body.Controls.Add(presetCard);
 
-            // 卡片 3：识别规则与兜底目录
-            var advancedCard = CreateCard(cardWidth, 148);
-            advancedCard.Controls.Add(CreateCardHeading("识别规则与兜底目录", 14, 10));
+            // 卡片 3：原稿备份目录与识别规则
+            var advancedCard = CreateCard(cardWidth, 174);
+            advancedCard.Controls.Add(CreateCardHeading("原稿备份目录与识别规则", 14, 10));
             advancedCard.Controls.Add(new Label
             {
-                Text = "Acrobat 联动失败时预选 PDF 的工作目录",
+                Text = "「读当前页」原稿备份及标色工作副本目录（留空使用系统默认缓存）",
                 Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(71, 85, 105),
-                Bounds = new Rectangle(14, 34, 420, 18)
+                Bounds = new Rectangle(14, 34, 480, 18)
             });
-            _directory = new AntdUI.Input
+            _backupDirectory = new AntdUI.Input
             {
-                Name = "PitStopWorkDirectory",
-                Text = options.WorkDirectory ?? "",
-                PlaceholderText = "留空则每次手动定位文件夹",
-                Bounds = new Rectangle(14, 54, cardWidth - 114, 32)
+                Name = "PitStopBackupDirectory",
+                Text = options.BackupDirectory ?? "",
+                PlaceholderText = PitStopBackupService.DefaultBackupDirectory,
+                Bounds = new Rectangle(14, 54, cardWidth - 240, 32)
             };
             var browseButton = new AntdUI.Button
             {
-                Name = "PitStopBrowseDirectory",
+                Name = "PitStopBrowseBackupDirectory",
                 Text = "浏览…",
-                Bounds = new Rectangle(cardWidth - 92, 54, 78, 32)
+                Bounds = new Rectangle(cardWidth - 220, 54, 68, 32)
             };
-            advancedCard.Controls.AddRange(new Control[] { _directory, browseButton });
+            var openBackupButton = new AntdUI.Button
+            {
+                Name = "PitStopOpenBackupDirectory",
+                Text = "打开",
+                Bounds = new Rectangle(cardWidth - 146, 54, 62, 32)
+            };
+            var cleanBackupButton = new AntdUI.Button
+            {
+                Name = "PitStopCleanBackupDirectory",
+                Text = "清理",
+                Bounds = new Rectangle(cardWidth - 78, 54, 64, 32)
+            };
+            var backupStatusLabel = new Label
+            {
+                Name = "PitStopBackupStatus",
+                Text = "",
+                Font = new Font("Microsoft YaHei UI", 7.8f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Bounds = new Rectangle(14, 90, cardWidth - 28, 18),
+                AutoEllipsis = true
+            };
+            advancedCard.Controls.AddRange(new Control[]
+            {
+                _backupDirectory, browseButton, openBackupButton, cleanBackupButton, backupStatusLabel
+            });
 
             advancedCard.Controls.Add(new Label
             {
                 Text = "默认递增位数（3～6）",
                 Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(71, 85, 105),
-                Bounds = new Rectangle(14, 94, 146, 18)
+                Bounds = new Rectangle(14, 118, 146, 18)
             });
             _width = new AntdUI.Input
             {
                 Name = "PitStopTailWidth",
                 Text = options.TailWidth.ToString(),
-                Bounds = new Rectangle(14, 113, 130, 30)
+                Bounds = new Rectangle(14, 137, 130, 30)
             };
             _smartDiff = new AntdUI.Checkbox
             {
                 Text = "优先按起止号差异判断计数段（SmartDiff）",
                 Checked = options.SmartDiff,
                 Font = new Font("Microsoft YaHei UI", 8.8f),
-                Bounds = new Rectangle(162, 115, cardWidth - 176, 26)
+                Bounds = new Rectangle(162, 139, cardWidth - 176, 26)
             };
             advancedCard.Controls.AddRange(new Control[] { _width, _smartDiff });
             body.Controls.Add(advancedCard);
@@ -257,16 +282,50 @@ namespace WindowsFormsApp3.Forms.Utils
                 ResizeToFit();
             };
 
+            void UpdateBackupStatus(string prefixNotice = null)
+            {
+                string resolved = PitStopBackupService.ResolveBackupDirectory(_backupDirectory.Text);
+                int count = PitStopBackupService.CountBackupPdfFiles(resolved);
+                string countNote = count > 0
+                    ? $"当前共有 {count} 个备份/副本 PDF（超 24 小时或送监控后自动清理）"
+                    : "当前目录暂无残留 PDF（超 24 小时或送监控后自动清理）";
+                backupStatusLabel.Text = string.IsNullOrEmpty(prefixNotice)
+                    ? $"{countNote} · {resolved}"
+                    : $"{prefixNotice} · {countNote}";
+            }
+
             browseButton.Click += (_, _) =>
             {
+                string current = PitStopBackupService.ResolveBackupDirectory(_backupDirectory.Text);
                 using var dialog = new FolderBrowserDialog
                 {
-                    Description = "选择联动失败时预选 PDF 的工作目录",
-                    SelectedPath = Directory.Exists(_directory.Text.Trim()) ? _directory.Text.Trim() : ""
+                    Description = "选择「读当前页」时存放原稿备份与工作副本的目录",
+                    SelectedPath = Directory.Exists(current) ? current : ""
                 };
                 if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
-                    _directory.Text = dialog.SelectedPath;
+                {
+                    _backupDirectory.Text = dialog.SelectedPath;
+                    UpdateBackupStatus();
+                }
             };
+
+            openBackupButton.Click += (_, _) =>
+            {
+                if (!PitStopBackupService.OpenBackupDirectory(_backupDirectory.Text, out string err))
+                    errorLabel.Text = err;
+            };
+
+            cleanBackupButton.Click += (_, _) =>
+            {
+                var (deleted, skipped) = PitStopBackupService.CleanupBackupsNow(
+                    _backupDirectory.Text, activeProtectedPaths);
+                string summary = deleted > 0
+                    ? $"已清理 {deleted} 个冗余文件" + (skipped > 0 ? $"（跳过 {skipped} 个使用中文件）" : "")
+                    : (skipped > 0 ? $"已跳过 {skipped} 个当前使用中文件" : "没有需要清理的冗余文件");
+                UpdateBackupStatus(summary);
+            };
+
+            _backupDirectory.TextChanged += (_, _) => errorLabel.Text = "";
 
             save.Click += (_, _) =>
             {
@@ -276,35 +335,39 @@ namespace WindowsFormsApp3.Forms.Utils
                     _width.Focus();
                     return;
                 }
+                string rawDir = _backupDirectory.Text.Trim();
+                if (!string.IsNullOrEmpty(rawDir) && rawDir.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+                {
+                    errorLabel.Text = "备份目录路径包含非法字符，请重新选择或留空使用默认路径。";
+                    _backupDirectory.Focus();
+                    return;
+                }
                 DialogResult = DialogResult.OK;
             };
 
             UpdatePresetSummary();
+            UpdateBackupStatus();
             ResizeToFit();
         }
 
         public PitStopSerialOptions ReadOptions(PitStopSerialOptions previous)
         {
+            var result = (previous ?? new PitStopSerialOptions()).Clone();
             int tailWidth = int.TryParse(_width.Text, out int parsed) && parsed >= 3 && parsed <= 6
                 ? parsed
-                : (previous.TailWidth >= 3 && previous.TailWidth <= 6 ? previous.TailWidth : 4);
-            return new PitStopSerialOptions
-            {
-                Enabled = previous.Enabled,
-                Left = previous.Left,
-                Top = previous.Top,
-                TailWidth = tailWidth,
-                WorkDirectory = _directory.Text.Trim(),
-                Variable = _variable.Text,
-                ActionName = _action.Text.Trim(),
-                PitStopVersion = _version.Text.Trim(),
-                TargetField = _field.Text.Trim(),
-                ActionVerified = _verified.Checked && HasCompletePreset,
-                AutoCopy = _autoCopy.Checked,
-                AutoFillPreflight = _autoFillPreflight.Checked,
-                SmartDiff = _smartDiff.Checked,
-                IncludeDetectedPrefix = _includeDetectedPrefix.Checked
-            };
+                : (result.TailWidth >= 3 && result.TailWidth <= 6 ? result.TailWidth : 4);
+            result.TailWidth = tailWidth;
+            result.BackupDirectory = _backupDirectory.Text.Trim();
+            result.Variable = _variable.Text;
+            result.ActionName = _action.Text.Trim();
+            result.PitStopVersion = _version.Text.Trim();
+            result.TargetField = _field.Text.Trim();
+            result.ActionVerified = _verified.Checked && HasCompletePreset;
+            result.AutoCopy = _autoCopy.Checked;
+            result.AutoFillPreflight = _autoFillPreflight.Checked;
+            result.SmartDiff = _smartDiff.Checked;
+            result.IncludeDetectedPrefix = _includeDetectedPrefix.Checked;
+            return result;
         }
 
         private bool HasCompletePreset => !string.IsNullOrWhiteSpace(_action.Text) &&

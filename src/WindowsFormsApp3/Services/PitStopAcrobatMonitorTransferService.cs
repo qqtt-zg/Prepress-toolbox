@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -78,7 +79,7 @@ namespace WindowsFormsApp3.Services
                     return false;
 
                 dynamic app = appObj;
-                if (TryFindOpenAvDoc(appObj, filePath, out existingAvDoc, out existingPdDoc))
+                if (TryFindOpenAvDoc(appObj, filePath, out existingAvDoc, out existingPdDoc, allowFileNameFallback: false, out _))
                 {
                     try
                     {
@@ -147,7 +148,9 @@ namespace WindowsFormsApp3.Services
                         appObj = TryAttachRunningAcrobatApp();
                         if (appObj == null)
                             return null;
-                        return TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj);
+                        if (TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out bool hasUnverifiedSameFileName))
+                            return true;
+                        return hasUnverifiedSameFileName ? (bool?)null : false;
                     }
                     catch
                     {
@@ -225,7 +228,7 @@ namespace WindowsFormsApp3.Services
                     };
                 }
 
-                if (!TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj))
+                if (!TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _))
                 {
                     if (IsFileWriteLocked(filePath))
                     {
@@ -325,16 +328,27 @@ namespace WindowsFormsApp3.Services
         }
 
         /// <summary>
-        /// 通过 Acrobat COM 精确关闭指定路径的文档标签页（不提示再次保存），并等待文件句柄释放。
+        /// 通过 Acrobat COM 精确关闭指定路径的文档标签页并等待文件句柄释放。
+        /// 默认启用未保存保护（若文档仍有未保存修改或无法确认保存状态，则拒绝静默强关）。
+        /// </summary>
+        public static Task<AcrobatDocActionResult> CloseInAcrobatAndWaitUnlockAsync(
+            string filePath,
+            CancellationToken cancellationToken = default) =>
+            CloseInAcrobatAndWaitUnlockAsync(filePath, cancellationToken, discardUnsavedChanges: false);
+
+        /// <summary>
+        /// 通过 Acrobat COM 精确关闭指定路径的文档标签页并等待文件句柄释放。
+        /// 仅在明确要放弃修改（如恢复原始备份）时将 <paramref name="discardUnsavedChanges"/> 设为 true。
         /// </summary>
         public static async Task<AcrobatDocActionResult> CloseInAcrobatAndWaitUnlockAsync(
             string filePath,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken,
+            bool discardUnsavedChanges)
         {
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
-            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath), timeoutMs: 10000,
+            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath, discardUnsavedChanges), timeoutMs: 10000,
                     timedOutFallback: new AcrobatDocActionResult
                     {
                         Success = false,
@@ -367,7 +381,13 @@ namespace WindowsFormsApp3.Services
             };
         }
 
-        private static AcrobatDocActionResult CloseInAcrobatOnSta(string filePath)
+        internal static bool ShouldBlockCloseForUnsavedState(
+            bool discardUnsavedChanges,
+            bool canReadNeedsSave,
+            bool needsSave) =>
+            !discardUnsavedChanges && (!canReadNeedsSave || needsSave);
+
+        private static AcrobatDocActionResult CloseInAcrobatOnSta(string filePath, bool discardUnsavedChanges)
         {
             if (!IsAcrobatProcessRunning())
             {
@@ -381,10 +401,22 @@ namespace WindowsFormsApp3.Services
             try
             {
                 appObj = TryAttachRunningAcrobatApp();
-                if (appObj != null && TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj))
+                if (appObj != null && TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _))
                 {
                     wasOpen = true;
-                    // 先释放 PDDoc 引用，再调用 AVDoc.Close(1)（1=不弹保存提示，因前一步已保存完毕）
+                    // 非明确放弃修改的场景，关页前必须确认文档已保存，严禁通过 AVDoc.Close(1) 静默丢弃未保存改动。
+                    bool canReadNeedsSave = TryReadNeedsSave(pdDocObj, out bool needsSave);
+                    if (ShouldBlockCloseForUnsavedState(discardUnsavedChanges, canReadNeedsSave, needsSave))
+                    {
+                        return new AcrobatDocActionResult
+                        {
+                            Success = false,
+                            DocumentWasOpen = true,
+                            Message = "Acrobat 中的当前文档仍有未保存的修改（或无法确认保存状态），已停止自动关闭。请先在 Acrobat 中按 Ctrl+S 保存后重试。"
+                        };
+                    }
+
+                    // 先释放 PDDoc 引用，再调用 AVDoc.Close(1)（已确认无需保存，或调用方明确允许放弃修改）
                     ReleaseComQuietly(pdDocObj);
                     pdDocObj = null;
 
@@ -816,10 +848,66 @@ namespace WindowsFormsApp3.Services
             return TryReadNeedsSave(pdDocObj, out bool finalDirty) && !finalDirty;
         }
 
-        private static bool TryFindOpenAvDoc(object appObj, string targetPath, out object matchedAvDoc, out object matchedPdDoc)
+        /// <summary>
+        /// 从已打开的 Acrobat 文档列表中定位与 <paramref name="targetPath"/> 匹配的文档索引。
+        /// 只要已读出完整路径且与目标路径不一致（例如另一目录的同名稿），绝不进入文件名兜底匹配。
+        /// </summary>
+        internal static int SelectMatchingOpenDocumentIndex(
+            IReadOnlyList<(string FullPath, string FileName)> openDocuments,
+            string targetPath,
+            bool allowFileNameFallback,
+            out bool hasUnverifiedSameFileName)
+        {
+            hasUnverifiedSameFileName = false;
+            if (openDocuments == null || openDocuments.Count == 0 || string.IsNullOrWhiteSpace(targetPath))
+                return -1;
+
+            string normalizedTarget = NormalizeFullPath(targetPath);
+            string targetFileName = Path.GetFileName(targetPath);
+            int fallbackIndex = -1;
+            int unknownPathFileNameMatches = 0;
+
+            for (int i = 0; i < openDocuments.Count; i++)
+            {
+                string docFullPath = NormalizeFullPath(openDocuments[i].FullPath);
+                if (!string.IsNullOrEmpty(docFullPath))
+                {
+                    if (string.Equals(docFullPath, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                        return i;
+
+                    // 已明确知道该标签页属于另一个路径，绝不参与按文件名兜底匹配，防止误选别处同名稿。
+                    continue;
+                }
+
+                string openName = openDocuments[i].FileName;
+                if (!string.IsNullOrEmpty(openName) &&
+                    !string.IsNullOrEmpty(targetFileName) &&
+                    string.Equals(openName, targetFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasUnverifiedSameFileName = true;
+                    unknownPathFileNameMatches++;
+                    if (unknownPathFileNameMatches == 1)
+                        fallbackIndex = i;
+                }
+            }
+
+            if (allowFileNameFallback && unknownPathFileNameMatches == 1)
+                return fallbackIndex;
+
+            return -1;
+        }
+
+        private static bool TryFindOpenAvDoc(
+            object appObj,
+            string targetPath,
+            out object matchedAvDoc,
+            out object matchedPdDoc,
+            bool allowFileNameFallback,
+            out bool hasUnverifiedSameFileName)
         {
             matchedAvDoc = null;
             matchedPdDoc = null;
+            hasUnverifiedSameFileName = false;
 
             dynamic app = appObj;
             int count = 0;
@@ -832,97 +920,84 @@ namespace WindowsFormsApp3.Services
                 return false;
             }
 
-            string normalizedTarget = NormalizeFullPath(targetPath);
-            string targetFileName = Path.GetFileName(targetPath);
-
-            object fallbackAvDoc = null;
-            object fallbackPdDoc = null;
-            int fileNameMatches = 0;
-
-            for (int i = 0; i < count; i++)
+            var openDocInfos = new List<(string FullPath, string FileName)>(count);
+            var openAvDocs = new List<object>(count);
+            var openPdDocs = new List<object>(count);
+            try
             {
-                object avDocObj = null;
-                object pdDocObj = null;
-                object jsObj = null;
-                try
+                for (int i = 0; i < count; i++)
                 {
-                    avDocObj = app.GetAVDoc(i);
-                    if (avDocObj == null)
-                        continue;
-
-                    dynamic avDoc = avDocObj;
-                    pdDocObj = avDoc.GetPDDoc();
-                    if (pdDocObj == null)
-                    {
-                        ReleaseComQuietly(avDocObj);
-                        continue;
-                    }
-
-                    dynamic pdDoc = pdDocObj;
-                    string fullPath = null;
+                    object avDocObj = null;
+                    object pdDocObj = null;
+                    object jsObj = null;
                     try
                     {
-                        jsObj = pdDoc.GetJSObject();
-                        if (jsObj != null)
+                        avDocObj = app.GetAVDoc(i);
+                        if (avDocObj == null)
+                            continue;
+
+                        dynamic avDoc = avDocObj;
+                        pdDocObj = avDoc.GetPDDoc();
+                        if (pdDocObj == null)
                         {
-                            string jsPath = Convert.ToString(((dynamic)jsObj).path);
-                            fullPath = NormalizeFullPath(NormalizeAcrobatJsPath(jsPath));
+                            ReleaseComQuietly(avDocObj);
+                            continue;
                         }
+
+                        dynamic pdDoc = pdDocObj;
+                        string fullPath = null;
+                        try
+                        {
+                            jsObj = pdDoc.GetJSObject();
+                            if (jsObj != null)
+                            {
+                                string jsPath = Convert.ToString(((dynamic)jsObj).path);
+                                fullPath = NormalizeFullPath(NormalizeAcrobatJsPath(jsPath));
+                            }
+                        }
+                        catch
+                        {
+                            // 某些受保护文档可能无法读 JSObject，此时 fullPath 保持 null，交由调用方决定是否允许兜底
+                        }
+                        finally
+                        {
+                            ReleaseComQuietly(jsObj);
+                        }
+
+                        string openName = null;
+                        try { openName = Convert.ToString(pdDoc.GetFileName()); } catch { }
+
+                        openDocInfos.Add((fullPath, openName));
+                        openAvDocs.Add(avDocObj);
+                        openPdDocs.Add(pdDocObj);
                     }
                     catch
                     {
-                        // 某些受保护文档可能无法读 JSObject，继续按文件名兜底匹配
+                        ReleaseComQuietly(pdDocObj);
+                        ReleaseComQuietly(avDocObj);
                     }
-                    finally
-                    {
-                        ReleaseComQuietly(jsObj);
-                    }
-
-                    if (!string.IsNullOrEmpty(fullPath) &&
-                        string.Equals(fullPath, normalizedTarget, StringComparison.OrdinalIgnoreCase))
-                    {
-                        ReleaseComQuietly(fallbackPdDoc);
-                        ReleaseComQuietly(fallbackAvDoc);
-                        matchedAvDoc = avDocObj;
-                        matchedPdDoc = pdDocObj;
-                        return true;
-                    }
-
-                    string openName = null;
-                    try { openName = Convert.ToString(pdDoc.GetFileName()); } catch { }
-                    if (!string.IsNullOrEmpty(openName) &&
-                        string.Equals(openName, targetFileName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        fileNameMatches++;
-                        if (fileNameMatches == 1)
-                        {
-                            fallbackAvDoc = avDocObj;
-                            fallbackPdDoc = pdDocObj;
-                            continue;
-                        }
-                    }
-
-                    ReleaseComQuietly(pdDocObj);
-                    ReleaseComQuietly(avDocObj);
                 }
-                catch
+
+                int matchedIndex = SelectMatchingOpenDocumentIndex(
+                    openDocInfos, targetPath, allowFileNameFallback, out hasUnverifiedSameFileName);
+                if (matchedIndex >= 0)
                 {
-                    ReleaseComQuietly(pdDocObj);
-                    ReleaseComQuietly(avDocObj);
+                    matchedAvDoc = openAvDocs[matchedIndex];
+                    matchedPdDoc = openPdDocs[matchedIndex];
+                    openAvDocs[matchedIndex] = null;
+                    openPdDocs[matchedIndex] = null;
+                    return true;
                 }
-            }
 
-            // 仅当 Acrobat 中只有一个同名文件时使用文件名兜底，避免多个同名文件误关
-            if (fileNameMatches == 1 && fallbackAvDoc != null && fallbackPdDoc != null)
+                return false;
+            }
+            finally
             {
-                matchedAvDoc = fallbackAvDoc;
-                matchedPdDoc = fallbackPdDoc;
-                return true;
+                for (int i = 0; i < openPdDocs.Count; i++)
+                    ReleaseComQuietly(openPdDocs[i]);
+                for (int i = 0; i < openAvDocs.Count; i++)
+                    ReleaseComQuietly(openAvDocs[i]);
             }
-
-            ReleaseComQuietly(fallbackPdDoc);
-            ReleaseComQuietly(fallbackAvDoc);
-            return false;
         }
 
         private static async Task<bool> WaitForFileUnlockedAsync(string path, TimeSpan timeout, CancellationToken token)
