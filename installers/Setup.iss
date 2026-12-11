@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.33
-AppVerName=大诚重命名工具 v2.8.33
+AppVersion=2.8.34
+AppVerName=大诚重命名工具 v2.8.34
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.33 更新内容：1）PDF拆分中的合并PDF列表全部列名支持点击升降序排列，点击顺序可恢复初始顺序；2）未识别成品尺寸支持单击下拉选用已识别尺寸（含多选批量设置）或双击手填（如 45*45）；3）采用方案 B 在输出栏新增「合为一个 PDF / 按成品尺寸分别合并」切换与分组预览，分别生成各自带有独立拆分账本的 PDF 文件。
+AppComments=V2.8.34 更新内容：修复 PDF拆分 -> 合并PDF「原文件名」列及「按名称」排序逻辑，改用 Windows 资源管理器同款自然数字与拼音排序接口（StrCmpLogicalW），消除 10 排在 2 前面、后缀点号顺序不一致的问题。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.33_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.34_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

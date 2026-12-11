@@ -230,6 +230,40 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [Fact]
+        public void SortMergeItems_FileNameMatchesWindowsExplorerNaturalOrder()
+        {
+            var items = new[]
+            {
+                "690-10.pdf",
+                "690-2.pdf",
+                "690-100.pdf",
+                "铭牌 10.pdf",
+                "铭牌.pdf",
+                "铭牌 2.pdf",
+                "AB10.pdf",
+                "ab2.pdf"
+            }.Select(name => new PdfMergeFileItem { FileName = name }).ToList();
+
+            var asc = PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.FileName, true)
+                .Select(x => x.FileName).ToArray();
+            Assert.Equal(new[]
+            {
+                "690-2.pdf",
+                "690-10.pdf",
+                "690-100.pdf",
+                "ab2.pdf",
+                "AB10.pdf",
+                "铭牌.pdf",
+                "铭牌 2.pdf",
+                "铭牌 10.pdf"
+            }, asc);
+
+            var desc = PdfSplitService.SortMergeItems(items, PdfMergeSortColumn.FileName, false)
+                .Select(x => x.FileName).ToArray();
+            Assert.Equal(asc.Reverse().ToArray(), desc);
+        }
+
+        [Fact]
         public void TryParseFinishedSizeInput_SupportsCommonPrintFormatsUnitsAndClear()
         {
             Assert.True(PdfSplitService.TryParseFinishedSizeInput("45*45", out SizeF? s1));

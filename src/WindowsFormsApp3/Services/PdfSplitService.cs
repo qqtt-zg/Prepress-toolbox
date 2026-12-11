@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using iText.Kernel.Pdf;
@@ -539,6 +540,28 @@ namespace WindowsFormsApp3.Services
             return null;
         }
 
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int StrCmpLogicalW(string psz1, string psz2);
+
+        /// <summary>
+        /// 与 Windows 资源管理器一致的文件名排序（自然数字顺序 + 系统区域拼音/符号顺序，先比较去扩展名后的主文件名，再比较完整文件名）
+        /// </summary>
+        public static int CompareExplorerFileName(string fileNameA, string fileNameB)
+        {
+            string a = fileNameA ?? string.Empty;
+            string b = fileNameB ?? string.Empty;
+            if (string.Equals(a, b, StringComparison.Ordinal))
+                return 0;
+
+            string baseA = Path.GetFileNameWithoutExtension(a);
+            string baseB = Path.GetFileNameWithoutExtension(b);
+            int cmp = StrCmpLogicalW(baseA, baseB);
+            if (cmp != 0)
+                return Math.Sign(cmp);
+
+            return Math.Sign(StrCmpLogicalW(a, b));
+        }
+
         /// <summary>
         /// 按内容成品尺寸排序待合并文件列表
         /// 已识别的排在前面（按宽 → 高 → 文件名），未识别的统一排在末尾
@@ -559,7 +582,7 @@ namespace WindowsFormsApp3.Services
                 if (hasA && !hasB) return -1;
                 if (!hasA && hasB) return 1;
                 if (!hasA && !hasB)
-                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                    return CompareExplorerFileName(a.FileName, b.FileName);
 
                 // 按宽比较（保留 0.1mm 容差，避免浮点微差拆散同尺寸组）
                 double diffW = a.FinishedSize.Value.Width - b.FinishedSize.Value.Width;
@@ -570,7 +593,7 @@ namespace WindowsFormsApp3.Services
                 if (Math.Abs(diffH) > 0.1)
                     return (diffH < 0 ? -1 : 1) * dir;
 
-                return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                return CompareExplorerFileName(a.FileName, b.FileName);
             });
 
             return list;
@@ -599,7 +622,7 @@ namespace WindowsFormsApp3.Services
             {
                 if (column == PdfMergeSortColumn.FileName)
                 {
-                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName) * dir;
+                    return CompareExplorerFileName(a.FileName, b.FileName) * dir;
                 }
 
                 if (column == PdfMergeSortColumn.PageCount)
@@ -607,7 +630,7 @@ namespace WindowsFormsApp3.Services
                     int cmp = a.PageCount.CompareTo(b.PageCount);
                     if (cmp != 0)
                         return cmp * dir;
-                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                    return CompareExplorerFileName(a.FileName, b.FileName);
                 }
 
                 if (column == PdfMergeSortColumn.PageSize)
@@ -625,7 +648,7 @@ namespace WindowsFormsApp3.Services
                         if (Math.Abs(dh) > 0.1)
                             return (dh < 0 ? -1 : 1) * dir;
                     }
-                    return StringComparer.CurrentCultureIgnoreCase.Compare(a.FileName, b.FileName);
+                    return CompareExplorerFileName(a.FileName, b.FileName);
                 }
 
                 return 0;
