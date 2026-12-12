@@ -50,10 +50,12 @@ namespace WindowsFormsApp3.Forms.Panels
         private readonly List<PdfMergeFileItem> _mergeItems = new List<PdfMergeFileItem>();
         private int _nextMergeOrderIndex;
         private bool _isFinishedSizeColumnActive;
-        private PdfMergeSortColumn _mergeSortColumn = PdfMergeSortColumn.None;
+        private PdfMergeSortColumn _mergeSortColumn = PdfMergeSortColumn.FileName;
         private bool _mergeSortAscending = true;
         private bool _mergeBySizeMode;
+        private bool _isMergeOutputDirCustom;
         private string _lastMergedPdfPath;
+        private PdfMergeResult _lastMergedSingleResult;
         private readonly List<PdfMergeBySizeGroupResult> _lastMergedGroupResults = new List<PdfMergeBySizeGroupResult>();
         private CancellationTokenSource _mergeCts;
         private bool _isMergeBusy;
@@ -62,8 +64,10 @@ namespace WindowsFormsApp3.Forms.Panels
 
         // 拆分视图状态
         private string _currentPdfPath;
+        private int? _currentSourcePageCount;
         private List<PageRangeInfo> _currentPageRanges;
         private CancellationTokenSource _splitCts;
+        private CancellationTokenSource _splitLoadCts;
         private bool _isRecalculating;
         private bool _isUpdatingRenameInputs;
 
@@ -74,6 +78,7 @@ namespace WindowsFormsApp3.Forms.Panels
             InitializeDragDrop();
             InitializeMergeGridEventsAndMenu();
             InitializeSplitGridEventsAndMenu();
+            UpdateMergeSortHeaders();
             UpdateMergeOutputModeUi();
             SwitchMode(PanelMode.Merge);
         }
@@ -127,11 +132,19 @@ namespace WindowsFormsApp3.Forms.Panels
             _currentMode = mode;
             bool isMerge = mode == PanelMode.Merge;
 
-            _mergePagePanel.Visible = isMerge;
-            _splitPagePanel.Visible = !isMerge;
+            SuspendLayout();
+            try
+            {
+                _mergePagePanel.Visible = isMerge;
+                _splitPagePanel.Visible = !isMerge;
 
-            ApplySegmentTabStyle(_btnModeMerge, isMerge);
-            ApplySegmentTabStyle(_btnModeSplit, !isMerge);
+                ApplySegmentTabStyle(_btnModeMerge, isMerge);
+                ApplySegmentTabStyle(_btnModeSplit, !isMerge);
+            }
+            finally
+            {
+                ResumeLayout(true);
+            }
         }
 
         private static void ApplySegmentTabStyle(AntdUI.Button btn, bool active)
@@ -313,7 +326,9 @@ namespace WindowsFormsApp3.Forms.Panels
         {
             EnsureServices();
 
+            bool wasEmpty = _mergeItems.Count == 0;
             int addedCount = 0;
+            string latestAddedDir = null;
             foreach (string path in pdfPaths)
             {
                 if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
@@ -324,6 +339,7 @@ namespace WindowsFormsApp3.Forms.Panels
                 {
                     item.InitialOrderIndex = ++_nextMergeOrderIndex;
                     _mergeItems.Add(item);
+                    latestAddedDir = Path.GetDirectoryName(item.FilePath);
                     addedCount++;
                 }
             }
@@ -334,25 +350,39 @@ namespace WindowsFormsApp3.Forms.Panels
                 return;
             }
 
-            // 首次添加时自动设置默认保存目录和默认合并文件名
-            if (string.IsNullOrWhiteSpace(_txtMergeOutputDir.Text) && _mergeItems.Count > 0)
+            // 未通过「更改」手动固定保存目录时，始终跟随最新添加的 PDF 所在目录，避免连续合并沿用上一批旧路径
+            if (!_isMergeOutputDirCustom && !string.IsNullOrWhiteSpace(latestAddedDir))
             {
-                _txtMergeOutputDir.Text = Path.GetDirectoryName(_mergeItems[0].FilePath) ?? string.Empty;
+                _txtMergeOutputDir.Text = latestAddedDir;
             }
             if (string.IsNullOrWhiteSpace(_txtMergeOutputName.Text))
             {
                 _txtMergeOutputName.Text = $"合批待处理_{DateTime.Now:HHmm}.pdf";
             }
 
-            _mergeSortColumn = PdfMergeSortColumn.None;
-            _mergeSortAscending = true;
+            if (wasEmpty)
+            {
+                _mergeSortColumn = PdfMergeSortColumn.FileName;
+                _mergeSortAscending = true;
+            }
+
+            if (_mergeSortColumn != PdfMergeSortColumn.None)
+            {
+                var sorted = PdfSplitService.SortMergeItems(_mergeItems, _mergeSortColumn, _mergeSortAscending);
+                _mergeItems.Clear();
+                _mergeItems.AddRange(sorted);
+            }
+
             _mergeResultBanner.Visible = false;
+            _lastMergedSingleResult = null;
             _lastMergedGroupResults.Clear();
             UpdateMergeSortHeaders();
             RefreshMergeGrid();
             UpdateMergeOutputModeUi();
 
-            _lblMergeStatus.Text = $"已添加 {addedCount} 个 PDF（共 {_mergeItems.Count} 个文件），可点击任意列名排序、直接合并或点「识别成品尺寸」";
+            _lblMergeStatus.Text = _mergeSortColumn == PdfMergeSortColumn.FileName
+                ? $"已添加 {addedCount} 个 PDF（共 {_mergeItems.Count} 个文件，已按资源管理器文件名顺序排列），可直接合并或点「识别成品尺寸」"
+                : $"已添加 {addedCount} 个 PDF（共 {_mergeItems.Count} 个文件），可点击任意列名排序、直接合并或点「识别成品尺寸」";
             _lblMergeStatus.ForeColor = Color.FromArgb(0, 120, 215);
         }
 
@@ -665,6 +695,16 @@ namespace WindowsFormsApp3.Forms.Panels
             if (_mergeItems.Count == 0)
             {
                 ResetFinishedSizeColumnState();
+                if (!_isMergeOutputDirCustom)
+                    _txtMergeOutputDir.Text = string.Empty;
+            }
+            else if (!_isMergeOutputDirCustom)
+            {
+                string currentDir = _txtMergeOutputDir.Text?.Trim();
+                bool currentStillPresent = !string.IsNullOrEmpty(currentDir) && _mergeItems.Any(x =>
+                    string.Equals(Path.GetDirectoryName(x.FilePath), currentDir, StringComparison.OrdinalIgnoreCase));
+                if (!currentStillPresent)
+                    _txtMergeOutputDir.Text = Path.GetDirectoryName(_mergeItems[_mergeItems.Count - 1].FilePath) ?? string.Empty;
             }
 
             RefreshMergeGrid();
@@ -679,7 +719,10 @@ namespace WindowsFormsApp3.Forms.Panels
             _mergeItems.Clear();
             _nextMergeOrderIndex = 0;
             _mergeResultBanner.Visible = false;
+            _lastMergedSingleResult = null;
             _lastMergedGroupResults.Clear();
+            if (!_isMergeOutputDirCustom)
+                _txtMergeOutputDir.Text = string.Empty;
             ResetFinishedSizeColumnState();
             RefreshMergeGrid();
             UpdateMergeOutputModeUi();
@@ -691,7 +734,7 @@ namespace WindowsFormsApp3.Forms.Panels
         private void ResetFinishedSizeColumnState()
         {
             _isFinishedSizeColumnActive = false;
-            _mergeSortColumn = PdfMergeSortColumn.None;
+            _mergeSortColumn = PdfMergeSortColumn.FileName;
             _mergeSortAscending = true;
             _mergeBySizeMode = false;
             ColumnMergeFinishedSize.Visible = false;
@@ -717,6 +760,7 @@ namespace WindowsFormsApp3.Forms.Panels
 
                 if (dialog.ShowDialog() == DialogResult.OK)
                 {
+                    _isMergeOutputDirCustom = true;
                     _txtMergeOutputDir.Text = dialog.SelectedPath;
                 }
             }
@@ -1184,6 +1228,7 @@ namespace WindowsFormsApp3.Forms.Panels
             SetMergeBusyState(true, bySize ? "正在按成品尺寸分别合并 PDF 并写入拆分账本..." : "正在合并 PDF 并写入拆分账本...");
             _mergeProgressBar.Value = 0;
             _mergeCts = new CancellationTokenSource();
+            _lastMergedSingleResult = null;
             _lastMergedGroupResults.Clear();
 
             try
@@ -1255,6 +1300,7 @@ namespace WindowsFormsApp3.Forms.Panels
 
                     if (result.Success)
                     {
+                        _lastMergedSingleResult = result;
                         _lastMergedPdfPath = result.OutputPath;
                         _lblMergeResultInfo.Text = $"✓ 合并完成：{Path.GetFileName(result.OutputPath)}（{result.MergedFileCount} 个文件，共 {result.TotalPages} 页）· 已保存拆分账本";
                         _mergeResultBanner.Visible = true;
@@ -1384,7 +1430,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
         }
 
-        private void BtnGoToSplitAfterMerge_Click(object sender, EventArgs e)
+        internal void BtnGoToSplitAfterMerge_Click(object sender, EventArgs e)
         {
             if (_lastMergedGroupResults.Count > 1)
             {
@@ -1392,15 +1438,34 @@ namespace WindowsFormsApp3.Forms.Panels
                 {
                     SwitchMode(PanelMode.Split);
                     if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-                        LoadPdfFile(path);
+                    {
+                        var grp = _lastMergedGroupResults.FirstOrDefault(g =>
+                            string.Equals(g.OutputPath, path, StringComparison.OrdinalIgnoreCase));
+                        _ = LoadPdfFileAsync(path, grp?.TotalPages, grp?.Manifest);
+                    }
                 });
                 return;
             }
 
             SwitchMode(PanelMode.Split);
+            if (_lastMergedGroupResults.Count == 1)
+            {
+                var singleGrp = _lastMergedGroupResults[0];
+                if (!string.IsNullOrWhiteSpace(singleGrp.OutputPath) && File.Exists(singleGrp.OutputPath))
+                {
+                    _ = LoadPdfFileAsync(singleGrp.OutputPath, singleGrp.TotalPages, singleGrp.Manifest);
+                }
+                return;
+            }
+
             if (!string.IsNullOrWhiteSpace(_lastMergedPdfPath) && File.Exists(_lastMergedPdfPath))
             {
-                LoadPdfFile(_lastMergedPdfPath);
+                bool matchesCached = _lastMergedSingleResult != null &&
+                    string.Equals(_lastMergedSingleResult.OutputPath, _lastMergedPdfPath, StringComparison.OrdinalIgnoreCase);
+                _ = LoadPdfFileAsync(
+                    _lastMergedPdfPath,
+                    matchesCached ? _lastMergedSingleResult.TotalPages : (int?)null,
+                    matchesCached ? _lastMergedSingleResult.Manifest : null);
             }
         }
 
@@ -1452,7 +1517,7 @@ namespace WindowsFormsApp3.Forms.Panels
             string ext = Path.GetExtension(files[0]).ToLowerInvariant();
             if (ext == ".pdf")
             {
-                LoadPdfFile(files[0]);
+                _ = LoadPdfFileAsync(files[0]);
             }
             else if (ext == ".xlsx" || ext == ".xls" || ext == ".csv")
             {
@@ -1460,22 +1525,64 @@ namespace WindowsFormsApp3.Forms.Panels
             }
         }
 
-        private void LoadPdfFile(string filePath)
+        private Task LoadPdfFile(string filePath) => LoadPdfFileAsync(filePath);
+
+        internal async Task LoadPdfFileAsync(string filePath, int? knownPageCount = null, PdfMergeManifest knownManifest = null)
         {
             EnsureServices();
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
                 return;
 
+            _splitLoadCts?.Cancel();
+            _splitLoadCts?.Dispose();
+            var cts = new CancellationTokenSource();
+            _splitLoadCts = cts;
+
             _currentPdfPath = filePath;
+            _currentSourcePageCount = knownPageCount;
             _txtPdfPath.Text = _currentPdfPath;
 
-            var pageCount = _pdfSplitService.GetSourcePageCount(_currentPdfPath);
+            int? pageCount = knownPageCount;
+            PdfMergeManifest manifest = knownManifest;
+
+            // 若缺少缓存（例如外部拖入或浏览选择），单次在后台线程打开 PDF 读取页数和内嵌账本，绝不卡死界面
+            if (!pageCount.HasValue || manifest == null)
+            {
+                _lblAutoMatched.Visible = false;
+                _lblSourcePageCount.Text = "读取中…";
+                _lblStatus.Text = "正在后台读取 PDF 页数与合并清单…";
+                _lblStatus.ForeColor = Color.FromArgb(0, 120, 215);
+
+                try
+                {
+                    var loaded = await Task.Run(
+                        () => PdfMergeManifestHelper.ReadPageCountAndManifestForPdf(filePath),
+                        cts.Token);
+
+                    if (cts.IsCancellationRequested || IsDisposed ||
+                        !string.Equals(_currentPdfPath, filePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    pageCount = knownPageCount ?? loaded.PageCount;
+                    manifest = knownManifest ?? loaded.Manifest;
+                    _currentSourcePageCount = pageCount;
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LogHelper.Warn($"异步读取拆分 PDF 失败 ({Path.GetFileName(filePath)}): {ex.Message}");
+                }
+            }
+
             _lblSourcePageCount.Text = pageCount.HasValue
                 ? $"共 {pageCount.Value} 页"
                 : "无法读取页数";
 
-            // 自动尝试从 PDF 内嵌属性或本地历史账本找回原文件名清单
-            var manifest = PdfMergeManifestHelper.TryFindManifestForPdf(_currentPdfPath);
             if (manifest != null && manifest.Items != null && manifest.Items.Count > 0)
             {
                 PopulateSplitGridItems(manifest.Items, replaceExisting: true);
@@ -1495,6 +1602,7 @@ namespace WindowsFormsApp3.Forms.Panels
             var rule = GetCurrentRenameRule();
 
             _isRecalculating = true;
+            _dgvPreview.SuspendLayout();
             try
             {
                 if (replaceExisting)
@@ -1529,6 +1637,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
             finally
             {
+                _dgvPreview.ResumeLayout();
                 _isRecalculating = false;
             }
         }
@@ -1618,6 +1727,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
             finally
             {
+                _dgvPreview.ResumeLayout();
                 _isRecalculating = false;
             }
 
@@ -1693,7 +1803,7 @@ namespace WindowsFormsApp3.Forms.Panels
 
                 if (dialog.ShowDialog() == DialogResult.OK)
                 {
-                    LoadPdfFile(dialog.FileName);
+                    _ = LoadPdfFileAsync(dialog.FileName);
                 }
             }
         }
@@ -1856,6 +1966,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
             finally
             {
+                _dgvPreview.ResumeLayout();
                 _isRecalculating = false;
             }
 
@@ -1887,11 +1998,11 @@ namespace WindowsFormsApp3.Forms.Panels
             int currentPage = 1;
             int validItemCount = 0;
 
+            _dgvPreview.SuspendLayout();
             try
             {
-                int? totalSourcePages = (!string.IsNullOrEmpty(_currentPdfPath) && File.Exists(_currentPdfPath))
-                    ? _pdfSplitService.GetSourcePageCount(_currentPdfPath)
-                    : null;
+                // 优先复用已缓存的总页数，避免每次改动表格单元格都同步重新解析超大 PDF
+                int? totalSourcePages = _currentSourcePageCount;
 
                 for (int i = 0; i < _dgvPreview.Rows.Count; i++)
                 {
@@ -1970,6 +2081,7 @@ namespace WindowsFormsApp3.Forms.Panels
             }
             finally
             {
+                _dgvPreview.ResumeLayout();
                 _isRecalculating = false;
             }
         }

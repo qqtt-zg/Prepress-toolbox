@@ -366,18 +366,21 @@ namespace WindowsFormsApp3.Tests.Services
             txtOutName.Text = "批次测试";
             txtOutDir.Text = outDir;
 
-            // 1. 验证点击列名可排序：原文件名、页数、页面尺寸、以及点击「顺序」恢复初始顺序
+            // 1. 添加后默认即按资源管理器文件名升序排列，继续点击列头可切换升降序及其他列排序，点「顺序」可恢复导入原序
             int colIdxName = dgv.Columns["ColumnMergeFileName"].Index;
             int colIdxPageSize = dgv.Columns["ColumnMergePageSize"].Index;
             int colIdxPages = dgv.Columns["ColumnMergePageCount"].Index;
             int colIdxOrder = dgv.Columns["ColumnMergeIndex"].Index;
 
-            panel.SortMergeByColumnHeaderIndex(colIdxName);
             Assert.Equal(new[] { "A_4p.pdf", "B_2p.pdf", "C_1p.pdf" },
                 dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
 
             panel.SortMergeByColumnHeaderIndex(colIdxName);
             Assert.Equal(new[] { "C_1p.pdf", "B_2p.pdf", "A_4p.pdf" },
+                dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
+
+            panel.SortMergeByColumnHeaderIndex(colIdxName);
+            Assert.Equal(new[] { "A_4p.pdf", "B_2p.pdf", "C_1p.pdf" },
                 dgv.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[colIdxName].Value?.ToString()).ToArray());
 
             panel.SortMergeByColumnHeaderIndex(colIdxPages);
@@ -426,6 +429,127 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.True(File.Exists(out69));
             Assert.Equal(6, new PdfSplitService().GetSourcePageCount(out45));
             Assert.Equal(1, new PdfSplitService().GetSourcePageCount(out69));
+        }
+
+        [UIFact]
+        public async Task ConsecutiveMerges_FollowLatestPdfDirectoryAcrossClearAndAppend()
+        {
+            string dirA = Path.Combine(_tempDir, "BatchA");
+            string dirB = Path.Combine(_tempDir, "BatchB");
+            string dirC = Path.Combine(_tempDir, "BatchC");
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+            Directory.CreateDirectory(dirC);
+
+            string pdfA = Path.Combine(dirA, "a1.pdf");
+            string pdfB = Path.Combine(dirB, "b1.pdf");
+            string pdfC = Path.Combine(dirC, "c1.pdf");
+            CreateTestPdf(pdfA, 1, "Batch A");
+            CreateTestPdf(pdfB, 2, "Batch B");
+            CreateTestPdf(pdfC, 1, "Batch C");
+
+            using var host = new Form { Width = 1120, Height = 720 };
+            using var panel = new PdfSplitPanel { Dock = DockStyle.Fill };
+            host.Controls.Add(panel);
+            host.Show();
+            Application.DoEvents();
+
+            var txtOutName = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputName", true)));
+            var txtOutDir = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputDir", true)));
+            var clearBtn = Assert.Single(panel.Controls.Find("_btnClearMerge", true));
+            var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            // 第 1 批：添加 dirA 下 PDF 并合并 -> 输出到 dirA
+            panel.AddMergeFiles(new[] { pdfA });
+            Assert.Equal(dirA, txtOutDir.Text);
+            txtOutName.Text = "merge_out.pdf";
+            await panel.ExecuteMergeAsync();
+            Assert.True(File.Exists(Path.Combine(dirA, "merge_out.pdf")));
+
+            // 点击「清空」后再添加 dirB 下 PDF -> 保存目录不能残留 dirA，必须切到 dirB 并输出到 dirB
+            onClick.Invoke(clearBtn, new object[] { EventArgs.Empty });
+            Assert.Equal(string.Empty, txtOutDir.Text);
+
+            panel.AddMergeFiles(new[] { pdfB });
+            Assert.Equal(dirB, txtOutDir.Text);
+            await panel.ExecuteMergeAsync();
+            Assert.True(File.Exists(Path.Combine(dirB, "merge_out.pdf")));
+
+            // 不清空直接继续拖入 dirC 下 PDF -> 跟随最新 PDF 路径切到 dirC
+            panel.AddMergeFiles(new[] { pdfC });
+            Assert.Equal(dirC, txtOutDir.Text);
+            await panel.ExecuteMergeAsync();
+            Assert.True(File.Exists(Path.Combine(dirC, "merge_out.pdf")));
+        }
+
+        [Fact]
+        public void ReadPageCountAndManifestForPdf_ReadsBothInSinglePassAndFallsBackToLocalStore()
+        {
+            string src1 = Path.Combine(_tempDir, "s1.pdf");
+            string src2 = Path.Combine(_tempDir, "s2.pdf");
+            CreateTestPdf(src1, 2, "P1");
+            CreateTestPdf(src2, 3, "P2");
+
+            var service = new PdfSplitService();
+            var items = new List<PdfMergeFileItem> { service.ReadMergeItemInfo(src1), service.ReadMergeItemInfo(src2) };
+            string mergedPath = Path.Combine(_tempDir, "single_pass.pdf");
+            string storePath = Path.Combine(_tempDir, "single_pass_store.json");
+
+            var mergeRes = service.MergePdfFiles(items, mergedPath, manifestStorePath: storePath);
+            Assert.True(mergeRes.Success);
+
+            var singlePass = PdfMergeManifestHelper.ReadPageCountAndManifestForPdf(mergeRes.OutputPath, storePath);
+            Assert.Equal(5, singlePass.PageCount);
+            Assert.NotNull(singlePass.Manifest);
+            Assert.Equal(2, singlePass.Manifest.Items.Count);
+            Assert.Equal("s1.pdf", singlePass.Manifest.Items[0].FileName);
+            Assert.Equal("s2.pdf", singlePass.Manifest.Items[1].FileName);
+        }
+
+        [UIFact]
+        public async Task BtnGoToSplitAfterMerge_SwitchesImmediatelyWithCachedManifestAndSupportsAsyncReload()
+        {
+            string outDir = Path.Combine(_tempDir, "split_nav_out");
+            Directory.CreateDirectory(outDir);
+            string pdf1 = Path.Combine(_tempDir, "01_item.pdf");
+            string pdf2 = Path.Combine(_tempDir, "02_item.pdf");
+            CreateTestPdf(pdf1, 2, "Item1");
+            CreateTestPdf(pdf2, 4, "Item2");
+
+            using var host = new Form { Width = 1120, Height = 720 };
+            using var panel = new PdfSplitPanel { Dock = DockStyle.Fill };
+            host.Controls.Add(panel);
+            host.Show();
+            Application.DoEvents();
+
+            var txtOutName = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputName", true)));
+            var txtOutDir = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputDir", true)));
+            var btnGoToSplit = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnGoToSplitAfterMerge", true)));
+            var txtSplitPdf = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtPdfPath", true)));
+            var lblPageCount = Assert.Single(panel.Controls.Find("_lblSourcePageCount", true));
+            var dgvPreview = Assert.IsType<Krypton.Toolkit.KryptonDataGridView>(Assert.Single(panel.Controls.Find("_dgvPreview", true)));
+
+            panel.AddMergeFiles(new[] { pdf1, pdf2 });
+            txtOutName.Text = "合批跳转.pdf";
+            txtOutDir.Text = outDir;
+            await panel.ExecuteMergeAsync();
+
+            var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            onClick.Invoke(btnGoToSplit, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+
+            string expectedMerged = Path.Combine(outDir, "合批跳转.pdf");
+            Assert.True(txtSplitPdf.Visible);
+            Assert.Equal(expectedMerged, txtSplitPdf.Text);
+            Assert.Equal("共 6 页", lblPageCount.Text);
+            Assert.Equal(2, dgvPreview.Rows.Count);
+            Assert.Equal("01_item.pdf", dgvPreview.Rows[0].Cells["ColumnOriginalName"].Value?.ToString());
+            Assert.Equal("02_item.pdf", dgvPreview.Rows[1].Cells["ColumnOriginalName"].Value?.ToString());
+
+            // 再测试异步从磁盘重读（模拟外部拖入）
+            await panel.LoadPdfFileAsync(expectedMerged);
+            Assert.Equal("共 6 页", lblPageCount.Text);
+            Assert.Equal(2, dgvPreview.Rows.Count);
         }
 
         private static void CreateTestPdfWithMmSize(string path, int pageCount, string textContent, float widthMm, float heightMm)

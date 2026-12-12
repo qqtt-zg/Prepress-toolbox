@@ -408,6 +408,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnRemoveMerge.Click += new EventHandler(this.BtnRemoveMerge_Click);
 
             StyleSecondaryButton(this._btnClearMerge, "清空", null, 58, 30);
+            this._btnClearMerge.Name = "_btnClearMerge";
             this._btnClearMerge.Margin = new Padding(0);
             this._btnClearMerge.Click += new EventHandler(this.BtnClearMerge_Click);
 

@@ -249,6 +249,43 @@ namespace WindowsFormsApp3.Helpers
             }
 
             // 2. 回退到本地历史账本（应对某些 PDF 编辑器保存时清空文档属性的情况）
+            return TryFindManifestInLocalStore(pdfPath, storePath);
+        }
+
+        /// <summary>
+        /// 单次打开 PDF 同时读取总页数与合并账本，并在未读到内嵌属性时回退到本地历史账本（避免对大 PDF 多次重复打开卡顿）
+        /// </summary>
+        public static (int? PageCount, PdfMergeManifest Manifest) ReadPageCountAndManifestForPdf(string pdfPath, string storePath = null)
+        {
+            if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+                return (null, TryFindManifestInLocalStore(pdfPath, storePath));
+
+            int? pageCount = null;
+            PdfMergeManifest embedded = null;
+            try
+            {
+                using (var stream = new FileStream(pdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new PdfReader(stream))
+                using (var doc = new PdfDocument(reader))
+                {
+                    pageCount = doc.GetNumberOfPages();
+                    string json = doc.GetDocumentInfo()?.GetMoreInfo(PdfMetadataKey);
+                    embedded = DeserializeManifest(json);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Debug($"单次读取 PDF 页数及内嵌账本失败 ({Path.GetFileName(pdfPath)}): {ex.Message}");
+            }
+
+            return (pageCount, embedded ?? TryFindManifestInLocalStore(pdfPath, storePath));
+        }
+
+        private static PdfMergeManifest TryFindManifestInLocalStore(string pdfPath, string storePath = null)
+        {
+            if (string.IsNullOrWhiteSpace(pdfPath))
+                return null;
+
             string targetPath = string.IsNullOrWhiteSpace(storePath) ? DefaultStorePath : storePath;
             List<PdfMergeManifest> history;
             lock (StoreLock)
