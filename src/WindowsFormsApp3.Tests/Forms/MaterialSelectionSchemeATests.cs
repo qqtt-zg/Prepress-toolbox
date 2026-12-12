@@ -827,5 +827,68 @@ namespace WindowsFormsApp3.Tests.Forms
             Assert.Equal("11", items[2].Quantity);
         }
 
+        [StaFact]
+        public void SortBatchFilesByColumnHeader_SerialNumber_ShouldFlipImmediatelyAndUseNaturalOrder()
+        {
+            using (var form = CreateGroupTestForm())
+            {
+                var handle = form.Handle;
+                var paths = Enumerable.Range(1, 12)
+                    .Select(i => $@"C:\test\图{i}.pdf")
+                    .ToArray();
+                form.SetPendingFiles(paths);
+
+                // 初始已按序号 1..12 升序，首次点击「#」应直接按自然数倒序 12..1，而非变成 1,10,11,12,2...
+                form.SortBatchFilesByColumnHeader(nameof(BatchFileItem.SerialNumber));
+                Assert.Equal(
+                    Enumerable.Range(1, 12).Reverse().Select(i => i.ToString()).ToArray(),
+                    form.BatchFileItems.Select(item => item.SerialNumber).ToArray());
+
+                // 再次点击「#」恢复自然数升序 1..12
+                form.SortBatchFilesByColumnHeader(nameof(BatchFileItem.SerialNumber));
+                Assert.Equal(
+                    Enumerable.Range(1, 12).Select(i => i.ToString()).ToArray(),
+                    form.BatchFileItems.Select(item => item.SerialNumber).ToArray());
+            }
+        }
+
+        [StaFact]
+        public void SortBatchFilesBySerialNumber_WithDuplicateFilePathExcelMatches_ShouldReorderGroupItems()
+        {
+            var dt = new System.Data.DataTable();
+            dt.Columns.Add("ModelName", typeof(string));
+            dt.Columns.Add("Qty", typeof(string));
+            dt.Columns.Add("Serial", typeof(string));
+            dt.Rows.Add("Multi", "100", "2");
+            dt.Rows.Add("Multi", "200", "10");
+            dt.Rows.Add("Multi", "300", "1");
+
+            using (var form = new MaterialSelectFormModern(
+                materials: new List<string> { "PET" },
+                fileName: @"C:\test\Job_Multi.pdf",
+                regexResult: "Multi",
+                opacity: 1.0,
+                width: "54",
+                height: "84",
+                excelData: dt,
+                searchColumnIndex: 0,
+                returnColumnIndex: 1,
+                serialColumnIndex: 2,
+                newColumnIndex: -1,
+                serialNumber: "1"))
+            {
+                var handle = form.Handle;
+                form.SetPendingFiles(new[] { @"C:\test\Job_Multi.pdf" });
+
+                form.SortBatchFilesByProperty(nameof(BatchFileItem.SerialNumber), true);
+                Assert.Equal(new[] { "1", "2", "10" }, form.BatchFileItems.Select(item => item.SerialNumber).ToArray());
+                Assert.Equal(new[] { "1", "2", "10" }, form.ProcessGroups[0].Items.Select(item => item.SerialNumber).ToArray());
+
+                form.SortBatchFilesByProperty(nameof(BatchFileItem.SerialNumber), false);
+                Assert.Equal(new[] { "10", "2", "1" }, form.BatchFileItems.Select(item => item.SerialNumber).ToArray());
+                Assert.Equal(new[] { "10", "2", "1" }, form.ProcessGroups[0].Items.Select(item => item.SerialNumber).ToArray());
+            }
+        }
+
 }
 }

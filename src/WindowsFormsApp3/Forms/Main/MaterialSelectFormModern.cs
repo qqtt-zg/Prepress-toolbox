@@ -4371,6 +4371,7 @@ namespace WindowsFormsApp3
 
                 _batchItems.Clear();
                 _batchMetadataProgress.Clear();
+                ResetBatchSortState();
                 CaptureBatchMonitorDirectory(list);
                 int startSerial = 1;
                 if (!int.TryParse(SerialNumber, out startSerial) || startSerial < 1)
@@ -4525,6 +4526,7 @@ namespace WindowsFormsApp3
 
                 if (addedAny)
                 {
+                    ResetBatchSortState();
                     UpdateBatchOrderNumbers();
                     AddPendingItemsToLinkedGroup(addedItems);
                     RefreshGroupSummaryHeader();
@@ -4735,7 +4737,7 @@ namespace WindowsFormsApp3
         {
             if (e.ColumnIndex < 0 || e.ColumnIndex >= dgvBatchFiles.Columns.Count) return;
             string propertyName = dgvBatchFiles.Columns[e.ColumnIndex].DataPropertyName;
-            SortBatchFilesByProperty(propertyName, GetNextBatchSortDirection(propertyName));
+            SortBatchFilesByColumnHeader(propertyName);
         }
 
         private async Task CancelSelectedBatchItemsAsync(bool cancelAll = false)
@@ -5942,6 +5944,7 @@ namespace WindowsFormsApp3
             _batchItems.RemoveAt(sourceIndex);
             _batchItems.Insert(targetIndex, item);
 
+            ResetBatchSortState();
             UpdateBatchOrderNumbers();
             ReorderExistingGroupItems();
             RefreshGroupSummaryHeader();
@@ -5976,6 +5979,7 @@ namespace WindowsFormsApp3
                     offset);
                 if (!moved) return;
 
+                ResetBatchSortState();
                 UpdateBatchOrderNumbers();
                 ReorderExistingGroupItems();
                 RefreshGroupSummaryHeader();
@@ -5992,13 +5996,7 @@ namespace WindowsFormsApp3
         {
             try
             {
-                var sorted = _batchItems.OrderBy(x => x.FileName, StringComparer.OrdinalIgnoreCase).ToList();
-                _batchItems.Clear();
-                foreach (var item in sorted)
-                {
-                    _batchItems.Add(item);
-                }
-                UpdateBatchOrderNumbers();
+                SortBatchFilesByFileName(true);
             }
             catch (Exception ex)
             {
@@ -6010,13 +6008,7 @@ namespace WindowsFormsApp3
         {
             try
             {
-                var sorted = _batchItems.OrderByDescending(x => x.FileName, StringComparer.OrdinalIgnoreCase).ToList();
-                _batchItems.Clear();
-                foreach (var item in sorted)
-                {
-                    _batchItems.Add(item);
-                }
-                UpdateBatchOrderNumbers();
+                SortBatchFilesByFileName(false);
             }
             catch (Exception ex)
             {

@@ -22,7 +22,8 @@ namespace WindowsFormsApp3
     /// </summary>
     public partial class MaterialSelectFormModern
     {
-        private readonly Dictionary<string, bool> _batchSortDirections = new Dictionary<string, bool>(StringComparer.Ordinal);
+        private string _lastBatchSortProperty;
+        private bool _lastBatchSortAscending = true;
         private bool _isBatchLayoutUpdating = false;
         private bool _batchLayoutRefreshRequested = false;
         private bool _isRenderingGroupCards;
@@ -1387,7 +1388,7 @@ namespace WindowsFormsApp3
                 else if (e.Button == MouseButtons.Left)
                 {
                     string prop = dgv.Columns[e.ColumnIndex].DataPropertyName;
-                    SortBatchFilesByProperty(prop, GetNextBatchSortDirection(prop));
+                    SortBatchFilesByColumnHeader(prop);
                 }
             };
 
@@ -1850,15 +1851,69 @@ namespace WindowsFormsApp3
         public void SortBatchFilesByProperty(string propertyName, bool ascending = true)
         {
             if (_batchItems == null || _batchItems.Count == 0) return;
-            ReapplyBatchSortOrder(BatchFileItemSortService.Sort(_batchItems, propertyName, ascending));
+            string normalizedProperty = string.IsNullOrWhiteSpace(propertyName)
+                ? nameof(BatchFileItem.Index)
+                : propertyName;
+            _lastBatchSortProperty = normalizedProperty;
+            _lastBatchSortAscending = ascending;
+            ReapplyBatchSortOrder(BatchFileItemSortService.Sort(_batchItems, normalizedProperty, ascending));
         }
 
-        private bool GetNextBatchSortDirection(string propertyName)
+        /// <summary>
+        /// 点击表头排序：同列交替升降序；首次点击某列时若当前顺序已与升序一致，则直接切换为降序，避免首点无反馈
+        /// </summary>
+        internal void SortBatchFilesByColumnHeader(string propertyName)
         {
-            if (string.IsNullOrWhiteSpace(propertyName)) propertyName = nameof(BatchFileItem.Index);
-            bool ascending = !_batchSortDirections.TryGetValue(propertyName, out bool nextDirection) || nextDirection;
-            _batchSortDirections[propertyName] = !ascending;
-            return ascending;
+            if (_batchItems == null || _batchItems.Count == 0) return;
+            string normalizedProperty = string.IsNullOrWhiteSpace(propertyName)
+                ? nameof(BatchFileItem.Index)
+                : propertyName;
+
+            bool ascending;
+            List<BatchFileItem> sorted;
+            if (string.Equals(_lastBatchSortProperty, normalizedProperty, StringComparison.Ordinal))
+            {
+                ascending = !_lastBatchSortAscending;
+                sorted = BatchFileItemSortService.Sort(_batchItems, normalizedProperty, ascending);
+            }
+            else
+            {
+                ascending = true;
+                sorted = BatchFileItemSortService.Sort(_batchItems, normalizedProperty, true);
+                if (IsSameItemSequence(_batchItems, sorted))
+                {
+                    List<BatchFileItem> descSorted = BatchFileItemSortService.Sort(_batchItems, normalizedProperty, false);
+                    if (!IsSameItemSequence(_batchItems, descSorted))
+                    {
+                        ascending = false;
+                        sorted = descSorted;
+                    }
+                }
+            }
+
+            _lastBatchSortProperty = normalizedProperty;
+            _lastBatchSortAscending = ascending;
+            ReapplyBatchSortOrder(sorted);
+        }
+
+        private void ResetBatchSortState()
+        {
+            _lastBatchSortProperty = null;
+            _lastBatchSortAscending = true;
+        }
+
+        private static bool IsSameItemSequence(IList<BatchFileItem> current, IList<BatchFileItem> candidate)
+        {
+            if (current == null || candidate == null || current.Count != candidate.Count)
+                return false;
+
+            for (int i = 0; i < current.Count; i++)
+            {
+                if (!ReferenceEquals(current[i], candidate[i]))
+                    return false;
+            }
+
+            return true;
         }
 
         private void ReapplyBatchSortOrder(List<BatchFileItem> sorted)
@@ -1877,6 +1932,15 @@ namespace WindowsFormsApp3
 
         private void ReorderExistingGroupItems()
         {
+            var orderByItem = new Dictionary<BatchFileItem, int>(_batchItems.Count);
+            for (int i = 0; i < _batchItems.Count; i++)
+            {
+                if (_batchItems[i] != null && !orderByItem.ContainsKey(_batchItems[i]))
+                {
+                    orderByItem[_batchItems[i]] = i;
+                }
+            }
+
             var orderByPath = _batchItems
                 .Select((item, index) => new { item.FilePath, Index = index })
                 .Where(entry => !string.IsNullOrWhiteSpace(entry.FilePath))
@@ -1886,9 +1950,11 @@ namespace WindowsFormsApp3
             foreach (var group in _processGroups)
             {
                 group.Items = group.Items
-                    .OrderBy(item => orderByPath.TryGetValue(item.FilePath ?? string.Empty, out int index)
-                        ? index
-                        : int.MaxValue)
+                    .OrderBy(item => item != null && orderByItem.TryGetValue(item, out int itemIndex)
+                        ? itemIndex
+                        : (orderByPath.TryGetValue(item?.FilePath ?? string.Empty, out int pathIndex)
+                            ? pathIndex
+                            : int.MaxValue))
                     .ToList();
             }
         }
