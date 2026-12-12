@@ -522,21 +522,79 @@ namespace WindowsFormsApp3.Services
             bool regionsVerified,
             bool isAutoSplit)
         {
-            var leftPo = ReadFieldFromLines(bodyLines, PoFieldSpec);
-            var rightPo = ReadFieldFromLines(instLines, PoFieldSpec);
+            var normBodyLines = NormalizeSameRowLines(bodyLines);
+            var normInstLines = NormalizeSameRowLines(instLines);
+
+            var leftPo = ReadFieldFromLines(normBodyLines, PoFieldSpec);
+            var rightPo = ReadFieldFromLines(normInstLines, PoFieldSpec);
+            leftPo = TryMatchUnlabeledBodyValue(normBodyLines, leftPo, rightPo, PoFieldSpec);
             var result = BuildPoResult(leftPo, rightPo, regionsVerified, isAutoSplit);
 
             var extras = new List<PitStopInfoFieldCheckResult>();
             foreach (var spec in AdditionalCheckSpecs)
             {
-                var lExtra = ReadFieldFromLines(bodyLines, spec);
-                var rExtra = ReadFieldFromLines(instLines, spec);
+                var lExtra = ReadFieldFromLines(normBodyLines, spec);
+                var rExtra = ReadFieldFromLines(normInstLines, spec);
+                lExtra = TryMatchUnlabeledBodyValue(normBodyLines, lExtra, rExtra, spec);
                 var item = BuildInfoFieldResult(spec.FieldName, lExtra, rExtra, regionsVerified, isAutoSplit);
                 if (item.HasDetected)
                     extras.Add(item);
             }
             result.AdditionalChecks = extras;
             return result;
+        }
+
+        private static (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) TryMatchUnlabeledBodyValue(
+            IReadOnlyList<PitStopPdfTextLine> bodyLines,
+            (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) left,
+            (IReadOnlyList<string> Values, bool Ambiguous, bool HasLabel) right,
+            InfoFieldSpec spec)
+        {
+            // 若成品正文区印了完整值但字段标签（如 PO NO.:）在模板中已转曲，只出现说明区里的精确值时也视为两区核对一致。
+            if (left.HasLabel || left.Values.Count > 0 || right.Ambiguous || right.Values.Count != 1)
+                return left;
+
+            string expected = right.Values[0];
+            if (!spec.ValueValidator.IsMatch(NormalizeFieldCompare(expected)))
+                return left;
+
+            if (!TryFindUnlabeledValueInLines(bodyLines, expected, spec.CollapseSpaces, out string matchedText))
+                return left;
+
+            return (new[] { matchedText }, false, true);
+        }
+
+        private static bool TryFindUnlabeledValueInLines(
+            IReadOnlyList<PitStopPdfTextLine> lines,
+            string expectedValue,
+            bool collapseSpaces,
+            out string matchedText)
+        {
+            matchedText = null;
+            if (lines == null || string.IsNullOrWhiteSpace(expectedValue))
+                return false;
+
+            string targetCanon = NormalizeFieldCompare(expectedValue);
+            if (targetCanon.Length < 3)
+                return false;
+
+            string escaped = Regex.Escape(targetCanon);
+            if (collapseSpaces)
+                escaped = escaped.Replace("\\ ", "\\s+");
+            var tokenPattern = Pattern(@"(?<![A-Z0-9_.*×/-])" + escaped + @"(?![A-Z0-9_.*×/-])");
+
+            foreach (var line in lines)
+            {
+                string norm = NormalizeFieldCompare(line.Text ?? "");
+                if (norm.Length == 0)
+                    continue;
+                if (tokenPattern.IsMatch(norm))
+                {
+                    matchedText = expectedValue.Trim();
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static PitStopPoResult BuildPoResult(
@@ -1231,14 +1289,28 @@ namespace WindowsFormsApp3.Services
                 : lines.ToList();
         }
 
-        private static List<PitStopPdfTextLine> StitchSameRowLines(IReadOnlyList<PitStopPdfTextLine> sourceLines)
+        private static List<PitStopPdfTextLine> StitchSameRowLines(IReadOnlyList<PitStopPdfTextLine> sourceLines) =>
+            StitchSameRowLinesCore(sourceLines, onlyCombinedRuns: true);
+
+        private static IReadOnlyList<PitStopPdfTextLine> NormalizeSameRowLines(IReadOnlyList<PitStopPdfTextLine> sourceLines) =>
+            StitchSameRowLinesCore(sourceLines, onlyCombinedRuns: false);
+
+        private static List<PitStopPdfTextLine> StitchSameRowLinesCore(
+            IReadOnlyList<PitStopPdfTextLine> sourceLines,
+            bool onlyCombinedRuns)
         {
-            var stitched = new List<PitStopPdfTextLine>();
-            if (sourceLines == null || sourceLines.Count < 2)
-                return stitched;
+            var result = new List<PitStopPdfTextLine>();
+            if (sourceLines == null || sourceLines.Count == 0)
+                return result;
+            if (sourceLines.Count == 1)
+            {
+                if (!onlyCombinedRuns)
+                    result.Add(sourceLines[0]);
+                return result;
+            }
 
             var ordered = sourceLines
-                .Where(line => line.Spans != null && line.Spans.Count > 0 && !string.IsNullOrWhiteSpace(line.Text))
+                .Where(line => !string.IsNullOrWhiteSpace(line.Text))
                 .OrderBy(line => line.Bounds.Top)
                 .ThenBy(line => line.Bounds.Left)
                 .ToList();
@@ -1268,10 +1340,14 @@ namespace WindowsFormsApp3.Services
                 }
 
                 if (group.Count < 2)
+                {
+                    if (!onlyCombinedRuns)
+                        result.Add(group[0]);
                     continue;
+                }
 
                 group.Sort((a, b) => a.Bounds.Left.CompareTo(b.Bounds.Left));
-                // 仅对紧邻片段做无空格拼接（间隔不超过 0.08 归一化页宽），避免误把远距离两列拼在一起。
+                // 对同基线相邻片段做合并（兼容 CorelDRAW 混排不同字体导致的微弱基线错位，如 Arial 与微软雅黑相差 >0.5pt）。
                 var run = new List<PitStopPdfTextLine> { group[0] };
                 for (int k = 1; k < group.Count; k++)
                 {
@@ -1283,27 +1359,45 @@ namespace WindowsFormsApp3.Services
                     else
                     {
                         if (run.Count >= 2)
-                            stitched.Add(CombineRun(run));
+                            result.Add(CombineRun(run));
+                        else if (!onlyCombinedRuns)
+                            result.Add(run[0]);
                         run = new List<PitStopPdfTextLine> { group[k] };
                     }
                 }
                 if (run.Count >= 2)
-                    stitched.Add(CombineRun(run));
+                    result.Add(CombineRun(run));
+                else if (!onlyCombinedRuns)
+                    result.Add(run[0]);
             }
-            return stitched;
+            return result;
         }
 
         private static PitStopPdfTextLine CombineRun(List<PitStopPdfTextLine> run)
         {
-            string text = string.Concat(run.Select(item => item.Text.Trim()));
+            var sb = new StringBuilder();
             var bounds = run[0].Bounds;
             var spans = new List<PitStopPdfTextSpan>();
-            foreach (var item in run)
+            for (int i = 0; i < run.Count; i++)
             {
+                var item = run[i];
+                string part = (item.Text ?? "").Trim();
+                if (i > 0 && sb.Length > 0 && part.Length > 0)
+                {
+                    float gap = item.Bounds.Left - run[i - 1].Bounds.Right;
+                    char prevEnd = sb[sb.Length - 1];
+                    char nextStart = part[0];
+                    bool punctBoundary = prevEnd == ':' || prevEnd == '：' || prevEnd == '.' || prevEnd == '-' ||
+                        nextStart == '.' || nextStart == ':' || nextStart == '：' || nextStart == ',' || nextStart == '，';
+                    if (gap > 0.0035f && !punctBoundary && !char.IsWhiteSpace(prevEnd) && !char.IsWhiteSpace(nextStart))
+                        sb.Append(' ');
+                }
+                sb.Append(part);
                 bounds = RectangleF.Union(bounds, item.Bounds);
-                spans.AddRange(item.Spans);
+                if (item.Spans != null && item.Spans.Count > 0)
+                    spans.AddRange(item.Spans);
             }
-            return new PitStopPdfTextLine(text, bounds, spans);
+            return new PitStopPdfTextLine(sb.ToString(), bounds, spans);
         }
 
         private static readonly Regex StandaloneSerialLabel = Pattern(@"^(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|S[/.]N\.?)[ \t]*:?$");
@@ -1550,6 +1644,8 @@ namespace WindowsFormsApp3.Services
             if (lines == null || lines.Count == 0)
                 return (Array.Empty<string>(), false, false);
 
+            lines = NormalizeSameRowLines(lines);
+
             for (int index = 0; index < lines.Count; index++)
             {
                 var currentLine = lines[index];
@@ -1661,7 +1757,8 @@ namespace WindowsFormsApp3.Services
                     bool strongOverlap = overlap > 0f && overlap / minW >= 0.40f;
                     if (!insideColumn && !strongOverlap)
                         continue;
-                    if (KnownTableHeaderStopRegex.IsMatch(NormalizeWidth(token.Text)))
+                    string normToken = NormalizeWidth(token.Text);
+                    if (KnownTableHeaderStopRegex.IsMatch(normToken) || PoValueStop.IsMatch(normToken))
                         return false;
                     alignedTokens.Add((token.Left, token.Text));
                 }
@@ -1684,7 +1781,10 @@ namespace WindowsFormsApp3.Services
 
             // 若是多 span 行且 span 间文本可对齐，优先按 span 坐标切片，否则按全行宽度线性比例切片。
             if (line.Spans != null && line.Spans.Count > 1 &&
-                string.Equals(string.Concat(line.Spans.Select(s => s.Text)).Trim(), raw.Trim(), StringComparison.Ordinal))
+                string.Equals(
+                    string.Concat(line.Spans.Select(s => (s.Text ?? "").Trim())),
+                    raw.Replace(" ", string.Empty).Trim(),
+                    StringComparison.Ordinal))
             {
                 foreach (var span in line.Spans)
                 {

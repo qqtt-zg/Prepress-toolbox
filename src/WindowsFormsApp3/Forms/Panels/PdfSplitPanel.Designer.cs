@@ -167,6 +167,26 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnPresetPrefix = new AntdUI.Button();
             this._btnPresetSuffix = new AntdUI.Button();
             this._btnPresetImpose = new AntdUI.Button();
+            this._btnToggleSequence = new AntdUI.Button();
+
+            this._splitSequenceBar = new CleanCardPanel();
+            this._splitSequenceFlow = new System.Windows.Forms.FlowLayoutPanel();
+            this._lblSeqTitle = new AntdUI.Label();
+            this._lblSeqPos = new AntdUI.Label();
+            this._btnSeqPosBefore = new AntdUI.Button();
+            this._btnSeqPosAfter = new AntdUI.Button();
+            this._lblSeqStart = new AntdUI.Label();
+            this._txtSeqStart = new AntdUI.Input();
+            this._lblSeqPad = new AntdUI.Label();
+            this._btnSeqPad1 = new AntdUI.Button();
+            this._btnSeqPad2 = new AntdUI.Button();
+            this._btnSeqPad3 = new AntdUI.Button();
+            this._lblSeqSep = new AntdUI.Label();
+            this._btnSeqSepUnder = new AntdUI.Button();
+            this._btnSeqSepDash = new AntdUI.Button();
+            this._btnSeqSepSpace = new AntdUI.Button();
+            this._btnSeqSepNone = new AntdUI.Button();
+            this._lblSeqExample = new AntdUI.Label();
 
             this._splitGridCard = new CleanCardPanel();
             this._toolbarRow = new System.Windows.Forms.FlowLayoutPanel();
@@ -216,6 +236,8 @@ namespace WindowsFormsApp3.Forms.Panels
             this._splitSourcePanel.SuspendLayout();
             this._splitRenameCard.SuspendLayout();
             this._splitRenamePanel.SuspendLayout();
+            this._splitSequenceBar.SuspendLayout();
+            this._splitSequenceFlow.SuspendLayout();
             this._splitGridCard.SuspendLayout();
             this._toolbarRow.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this._dgvPreview)).BeginInit();
@@ -743,9 +765,11 @@ namespace WindowsFormsApp3.Forms.Panels
             this._splitRenameCard.BorderColor = Color.FromArgb(219, 234, 254);
             this._splitRenameCard.CornerRadius = 8;
             this._splitRenameCard.Padding = new Padding(12, 9, 12, 9);
+            this._splitRenameCard.Controls.Add(this._splitSequenceBar);
             this._splitRenameCard.Controls.Add(this._splitRenamePanel);
 
-            this._splitRenamePanel.Dock = DockStyle.Fill;
+            this._splitRenamePanel.Dock = DockStyle.Top;
+            this._splitRenamePanel.Height = 32;
             this._splitRenamePanel.WrapContents = false;
             this._splitRenamePanel.BackColor = Color.Transparent;
             this._splitRenamePanel.Controls.Add(this._lblRenameTitle);
@@ -761,6 +785,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._splitRenamePanel.Controls.Add(this._btnPresetPrefix);
             this._splitRenamePanel.Controls.Add(this._btnPresetSuffix);
             this._splitRenamePanel.Controls.Add(this._btnPresetImpose);
+            this._splitRenamePanel.Controls.Add(this._btnToggleSequence);
 
             this._lblRenameTitle.Text = "改名规则";
             this._lblRenameTitle.Size = new Size(64, 30);
@@ -824,6 +849,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this._txtReplaceText.Margin = new Padding(2, 0, 12, 0);
             this._txtReplaceText.TextChanged += new EventHandler(this.RenameRuleInput_TextChanged);
 
+            this._btnPresetOrig.Name = "_btnPresetOrig";
             StyleChipButton(this._btnPresetOrig, "保留原名", 74);
             this._btnPresetOrig.Click += new EventHandler(this.BtnPresetOrig_Click);
 
@@ -834,8 +860,143 @@ namespace WindowsFormsApp3.Forms.Panels
             this._btnPresetSuffix.Click += new EventHandler(this.BtnPresetSuffix_Click);
 
             StyleChipButton(this._btnPresetImpose, "_待拼版", 66);
-            this._btnPresetImpose.Margin = new Padding(0, 1, 0, 0);
             this._btnPresetImpose.Click += new EventHandler(this.BtnPresetImpose_Click);
+
+            this._btnToggleSequence.Name = "_btnToggleSequence";
+            StyleChipButton(this._btnToggleSequence, "# 加序号", 88);
+            this._btnToggleSequence.Margin = new Padding(2, 1, 0, 0);
+            this._btnToggleSequence.Click += new EventHandler(this.BtnToggleSequence_Click);
+
+            // 3.2.1 加序号折叠设置条
+            this._splitSequenceBar.Name = "_splitSequenceBar";
+            this._splitSequenceBar.Dock = DockStyle.Bottom;
+            this._splitSequenceBar.Height = 36;
+            this._splitSequenceBar.BackColor = Color.FromArgb(239, 246, 255);
+            this._splitSequenceBar.BorderColor = Color.FromArgb(147, 197, 253);
+            this._splitSequenceBar.CornerRadius = 6;
+            this._splitSequenceBar.DashedBorder = true;
+            this._splitSequenceBar.Padding = new Padding(8, 3, 8, 3);
+            this._splitSequenceBar.Visible = false;
+            this._splitSequenceBar.Controls.Add(this._lblSeqExample);
+            this._splitSequenceBar.Controls.Add(this._splitSequenceFlow);
+
+            this._splitSequenceFlow.Name = "_splitSequenceFlow";
+            this._splitSequenceFlow.Dock = DockStyle.Left;
+            this._splitSequenceFlow.Width = 780;
+            this._splitSequenceFlow.WrapContents = false;
+            this._splitSequenceFlow.BackColor = Color.Transparent;
+            this._splitSequenceFlow.Controls.Add(this._lblSeqTitle);
+            this._splitSequenceFlow.Controls.Add(this._lblSeqPos);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqPosBefore);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqPosAfter);
+            this._splitSequenceFlow.Controls.Add(this._lblSeqStart);
+            this._splitSequenceFlow.Controls.Add(this._txtSeqStart);
+            this._splitSequenceFlow.Controls.Add(this._lblSeqPad);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqPad1);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqPad2);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqPad3);
+            this._splitSequenceFlow.Controls.Add(this._lblSeqSep);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqSepUnder);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqSepDash);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqSepSpace);
+            this._splitSequenceFlow.Controls.Add(this._btnSeqSepNone);
+
+            this._lblSeqTitle.Name = "_lblSeqTitle";
+            this._lblSeqTitle.Text = "序号设置";
+            this._lblSeqTitle.Size = new Size(56, 28);
+            this._lblSeqTitle.ForeColor = Color.FromArgb(30, 58, 138);
+            this._lblSeqTitle.Font = new Font("微软雅黑", 8.5F, FontStyle.Bold);
+            this._lblSeqTitle.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblSeqTitle.Margin = new Padding(0, 1, 4, 0);
+
+            this._lblSeqPos.Name = "_lblSeqPos";
+            this._lblSeqPos.Text = "位置";
+            this._lblSeqPos.Size = new Size(30, 28);
+            this._lblSeqPos.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblSeqPos.Font = new Font("微软雅黑", 8.25F);
+            this._lblSeqPos.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblSeqPos.Margin = new Padding(0, 1, 3, 0);
+
+            this._btnSeqPosBefore.Name = "_btnSeqPosBefore";
+            StyleSmallOptionChip(this._btnSeqPosBefore, "原名前(前缀后)", 104);
+            this._btnSeqPosBefore.Click += new EventHandler(this.BtnSeqPosBefore_Click);
+
+            this._btnSeqPosAfter.Name = "_btnSeqPosAfter";
+            StyleSmallOptionChip(this._btnSeqPosAfter, "原名后(后缀前)", 104);
+            this._btnSeqPosAfter.Margin = new Padding(0, 2, 8, 0);
+            this._btnSeqPosAfter.Click += new EventHandler(this.BtnSeqPosAfter_Click);
+
+            this._lblSeqStart.Name = "_lblSeqStart";
+            this._lblSeqStart.Text = "起始";
+            this._lblSeqStart.Size = new Size(30, 28);
+            this._lblSeqStart.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblSeqStart.Font = new Font("微软雅黑", 8.25F);
+            this._lblSeqStart.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblSeqStart.Margin = new Padding(0, 1, 3, 0);
+
+            this._txtSeqStart.Name = "_txtSeqStart";
+            this._txtSeqStart.Size = new Size(44, 26);
+            this._txtSeqStart.Radius = 6;
+            this._txtSeqStart.Text = "1";
+            this._txtSeqStart.TextAlign = HorizontalAlignment.Center;
+            this._txtSeqStart.Font = new Font("微软雅黑", 8.5F);
+            this._txtSeqStart.Margin = new Padding(0, 2, 8, 0);
+            this._txtSeqStart.TextChanged += new EventHandler(this.TxtSeqStart_TextChanged);
+
+            this._lblSeqPad.Name = "_lblSeqPad";
+            this._lblSeqPad.Text = "位数";
+            this._lblSeqPad.Size = new Size(30, 28);
+            this._lblSeqPad.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblSeqPad.Font = new Font("微软雅黑", 8.25F);
+            this._lblSeqPad.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblSeqPad.Margin = new Padding(0, 1, 3, 0);
+
+            this._btnSeqPad1.Name = "_btnSeqPad1";
+            StyleSmallOptionChip(this._btnSeqPad1, "1, 2", 38);
+            this._btnSeqPad1.Click += new EventHandler(this.BtnSeqPad1_Click);
+
+            this._btnSeqPad2.Name = "_btnSeqPad2";
+            StyleSmallOptionChip(this._btnSeqPad2, "01, 02", 48);
+            this._btnSeqPad2.Click += new EventHandler(this.BtnSeqPad2_Click);
+
+            this._btnSeqPad3.Name = "_btnSeqPad3";
+            StyleSmallOptionChip(this._btnSeqPad3, "001, 002", 60);
+            this._btnSeqPad3.Margin = new Padding(0, 2, 8, 0);
+            this._btnSeqPad3.Click += new EventHandler(this.BtnSeqPad3_Click);
+
+            this._lblSeqSep.Name = "_lblSeqSep";
+            this._lblSeqSep.Text = "分隔符";
+            this._lblSeqSep.Size = new Size(42, 28);
+            this._lblSeqSep.ForeColor = Color.FromArgb(71, 85, 105);
+            this._lblSeqSep.Font = new Font("微软雅黑", 8.25F);
+            this._lblSeqSep.TextAlign = ContentAlignment.MiddleLeft;
+            this._lblSeqSep.Margin = new Padding(0, 1, 3, 0);
+
+            this._btnSeqSepUnder.Name = "_btnSeqSepUnder";
+            StyleSmallOptionChip(this._btnSeqSepUnder, "_", 28);
+            this._btnSeqSepUnder.Click += new EventHandler(this.BtnSeqSepUnder_Click);
+
+            this._btnSeqSepDash.Name = "_btnSeqSepDash";
+            StyleSmallOptionChip(this._btnSeqSepDash, "-", 28);
+            this._btnSeqSepDash.Click += new EventHandler(this.BtnSeqSepDash_Click);
+
+            this._btnSeqSepSpace.Name = "_btnSeqSepSpace";
+            StyleSmallOptionChip(this._btnSeqSepSpace, "空格", 38);
+            this._btnSeqSepSpace.Click += new EventHandler(this.BtnSeqSepSpace_Click);
+
+            this._btnSeqSepNone.Name = "_btnSeqSepNone";
+            StyleSmallOptionChip(this._btnSeqSepNone, "无", 28);
+            this._btnSeqSepNone.Margin = new Padding(0, 2, 6, 0);
+            this._btnSeqSepNone.Click += new EventHandler(this.BtnSeqSepNone_Click);
+
+            this._lblSeqExample.Name = "_lblSeqExample";
+            this._lblSeqExample.Dock = DockStyle.Fill;
+            this._lblSeqExample.TextMultiLine = false;
+            this._lblSeqExample.AutoEllipsis = true;
+            this._lblSeqExample.ForeColor = Color.FromArgb(29, 78, 216);
+            this._lblSeqExample.Font = new Font("微软雅黑", 8.25F);
+            this._lblSeqExample.TextAlign = ContentAlignment.MiddleRight;
+            this._lblSeqExample.Text = "示例：01_原文件名.pdf";
 
             // 3.3 拆分清单表格卡片
             this._splitGridCard.Dock = DockStyle.Fill;
@@ -1048,6 +1209,8 @@ namespace WindowsFormsApp3.Forms.Panels
             this._splitSourcePanel.PerformLayout();
             this._splitRenameCard.ResumeLayout(false);
             this._splitRenamePanel.ResumeLayout(false);
+            this._splitSequenceBar.ResumeLayout(false);
+            this._splitSequenceFlow.ResumeLayout(false);
             this._splitGridCard.ResumeLayout(false);
             this._toolbarRow.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this._dgvPreview)).EndInit();
@@ -1107,6 +1270,21 @@ namespace WindowsFormsApp3.Forms.Panels
             btn.Size = new Size(width, 28);
             btn.Margin = new Padding(0, 1, 5, 0);
             btn.Font = new Font("微软雅黑", 8.5F);
+        }
+
+        private static void StyleSmallOptionChip(AntdUI.Button btn, string text, int width)
+        {
+            btn.Text = text;
+            btn.Tag = "custom_style";
+            btn.Type = AntdUI.TTypeMini.Default;
+            btn.BorderWidth = 1f;
+            btn.DefaultBack = Color.White;
+            btn.DefaultBorderColor = Color.FromArgb(203, 213, 225);
+            btn.ForeColor = Color.FromArgb(51, 65, 85);
+            btn.Radius = 6;
+            btn.Size = new Size(width, 26);
+            btn.Margin = new Padding(0, 2, 3, 0);
+            btn.Font = new Font("微软雅黑", 8.25F);
         }
 
         private void ConfigureGridStyle(Krypton.Toolkit.KryptonDataGridView grid)
@@ -1235,6 +1413,26 @@ namespace WindowsFormsApp3.Forms.Panels
         private AntdUI.Button _btnPresetPrefix;
         private AntdUI.Button _btnPresetSuffix;
         private AntdUI.Button _btnPresetImpose;
+        private AntdUI.Button _btnToggleSequence;
+
+        private CleanCardPanel _splitSequenceBar;
+        private FlowLayoutPanel _splitSequenceFlow;
+        private AntdUI.Label _lblSeqTitle;
+        private AntdUI.Label _lblSeqPos;
+        private AntdUI.Button _btnSeqPosBefore;
+        private AntdUI.Button _btnSeqPosAfter;
+        private AntdUI.Label _lblSeqStart;
+        private AntdUI.Input _txtSeqStart;
+        private AntdUI.Label _lblSeqPad;
+        private AntdUI.Button _btnSeqPad1;
+        private AntdUI.Button _btnSeqPad2;
+        private AntdUI.Button _btnSeqPad3;
+        private AntdUI.Label _lblSeqSep;
+        private AntdUI.Button _btnSeqSepUnder;
+        private AntdUI.Button _btnSeqSepDash;
+        private AntdUI.Button _btnSeqSepSpace;
+        private AntdUI.Button _btnSeqSepNone;
+        private AntdUI.Label _lblSeqExample;
 
         private CleanCardPanel _splitGridCard;
         private FlowLayoutPanel _toolbarRow;

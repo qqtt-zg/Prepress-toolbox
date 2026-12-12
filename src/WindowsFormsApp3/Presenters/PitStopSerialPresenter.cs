@@ -2265,18 +2265,23 @@ namespace WindowsFormsApp3.Presenters
             _lastAlertedCrossCheckSignature = signature;
             var items = CollectCrossCheckItems(_po);
             bool isMismatch = rawSummary.EffectiveStatus == PitStopPoStatus.Mismatch;
+            bool hasAutoSplit = items.Any(i => i.IsAutoSplit);
             var context = new PitStopCrossCheckAlertContext
             {
                 Title = isMismatch
                     ? "PitStop 固定信息核对提醒 - 存在冲突"
                     : (rawSummary.EffectiveStatus == PitStopPoStatus.SingleSideOnly
                         ? "PitStop 固定信息核对提醒 - 正文未读到文字"
-                        : "PitStop 固定信息核对提醒 - 请框选确认区域"),
+                        : (hasAutoSplit
+                            ? "PitStop 固定信息核对提醒 - 内容待人工确认"
+                            : "PitStop 固定信息核对提醒 - 请框选确认区域")),
                 Banner = isMismatch
                     ? $"检测到固定信息冲突（{rawSummary.StatusMessage}），请核对后再继续！"
                     : (rawSummary.EffectiveStatus == PitStopPoStatus.SingleSideOnly
                         ? "说明区检出固定信息，但正文未读到文字（可能已转曲或暂留空白），请目视或框选核对！"
-                        : "原稿暂未识别出明确的「正文 / 说明」分界锚点，请点击「框选两区核对」或人工确认！"),
+                        : (hasAutoSplit
+                            ? "已区分正文/说明两区，但部分字段内容需人工复核确认，请核对后再继续！"
+                            : "原稿暂未识别出明确的「正文 / 说明」分界锚点，请点击「框选两区核对」或人工确认！")),
                 FileName = Path.GetFileName(_path ?? ""),
                 EffectiveStatus = rawSummary.EffectiveStatus,
                 TriggeredBySendToMonitor = triggeredBySendToMonitor,

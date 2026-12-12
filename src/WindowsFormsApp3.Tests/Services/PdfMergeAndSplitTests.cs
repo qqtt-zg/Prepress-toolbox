@@ -552,6 +552,131 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal(2, dgvPreview.Rows.Count);
         }
 
+        [Fact]
+        public void ApplyRenameRule_SupportsSequenceBeforeAndAfterOriginalNameWithOuterPrefixAndSuffix()
+        {
+            var beforeRule = new PdfSplitRenameRule
+            {
+                Prefix = "1119-",
+                Suffix = "_OK",
+                SequenceEnabled = true,
+                SequencePosition = PdfSplitSequencePosition.BeforeName,
+                SequenceStart = 1,
+                SequencePadWidth = 3,
+                SequenceSeparator = "_"
+            };
+
+            Assert.False(new PdfSplitRenameRule { SequenceEnabled = true }.IsEmpty);
+            Assert.Equal("1119-001_690 HYS000165 铭牌_OK.pdf",
+                PdfMergeManifestHelper.ApplyRenameRule("690 HYS000165 铭牌.pdf", beforeRule, 1));
+            Assert.Equal("1119-002_691 YT-052 黑色铭牌_OK.pdf",
+                PdfMergeManifestHelper.ApplyRenameRule("691 YT-052 黑色铭牌.pdf", beforeRule, 2));
+
+            var afterRule = new PdfSplitRenameRule
+            {
+                Prefix = "1119-",
+                Suffix = "_OK",
+                SequenceEnabled = true,
+                SequencePosition = PdfSplitSequencePosition.AfterName,
+                SequenceStart = 10,
+                SequencePadWidth = 2,
+                SequenceSeparator = "-"
+            };
+
+            Assert.Equal("1119-690 铭牌-10_OK.pdf",
+                PdfMergeManifestHelper.ApplyRenameRule("690 铭牌.pdf", afterRule, 1));
+            Assert.Equal("1119-691 铭牌-11_OK.pdf",
+                PdfMergeManifestHelper.ApplyRenameRule("691 铭牌.pdf", afterRule, 2));
+
+            var compactRule = new PdfSplitRenameRule
+            {
+                SequenceEnabled = true,
+                SequencePosition = PdfSplitSequencePosition.BeforeName,
+                SequenceStart = 0,
+                SequencePadWidth = 1,
+                SequenceSeparator = string.Empty
+            };
+
+            Assert.Equal("0A.pdf", PdfMergeManifestHelper.ApplyRenameRule("A.pdf", compactRule, 1));
+            Assert.Equal("1B.pdf", PdfMergeManifestHelper.ApplyRenameRule("B.pdf", compactRule, 2));
+        }
+
+        [UIFact]
+        public async Task PdfSplitPanel_SequenceToggleAndOptionsUpdatePreviewAndResetCleanly()
+        {
+            string outDir = Path.Combine(_tempDir, "split_seq_out");
+            Directory.CreateDirectory(outDir);
+            string pdf1 = Path.Combine(_tempDir, "690 铭牌.pdf");
+            string pdf2 = Path.Combine(_tempDir, "691 贴纸.pdf");
+            CreateTestPdf(pdf1, 2, "P1");
+            CreateTestPdf(pdf2, 3, "P2");
+
+            using var host = new Form { Width = 1120, Height = 720 };
+            using var panel = new PdfSplitPanel { Dock = DockStyle.Fill };
+            host.Controls.Add(panel);
+            host.Show();
+            Application.DoEvents();
+
+            var txtOutName = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputName", true)));
+            var txtOutDir = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtMergeOutputDir", true)));
+            var btnGoToSplit = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnGoToSplitAfterMerge", true)));
+            var dgvPreview = Assert.IsType<Krypton.Toolkit.KryptonDataGridView>(Assert.Single(panel.Controls.Find("_dgvPreview", true)));
+
+            var btnToggleSequence = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnToggleSequence", true)));
+            var sequenceBar = Assert.Single(panel.Controls.Find("_splitSequenceBar", true));
+            var btnSeqPosAfter = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnSeqPosAfter", true)));
+            var txtSeqStart = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtSeqStart", true)));
+            var btnSeqPad3 = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnSeqPad3", true)));
+            var btnSeqSepDash = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnSeqSepDash", true)));
+            var lblSeqExample = Assert.Single(panel.Controls.Find("_lblSeqExample", true));
+            var txtPrefix = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtPrefix", true)));
+            var txtSuffix = Assert.IsType<AntdUI.Input>(Assert.Single(panel.Controls.Find("_txtSuffix", true)));
+            var btnPresetOrig = Assert.IsType<AntdUI.Button>(Assert.Single(panel.Controls.Find("_btnPresetOrig", true)));
+
+            panel.AddMergeFiles(new[] { pdf1, pdf2 });
+            txtOutName.Text = "序号拆分测试.pdf";
+            txtOutDir.Text = outDir;
+            await panel.ExecuteMergeAsync();
+
+            var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic);
+            onClick.Invoke(btnGoToSplit, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+
+            Assert.False(sequenceBar.Visible);
+            Assert.Equal("690 铭牌.pdf", dgvPreview.Rows[0].Cells["ColumnFileName"].Value?.ToString());
+
+            // 1. 展开加序号，默认 01_原名
+            onClick.Invoke(btnToggleSequence, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Assert.True(sequenceBar.Visible);
+            Assert.Equal("01_690 铭牌.pdf", dgvPreview.Rows[0].Cells["ColumnFileName"].Value?.ToString());
+            Assert.Equal("02_691 贴纸.pdf", dgvPreview.Rows[1].Cells["ColumnFileName"].Value?.ToString());
+
+            // 2. 输入前缀并切到 3 位数：前缀必须在序号前面
+            txtPrefix.Text = "1119-";
+            onClick.Invoke(btnSeqPad3, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Assert.Equal("1119-001_690 铭牌.pdf", dgvPreview.Rows[0].Cells["ColumnFileName"].Value?.ToString());
+            Assert.Equal("1119-002_691 贴纸.pdf", dgvPreview.Rows[1].Cells["ColumnFileName"].Value?.ToString());
+            Assert.Contains("1119-001_690 铭牌.pdf", lblSeqExample.Text);
+
+            // 3. 切到原名后(后缀前)、分隔符 '-'、起始 10、后缀 '_OK'
+            txtSuffix.Text = "_OK";
+            txtSeqStart.Text = "10";
+            onClick.Invoke(btnSeqPosAfter, new object[] { EventArgs.Empty });
+            onClick.Invoke(btnSeqSepDash, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Assert.Equal("1119-690 铭牌-010_OK.pdf", dgvPreview.Rows[0].Cells["ColumnFileName"].Value?.ToString());
+            Assert.Equal("1119-691 贴纸-011_OK.pdf", dgvPreview.Rows[1].Cells["ColumnFileName"].Value?.ToString());
+
+            // 4. 点保留原名后折叠序号并完整还原
+            onClick.Invoke(btnPresetOrig, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Assert.False(sequenceBar.Visible);
+            Assert.Equal("690 铭牌.pdf", dgvPreview.Rows[0].Cells["ColumnFileName"].Value?.ToString());
+            Assert.Equal("691 贴纸.pdf", dgvPreview.Rows[1].Cells["ColumnFileName"].Value?.ToString());
+        }
+
         private static void CreateTestPdfWithMmSize(string path, int pageCount, string textContent, float widthMm, float heightMm)
         {
             float ptPerMm = 72f / 25.4f;

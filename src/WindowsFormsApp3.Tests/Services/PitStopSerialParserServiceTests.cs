@@ -785,5 +785,39 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.False(proseOnly.HasDetectedPo);
             Assert.Empty(proseOnly.AdditionalChecks);
         }
+
+        [Fact]
+        public void AnalyzePoStitchesSplitFontFragmentsIgnoresSerialLabelAndMatchesUnlabeledBodyValue()
+        {
+            var anchors = new[] { "更改内容", "修改内容", "铭牌尺寸" };
+
+            PitStopPdfTextLine[] BuildSplitCorelLines(string bodyText) => new[]
+            {
+                new PitStopPdfTextLine(bodyText, new RectangleF(0.420f, 0.287f, 0.040f, 0.009f)),
+                new PitStopPdfTextLine("铭牌尺寸：66*30mm，条码尺寸：30*8MM，", new RectangleF(0.235f, 0.434f, 0.372f, 0.027f)),
+                new PitStopPdfTextLine("更改内容：", new RectangleF(0.235f, 0.499f, 0.089f, 0.027f)),
+                // CorelDRAW 混排 Arial + 微软雅黑导致同一行拆为 3 段（基线差 0.001）
+                new PitStopPdfTextLine("PO NO", new RectangleF(0.235f, 0.531f, 0.060f, 0.027f)),
+                new PitStopPdfTextLine(".：", new RectangleF(0.294f, 0.531f, 0.022f, 0.027f)),
+                new PitStopPdfTextLine("5199272-UK", new RectangleF(0.312f, 0.532f, 0.106f, 0.027f)),
+                new PitStopPdfTextLine("SERIAL NO", new RectangleF(0.235f, 0.563f, 0.093f, 0.027f)),
+                new PitStopPdfTextLine(".：", new RectangleF(0.327f, 0.563f, 0.022f, 0.027f)),
+                new PitStopPdfTextLine("HW906UK01050127000001-HW906UK01050127000147", new RectangleF(0.343f, 0.565f, 0.477f, 0.027f))
+            };
+
+            // 1. 正文标签转曲只保留 5199272-UK，说明区同排跨字体拆段也能正确拼接并绿灯一致
+            var ok = PitStopSerialParserService.AnalyzePo(BuildSplitCorelLines("5199272-UK"), RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(ok.IsAutoSplit);
+            Assert.Equal(PitStopPoStatus.Consistent, ok.Status);
+            Assert.Equal(new[] { "5199272-UK" }, ok.BodyValues);
+            Assert.Equal(new[] { "5199272-UK" }, ok.InstructionValues);
+
+            // 2. 若正文区仍是旧单号（未匹配 5199272-UK），必须继续保留单侧提醒防漏改，且说明区不会误读出 "SERIAL"
+            var oldBody = PitStopSerialParserService.AnalyzePo(BuildSplitCorelLines("5100000-UK"), RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(oldBody.IsAutoSplit);
+            Assert.Equal(PitStopPoStatus.SingleSideOnly, oldBody.Status);
+            Assert.Empty(oldBody.BodyValues);
+            Assert.Equal(new[] { "5199272-UK" }, oldBody.InstructionValues);
+        }
     }
 }

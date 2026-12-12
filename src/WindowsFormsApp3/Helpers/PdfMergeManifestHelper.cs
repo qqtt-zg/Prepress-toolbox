@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using iText.Kernel.Pdf;
@@ -12,6 +13,26 @@ namespace WindowsFormsApp3.Helpers
     /// <summary>
     /// 拆分文件批量重命名规则
     /// 所有字段留空时保持原文件名不变
+    /// </summary>
+    /// <summary>
+    /// 拆分序号插入位置
+    /// </summary>
+    public enum PdfSplitSequencePosition
+    {
+        /// <summary>
+        /// 插在原文件名前（外层前缀之后）：前缀 + 序号 + 分隔符 + 原名 + 后缀
+        /// </summary>
+        BeforeName,
+
+        /// <summary>
+        /// 插在原文件名后（外层后缀之前）：前缀 + 原名 + 分隔符 + 序号 + 后缀
+        /// </summary>
+        AfterName
+    }
+
+    /// <summary>
+    /// 拆分文件批量重命名规则
+    /// 所有字段留空且未启用序号时保持原文件名不变
     /// </summary>
     public class PdfSplitRenameRule
     {
@@ -36,12 +57,38 @@ namespace WindowsFormsApp3.Helpers
         public string ReplaceText { get; set; } = string.Empty;
 
         /// <summary>
+        /// 是否启用按拆分行顺序自动添加序号
+        /// </summary>
+        public bool SequenceEnabled { get; set; }
+
+        /// <summary>
+        /// 序号位置（原名前或原名后）
+        /// </summary>
+        public PdfSplitSequencePosition SequencePosition { get; set; } = PdfSplitSequencePosition.BeforeName;
+
+        /// <summary>
+        /// 序号起始数字（默认 1，最小 0）
+        /// </summary>
+        public int SequenceStart { get; set; } = 1;
+
+        /// <summary>
+        /// 序号位数（1=不补零，2=01，3=001）
+        /// </summary>
+        public int SequencePadWidth { get; set; } = 2;
+
+        /// <summary>
+        /// 序号与原文件名之间的分隔符
+        /// </summary>
+        public string SequenceSeparator { get; set; } = "_";
+
+        /// <summary>
         /// 当前是否为空规则（即保留原文件名）
         /// </summary>
         public bool IsEmpty =>
             string.IsNullOrEmpty(Prefix) &&
             string.IsNullOrEmpty(Suffix) &&
-            string.IsNullOrEmpty(FindText);
+            string.IsNullOrEmpty(FindText) &&
+            !SequenceEnabled;
     }
 
     /// <summary>
@@ -97,7 +144,23 @@ namespace WindowsFormsApp3.Helpers
 
                 string prefix = rule.Prefix ?? string.Empty;
                 string suffix = rule.Suffix ?? string.Empty;
-                baseName = prefix + baseName + suffix;
+                if (rule.SequenceEnabled)
+                {
+                    int start = Math.Max(0, rule.SequenceStart);
+                    int offset = Math.Max(0, fallbackIndex - 1);
+                    int padWidth = Math.Max(1, Math.Min(6, rule.SequencePadWidth));
+                    string seqToken = (start + offset).ToString("D" + padWidth, CultureInfo.InvariantCulture);
+                    string sep = rule.SequenceSeparator ?? string.Empty;
+
+                    // 前缀永远在最前、后缀永远在最后；序号紧贴原文件名前侧或后侧
+                    baseName = rule.SequencePosition == PdfSplitSequencePosition.AfterName
+                        ? prefix + baseName + sep + seqToken + suffix
+                        : prefix + seqToken + sep + baseName + suffix;
+                }
+                else
+                {
+                    baseName = prefix + baseName + suffix;
+                }
             }
 
             string sanitized = SanitizeFileName(baseName);

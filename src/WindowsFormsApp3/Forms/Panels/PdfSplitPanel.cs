@@ -70,6 +70,11 @@ namespace WindowsFormsApp3.Forms.Panels
         private CancellationTokenSource _splitLoadCts;
         private bool _isRecalculating;
         private bool _isUpdatingRenameInputs;
+        private bool _sequenceEnabled;
+        private PdfSplitSequencePosition _sequencePosition = PdfSplitSequencePosition.BeforeName;
+        private int _sequenceStart = 1;
+        private int _sequencePadWidth = 2;
+        private string _sequenceSeparator = "_";
 
         public PdfSplitPanel()
         {
@@ -80,6 +85,7 @@ namespace WindowsFormsApp3.Forms.Panels
             InitializeSplitGridEventsAndMenu();
             UpdateMergeSortHeaders();
             UpdateMergeOutputModeUi();
+            UpdateSequenceUi();
             SwitchMode(PanelMode.Merge);
         }
 
@@ -1640,6 +1646,8 @@ namespace WindowsFormsApp3.Forms.Panels
                 _dgvPreview.ResumeLayout();
                 _isRecalculating = false;
             }
+
+            UpdateSequenceExampleLabel();
         }
 
         private PdfSplitRenameRule GetCurrentRenameRule()
@@ -1649,7 +1657,12 @@ namespace WindowsFormsApp3.Forms.Panels
                 Prefix = _txtPrefix.Text ?? string.Empty,
                 Suffix = _txtSuffix.Text ?? string.Empty,
                 FindText = _txtFindText.Text ?? string.Empty,
-                ReplaceText = _txtReplaceText.Text ?? string.Empty
+                ReplaceText = _txtReplaceText.Text ?? string.Empty,
+                SequenceEnabled = _sequenceEnabled,
+                SequencePosition = _sequencePosition,
+                SequenceStart = _sequenceStart,
+                SequencePadWidth = _sequencePadWidth,
+                SequenceSeparator = _sequenceSeparator
             };
         }
 
@@ -1663,6 +1676,8 @@ namespace WindowsFormsApp3.Forms.Panels
 
         private void BtnPresetOrig_Click(object sender, EventArgs e)
         {
+            _sequenceEnabled = false;
+            UpdateSequenceUi();
             SetRenameInputs(string.Empty, string.Empty, string.Empty, string.Empty, clearManualOverrides: true);
         }
 
@@ -1679,6 +1694,161 @@ namespace WindowsFormsApp3.Forms.Panels
         private void BtnPresetImpose_Click(object sender, EventArgs e)
         {
             SetRenameInputs(string.Empty, "_待拼版", string.Empty, string.Empty, clearManualOverrides: false);
+        }
+
+        private void BtnToggleSequence_Click(object sender, EventArgs e)
+        {
+            _sequenceEnabled = !_sequenceEnabled;
+            UpdateSequenceUi();
+            ApplyRenameRuleToGrid(clearManualOverrides: false);
+        }
+
+        private void BtnSeqPosBefore_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequencePosition = PdfSplitSequencePosition.BeforeName);
+        }
+
+        private void BtnSeqPosAfter_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequencePosition = PdfSplitSequencePosition.AfterName);
+        }
+
+        private void BtnSeqPad1_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequencePadWidth = 1);
+        }
+
+        private void BtnSeqPad2_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequencePadWidth = 2);
+        }
+
+        private void BtnSeqPad3_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequencePadWidth = 3);
+        }
+
+        private void BtnSeqSepUnder_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequenceSeparator = "_");
+        }
+
+        private void BtnSeqSepDash_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequenceSeparator = "-");
+        }
+
+        private void BtnSeqSepSpace_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequenceSeparator = " ");
+        }
+
+        private void BtnSeqSepNone_Click(object sender, EventArgs e)
+        {
+            SetSequenceOption(() => _sequenceSeparator = string.Empty);
+        }
+
+        private void TxtSeqStart_TextChanged(object sender, EventArgs e)
+        {
+            if (_isUpdatingRenameInputs)
+                return;
+
+            string raw = (_txtSeqStart.Text ?? string.Empty).Trim();
+            _sequenceStart = int.TryParse(raw, out int parsed) ? Math.Max(0, parsed) : 1;
+            ApplyRenameRuleToGrid(clearManualOverrides: false);
+        }
+
+        private void SetSequenceOption(Action update)
+        {
+            update();
+            UpdateSequenceUi();
+            ApplyRenameRuleToGrid(clearManualOverrides: false);
+        }
+
+        private void UpdateSequenceUi()
+        {
+            _splitPagePanel.SuspendLayout();
+            _splitTopContainer.SuspendLayout();
+            _splitRenameCard.SuspendLayout();
+            try
+            {
+                _btnToggleSequence.Tag = "custom_style";
+                if (_sequenceEnabled)
+                {
+                    _btnToggleSequence.Text = "# 加序号 ✓";
+                    _btnToggleSequence.Type = AntdUI.TTypeMini.Primary;
+                    _btnToggleSequence.DefaultBack = Color.FromArgb(22, 119, 255);
+                    _btnToggleSequence.DefaultBorderColor = Color.FromArgb(22, 119, 255);
+                    _btnToggleSequence.ForeColor = Color.White;
+                    _btnToggleSequence.Font = new Font("微软雅黑", 8.5F, FontStyle.Bold);
+                }
+                else
+                {
+                    _btnToggleSequence.Text = "# 加序号";
+                    _btnToggleSequence.Type = AntdUI.TTypeMini.Default;
+                    _btnToggleSequence.DefaultBack = Color.FromArgb(238, 245, 255);
+                    _btnToggleSequence.DefaultBorderColor = Color.FromArgb(147, 197, 253);
+                    _btnToggleSequence.ForeColor = Color.FromArgb(22, 119, 255);
+                    _btnToggleSequence.Font = new Font("微软雅黑", 8.5F, FontStyle.Regular);
+                }
+
+                ApplySequenceChipStyle(_btnSeqPosBefore, _sequencePosition == PdfSplitSequencePosition.BeforeName);
+                ApplySequenceChipStyle(_btnSeqPosAfter, _sequencePosition == PdfSplitSequencePosition.AfterName);
+                ApplySequenceChipStyle(_btnSeqPad1, _sequencePadWidth == 1);
+                ApplySequenceChipStyle(_btnSeqPad2, _sequencePadWidth == 2);
+                ApplySequenceChipStyle(_btnSeqPad3, _sequencePadWidth == 3);
+                ApplySequenceChipStyle(_btnSeqSepUnder, _sequenceSeparator == "_");
+                ApplySequenceChipStyle(_btnSeqSepDash, _sequenceSeparator == "-");
+                ApplySequenceChipStyle(_btnSeqSepSpace, _sequenceSeparator == " ");
+                ApplySequenceChipStyle(_btnSeqSepNone, string.IsNullOrEmpty(_sequenceSeparator));
+
+                _splitSequenceBar.Visible = _sequenceEnabled;
+                _splitRenameCard.Height = _sequenceEnabled ? 92 : 50;
+                _splitTopContainer.Height = _sequenceEnabled ? 150 : 108;
+            }
+            finally
+            {
+                _splitRenameCard.ResumeLayout(true);
+                _splitTopContainer.ResumeLayout(true);
+                _splitPagePanel.ResumeLayout(true);
+            }
+
+            UpdateSequenceExampleLabel();
+        }
+
+        private static void ApplySequenceChipStyle(AntdUI.Button btn, bool active)
+        {
+            btn.Tag = "custom_style";
+            if (active)
+            {
+                btn.Type = AntdUI.TTypeMini.Primary;
+                btn.DefaultBack = Color.FromArgb(22, 119, 255);
+                btn.DefaultBorderColor = Color.FromArgb(22, 119, 255);
+                btn.ForeColor = Color.White;
+                btn.Font = new Font("微软雅黑", 8.25F, FontStyle.Bold);
+            }
+            else
+            {
+                btn.Type = AntdUI.TTypeMini.Default;
+                btn.DefaultBack = Color.White;
+                btn.DefaultBorderColor = Color.FromArgb(203, 213, 225);
+                btn.ForeColor = Color.FromArgb(51, 65, 85);
+                btn.Font = new Font("微软雅黑", 8.25F, FontStyle.Regular);
+            }
+        }
+
+        private void UpdateSequenceExampleLabel()
+        {
+            string sampleOriginal = "原文件名.pdf";
+            if (_dgvPreview != null && _dgvPreview.Rows.Count > 0)
+            {
+                var firstMeta = EnsureRowMeta(_dgvPreview.Rows[0], 0);
+                if (!string.IsNullOrWhiteSpace(firstMeta.OriginalFileName))
+                    sampleOriginal = firstMeta.OriginalFileName;
+            }
+
+            string example = PdfMergeManifestHelper.ApplyRenameRule(sampleOriginal, GetCurrentRenameRule(), 1);
+            _lblSeqExample.Text = $"示例：{example}";
         }
 
         private void SetRenameInputs(string prefix, string suffix, string findText, string replaceText, bool clearManualOverrides)
@@ -1701,11 +1871,14 @@ namespace WindowsFormsApp3.Forms.Panels
 
         private void ApplyRenameRuleToGrid(bool clearManualOverrides)
         {
+            UpdateSequenceExampleLabel();
+
             if (_dgvPreview.Rows.Count == 0)
                 return;
 
             var rule = GetCurrentRenameRule();
             _isRecalculating = true;
+            _dgvPreview.SuspendLayout();
             try
             {
                 for (int i = 0; i < _dgvPreview.Rows.Count; i++)
