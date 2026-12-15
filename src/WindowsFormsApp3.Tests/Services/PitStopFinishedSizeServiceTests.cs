@@ -26,9 +26,12 @@ namespace WindowsFormsApp3.Tests.Services
         [InlineData("铭牌尺寸：70×40mm，条码尺寸：30*8MM", 70f, 40f)]
         [InlineData("条码尺寸为：69*27MM，框内条码尺寸：62*18MM", 69f, 27f)]
         [InlineData("成品尺寸：２．８×０．５厘米", 28f, 5f)]
+        [InlineData("外箱条码尺寸：62×17mm，一式一份，白色贴纸，\n条码尺寸：60×15mm，条码采用Code 39", 62f, 17f)]
+        [InlineData("纸箱贴纸尺寸：80×30mm，条码尺寸：70×20mm", 80f, 30f)]
+        [InlineData("外箱尺寸：510×430mm，条码贴纸尺寸：62×17mm", 62f, 17f)]
         public void ReadsLabeledSizeAndPrefersFinishedProduct(string text, float width, float height)
         {
-            Assert.Equal(new SizeF(width, height), PitStopFinishedSizeService.FindExpectedSize(new[] { text }));
+            Assert.Equal(new SizeF(width, height), PitStopFinishedSizeService.FindExpectedSize(text.Split('\n')));
         }
 
         [Fact]

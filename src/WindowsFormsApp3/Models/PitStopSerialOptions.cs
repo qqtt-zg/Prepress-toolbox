@@ -37,6 +37,15 @@ namespace WindowsFormsApp3.Models
         /// 读取或拖入 PDF 后是否自动将成品正文区首个码标为 C0 M88 Y0 K0 标记色。
         /// </summary>
         public bool AutoTagFirstCodeColor { get; set; } = true;
+        /// <summary>
+        /// 检测到一式多份时，保存并移动/复制至监控若仅缺份数（页数=单份且尺寸、首尾码正常），
+        /// 是否免弹窗直接按设定页序复制补齐并送入监控目录。
+        /// </summary>
+        public bool AutoDuplicateMissingCopies { get; set; }
+        /// <summary>
+        /// 自动补齐一式多份时的页序：false=1122 同号连出（默认）；true=123123 整套循环。
+        /// </summary>
+        public bool AutoDuplicateAlternatingCycle { get; set; }
 
         internal PitStopSerialOptions Clone() => new PitStopSerialOptions
         {
@@ -57,7 +66,9 @@ namespace WindowsFormsApp3.Models
             AutoFillPreflight = AutoFillPreflight,
             IncludeDetectedPrefix = IncludeDetectedPrefix,
             SendToMonitorCopy = SendToMonitorCopy,
-            AutoTagFirstCodeColor = AutoTagFirstCodeColor
+            AutoTagFirstCodeColor = AutoTagFirstCodeColor,
+            AutoDuplicateMissingCopies = AutoDuplicateMissingCopies,
+            AutoDuplicateAlternatingCycle = AutoDuplicateAlternatingCycle
         };
 
         internal bool HasSameActionPreset(PitStopSerialOptions other) =>

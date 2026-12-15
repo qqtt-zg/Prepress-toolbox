@@ -562,6 +562,177 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
         }
 
+        private sealed class FakeAcrobatJsObject
+        {
+            public string path { get; set; }
+        }
+
+        private sealed class ThrowingAcrobatJsObject
+        {
+            public string path => throw new InvalidOperationException("JS 不可用");
+        }
+
+        [Fact]
+        public void TryReadAcrobatJsPath_ReadsPathPropertyViaInvokeMemberAndReportsErrors()
+        {
+            string raw = PitStopAcrobatMonitorTransferService.TryReadAcrobatJsPath(
+                new FakeAcrobatJsObject { path = "/F/威立德12月/810 HYS001797 25张 铭牌.pdf" },
+                out string okErr);
+            Assert.Null(okErr);
+            Assert.Equal("/F/威立德12月/810 HYS001797 25张 铭牌.pdf", raw);
+            Assert.Equal(
+                @"F:\威立德12月\810 HYS001797 25张 铭牌.pdf",
+                PitStopAcrobatMonitorTransferService.NormalizeAcrobatJsPath(raw));
+
+            string failed = PitStopAcrobatMonitorTransferService.TryReadAcrobatJsPath(
+                new ThrowingAcrobatJsObject(),
+                out string throwErr);
+            Assert.Null(failed);
+            Assert.Contains("InvalidOperationException", throwErr);
+
+            Assert.Null(PitStopAcrobatMonitorTransferService.TryReadAcrobatJsPath(null, out string nullErr));
+            Assert.Null(nullErr);
+        }
+
+        [UIFact]
+        public async Task AutoDuplicateMissingCopies_ShowsButtonOnlyForMultiCopyAndDuplicatesWithoutPromptWhenEnabled()
+        {
+            var prevOptions = AppSettings.PitStopSerialOptions.Clone();
+            try
+            {
+                // 先确保默认关闭，测试一式一份不显示按钮、一式两份显示按钮
+                AppSettings.UpdatePitStopSerialOptions(o =>
+                {
+                    o.SendToMonitorCopy = false;
+                    o.AutoDuplicateMissingCopies = false;
+                    o.AutoDuplicateAlternatingCycle = false;
+                });
+
+                string pdfPath = Path.Combine(_sourceDir, "820 HYS001812 6张 自动补份直通测试.pdf");
+                WriteMultiPagePdf(pdfPath, 49f, 49f, 3, "25391270462100001", "25391270462100003");
+
+                int alertCount = 0;
+                using var view = new PitStopSerialFloatingForm();
+                using var presenter = new PitStopSerialPresenter(
+                    view,
+                    _ => { },
+                    showFinishedSizeAlert: (_, _, _, _, _) =>
+                    {
+                        alertCount++;
+                        return (false, null, null);
+                    },
+                    saveInAcrobat: _ => new AcrobatDocActionResult { Success = true, DocumentWasOpen = true },
+                    closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true }),
+                    getMonitorDirectory: () => _monitorDir);
+
+                await presenter.OpenPathAsync(pdfPath, 1);
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(PitStopSerialPresenter);
+
+                // 1) 一式一份：不显示「自动补份」按钮
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式一份");
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+                Assert.False(view.IsAutoDuplicateButtonVisible);
+
+                // 2) 一式两份：显示「自动补份」按钮
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+                Assert.True(view.IsAutoDuplicateButtonVisible);
+                Assert.False(view.IsAutoDuplicateEnabled);
+
+                // 3) 开关关闭时点「保存并移至监控」：仍弹窗拦截、不补份、不移动
+                bool blockedWhenOff = await presenter.SendToMonitorAsync();
+                Assert.False(blockedWhenOff);
+                Assert.True(alertCount > 0);
+                Assert.True(File.Exists(pdfPath));
+                Assert.Equal(3, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+
+                // 4) 开启开关后再点「保存并移至监控」：0 弹窗，直接复制补成 6 页并移入监控目录
+                alertCount = 0;
+                AppSettings.UpdatePitStopSerialOptions(o => o.AutoDuplicateMissingCopies = true);
+                type.GetMethod("SyncAutoDuplicateView", flags).Invoke(presenter, null);
+                Assert.True(view.IsAutoDuplicateEnabled);
+
+                bool autoPassed = await presenter.SendToMonitorAsync();
+                Assert.True(autoPassed);
+                Assert.Equal(0, alertCount);
+                Assert.False(File.Exists(pdfPath));
+
+                string movedPath = Path.Combine(_monitorDir, Path.GetFileName(pdfPath));
+                Assert.True(File.Exists(movedPath));
+                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(movedPath, 1).TotalPages);
+            }
+            finally
+            {
+                AppSettings.UpdatePitStopSerialOptions(o =>
+                {
+                    o.SendToMonitorCopy = prevOptions.SendToMonitorCopy;
+                    o.AutoDuplicateMissingCopies = prevOptions.AutoDuplicateMissingCopies;
+                    o.AutoDuplicateAlternatingCycle = prevOptions.AutoDuplicateAlternatingCycle;
+                });
+            }
+        }
+
+        [UIFact]
+        public async Task AutoDuplicateMissingCopies_WhenSizeAlsoMismatches_StillBlocksAndPrompts()
+        {
+            var prevOptions = AppSettings.PitStopSerialOptions.Clone();
+            try
+            {
+                AppSettings.UpdatePitStopSerialOptions(o =>
+                {
+                    o.SendToMonitorCopy = false;
+                    o.AutoDuplicateMissingCopies = true;
+                    o.AutoDuplicateAlternatingCycle = false;
+                });
+
+                // 目标尺寸 45×45，但实际成品故意做成 80×50（同时存在尺寸不符与缺份）
+                string pdfPath = Path.Combine(_sourceDir, "822 HYS001818 6张 尺寸错不自动放行.pdf");
+                WriteMultiPagePdf(pdfPath, 80f, 50f, 3, "25391270462100001", "25391270462100003");
+
+                int alertCount = 0;
+                using var view = new PitStopSerialFloatingForm();
+                using var presenter = new PitStopSerialPresenter(
+                    view,
+                    _ => { },
+                    showFinishedSizeAlert: (_, _, _, _, _) =>
+                    {
+                        alertCount++;
+                        return (false, null, null);
+                    },
+                    saveInAcrobat: _ => new AcrobatDocActionResult { Success = true, DocumentWasOpen = true },
+                    closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true }),
+                    getMonitorDirectory: () => _monitorDir);
+
+                await presenter.OpenPathAsync(pdfPath, 1);
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(PitStopSerialPresenter);
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "S.N:25391270462100001-25391270462100003\n尺寸：45*45MM，一式两份");
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+
+                bool sent = await presenter.SendToMonitorAsync();
+                Assert.False(sent);
+                Assert.True(alertCount > 0);
+                Assert.True(File.Exists(pdfPath));
+                Assert.Equal(3, PitStopFinishedSizeService.ReadSavedDocument(pdfPath, 1).TotalPages);
+                Assert.False(File.Exists(Path.Combine(_monitorDir, Path.GetFileName(pdfPath))));
+            }
+            finally
+            {
+                AppSettings.UpdatePitStopSerialOptions(o =>
+                {
+                    o.SendToMonitorCopy = prevOptions.SendToMonitorCopy;
+                    o.AutoDuplicateMissingCopies = prevOptions.AutoDuplicateMissingCopies;
+                    o.AutoDuplicateAlternatingCycle = prevOptions.AutoDuplicateAlternatingCycle;
+                });
+            }
+        }
+
         private static void WritePdf(string path, float widthMm, float heightMm)
         {
             using var pdf = new PdfDocument(new PdfWriter(path));

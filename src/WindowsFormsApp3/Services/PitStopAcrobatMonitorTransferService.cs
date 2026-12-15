@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -228,11 +229,11 @@ namespace WindowsFormsApp3.Services
                     };
                 }
 
-                if (!TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _))
+                if (!TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _, out string matchDiagnostics))
                 {
                     if (IsFileWriteLocked(filePath))
                     {
-                        LogHelper.Warn($"文件仍被占用，但未在 Acrobat 打开列表中匹配到标签页：{filePath}");
+                        LogHelper.Warn($"文件仍被占用，但未在 Acrobat 打开列表中匹配到标签页：{filePath}（{matchDiagnostics}）");
                         return new AcrobatDocActionResult
                         {
                             Success = false,
@@ -401,40 +402,47 @@ namespace WindowsFormsApp3.Services
             try
             {
                 appObj = TryAttachRunningAcrobatApp();
-                if (appObj != null && TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _))
+                if (appObj != null)
                 {
-                    wasOpen = true;
-                    // 非明确放弃修改的场景，关页前必须确认文档已保存，严禁通过 AVDoc.Close(1) 静默丢弃未保存改动。
-                    bool canReadNeedsSave = TryReadNeedsSave(pdDocObj, out bool needsSave);
-                    if (ShouldBlockCloseForUnsavedState(discardUnsavedChanges, canReadNeedsSave, needsSave))
+                    if (TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _, out string closeDiagnostics))
                     {
-                        return new AcrobatDocActionResult
+                        wasOpen = true;
+                        // 非明确放弃修改的场景，关页前必须确认文档已保存，严禁通过 AVDoc.Close(1) 静默丢弃未保存改动。
+                        bool canReadNeedsSave = TryReadNeedsSave(pdDocObj, out bool needsSave);
+                        if (ShouldBlockCloseForUnsavedState(discardUnsavedChanges, canReadNeedsSave, needsSave))
                         {
-                            Success = false,
-                            DocumentWasOpen = true,
-                            Message = "Acrobat 中的当前文档仍有未保存的修改（或无法确认保存状态），已停止自动关闭。请先在 Acrobat 中按 Ctrl+S 保存后重试。"
-                        };
+                            return new AcrobatDocActionResult
+                            {
+                                Success = false,
+                                DocumentWasOpen = true,
+                                Message = "Acrobat 中的当前文档仍有未保存的修改（或无法确认保存状态），已停止自动关闭。请先在 Acrobat 中按 Ctrl+S 保存后重试。"
+                            };
+                        }
+
+                        // 先释放 PDDoc 引用，再调用 AVDoc.Close(1)（已确认无需保存，或调用方明确允许放弃修改）
+                        ReleaseComQuietly(pdDocObj);
+                        pdDocObj = null;
+
+                        dynamic avDoc = avDocObj;
+                        bool closed = (bool)avDoc.Close(1);
+                        ReleaseComQuietly(avDocObj);
+                        avDocObj = null;
+                        ReleaseComQuietly(appObj);
+                        appObj = null;
+
+                        if (!closed)
+                        {
+                            return new AcrobatDocActionResult
+                            {
+                                Success = false,
+                                DocumentWasOpen = true,
+                                Message = "未能自动关闭 Acrobat 中的标签页，请手动关闭后重试。"
+                            };
+                        }
                     }
-
-                    // 先释放 PDDoc 引用，再调用 AVDoc.Close(1)（已确认无需保存，或调用方明确允许放弃修改）
-                    ReleaseComQuietly(pdDocObj);
-                    pdDocObj = null;
-
-                    dynamic avDoc = avDocObj;
-                    bool closed = (bool)avDoc.Close(1);
-                    ReleaseComQuietly(avDocObj);
-                    avDocObj = null;
-                    ReleaseComQuietly(appObj);
-                    appObj = null;
-
-                    if (!closed)
+                    else if (IsFileWriteLocked(filePath))
                     {
-                        return new AcrobatDocActionResult
-                        {
-                            Success = false,
-                            DocumentWasOpen = true,
-                            Message = "未能自动关闭 Acrobat 中的标签页，请手动关闭后重试。"
-                        };
+                        LogHelper.Warn($"关闭前文件仍被占用，但未在 Acrobat 打开列表中匹配到标签页：{filePath}（{closeDiagnostics}）");
                     }
                 }
                 return new AcrobatDocActionResult { Success = true, DocumentWasOpen = wasOpen };
@@ -897,17 +905,60 @@ namespace WindowsFormsApp3.Services
             return -1;
         }
 
+        /// <summary>
+        /// 通过反射 IDispatch（BindingFlags.GetProperty）读取 Acrobat JSObject 的 path 属性。
+        /// Adobe Acrobat 的 JSObject 无标准 ITypeInfo，在 C# 中直接用 ((dynamic)jsObj).path
+        /// 会在 DLR ComBinder 中稳定抛出 ArgumentException (E_INVALIDARG)，必须通过 InvokeMember 读取。
+        /// </summary>
+        internal static string TryReadAcrobatJsPath(object jsObj, out string errorDetail)
+        {
+            errorDetail = null;
+            if (jsObj == null)
+                return null;
+
+            try
+            {
+                object rawPath = jsObj.GetType().InvokeMember(
+                    "path",
+                    BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance,
+                    binder: null,
+                    target: jsObj,
+                    args: null);
+                return Convert.ToString(rawPath);
+            }
+            catch (Exception ex)
+            {
+                Exception inner = ex is TargetInvocationException tie && tie.InnerException != null
+                    ? tie.InnerException
+                    : ex;
+                errorDetail = $"{inner.GetType().Name}: {inner.Message}";
+                return null;
+            }
+        }
+
         private static bool TryFindOpenAvDoc(
             object appObj,
             string targetPath,
             out object matchedAvDoc,
             out object matchedPdDoc,
             bool allowFileNameFallback,
-            out bool hasUnverifiedSameFileName)
+            out bool hasUnverifiedSameFileName) =>
+            TryFindOpenAvDoc(appObj, targetPath, out matchedAvDoc, out matchedPdDoc,
+                allowFileNameFallback, out hasUnverifiedSameFileName, out _);
+
+        private static bool TryFindOpenAvDoc(
+            object appObj,
+            string targetPath,
+            out object matchedAvDoc,
+            out object matchedPdDoc,
+            bool allowFileNameFallback,
+            out bool hasUnverifiedSameFileName,
+            out string diagnostics)
         {
             matchedAvDoc = null;
             matchedPdDoc = null;
             hasUnverifiedSameFileName = false;
+            diagnostics = null;
 
             dynamic app = appObj;
             int count = 0;
@@ -915,12 +966,14 @@ namespace WindowsFormsApp3.Services
             {
                 count = (int)app.GetNumAVDocs();
             }
-            catch
+            catch (Exception ex)
             {
+                diagnostics = $"GetNumAVDocs 失败: {ex.GetType().Name}: {ex.Message}";
                 return false;
             }
 
             var openDocInfos = new List<(string FullPath, string FileName)>(count);
+            var diagItems = new List<string>(count);
             var openAvDocs = new List<object>(count);
             var openPdDocs = new List<object>(count);
             try
@@ -946,18 +999,24 @@ namespace WindowsFormsApp3.Services
 
                         dynamic pdDoc = pdDocObj;
                         string fullPath = null;
+                        string jsError = null;
                         try
                         {
                             jsObj = pdDoc.GetJSObject();
                             if (jsObj != null)
                             {
-                                string jsPath = Convert.ToString(((dynamic)jsObj).path);
+                                string jsPath = TryReadAcrobatJsPath(jsObj, out jsError);
                                 fullPath = NormalizeFullPath(NormalizeAcrobatJsPath(jsPath));
                             }
+                            else
+                            {
+                                jsError = "JSObject=null";
+                            }
                         }
-                        catch
+                        catch (Exception ex)
                         {
                             // 某些受保护文档可能无法读 JSObject，此时 fullPath 保持 null，交由调用方决定是否允许兜底
+                            jsError = $"{ex.GetType().Name}: {ex.Message}";
                         }
                         finally
                         {
@@ -968,11 +1027,15 @@ namespace WindowsFormsApp3.Services
                         try { openName = Convert.ToString(pdDoc.GetFileName()); } catch { }
 
                         openDocInfos.Add((fullPath, openName));
+                        diagItems.Add(string.IsNullOrEmpty(jsError)
+                            ? $"[{i}] name={openName ?? "<null>"} path={fullPath ?? "<null>"}"
+                            : $"[{i}] name={openName ?? "<null>"} path={fullPath ?? "<null>"} jsErr={jsError}");
                         openAvDocs.Add(avDocObj);
                         openPdDocs.Add(pdDocObj);
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        diagItems.Add($"[{i}] readErr={ex.GetType().Name}: {ex.Message}");
                         ReleaseComQuietly(pdDocObj);
                         ReleaseComQuietly(avDocObj);
                     }
@@ -989,6 +1052,9 @@ namespace WindowsFormsApp3.Services
                     return true;
                 }
 
+                diagnostics = count == 0
+                    ? "GetNumAVDocs=0"
+                    : $"GetNumAVDocs={count}; {string.Join(" | ", diagItems)}";
                 return false;
             }
             finally

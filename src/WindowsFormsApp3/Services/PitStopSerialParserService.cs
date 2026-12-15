@@ -1396,6 +1396,8 @@ namespace WindowsFormsApp3.Services
                 bounds = RectangleF.Union(bounds, item.Bounds);
                 if (item.Spans != null && item.Spans.Count > 0)
                     spans.AddRange(item.Spans);
+                else if (part.Length > 0 && !item.Bounds.IsEmpty)
+                    spans.Add(new PitStopPdfTextSpan(part, item.Bounds, null, null));
             }
             return new PitStopPdfTextLine(sb.ToString(), bounds, spans);
         }
@@ -1712,9 +1714,10 @@ namespace WindowsFormsApp3.Services
             if (hb.IsEmpty || rawHeader.Length == 0)
                 return false;
 
-            // 计算表头词组在该行里的水平范围，兼容多个表头挤在同一行与独立单格表头。
-            float hLeft = hb.Left + (headerMatch.Index / (float)rawHeader.Length) * hb.Width;
-            float hRight = hb.Left + ((headerMatch.Index + headerMatch.Length) / (float)rawHeader.Length) * hb.Width;
+            // 计算表头词组在该行里的精确水平范围：优先复用表头行 Spans 真实坐标并按相邻列中点限宽，
+            // 防止多列合并表头用字符数线性插值时向左/右侵占邻列（如把 Measurement 列的 "CM)" 误算进 Lot No. 列）。
+            ResolveHeaderColumnBounds(headerLine, headerMatch,
+                out float hLeft, out float hRight, out float colLeftLimit, out float colRightLimit);
             float hWidth = Math.Max(0.01f, hRight - hLeft);
             float maxGap = Math.Max(0.065f, hb.Height * 4.5f);
 
@@ -1730,7 +1733,7 @@ namespace WindowsFormsApp3.Services
                     continue;
                 if (cand.Bounds.Top - hb.Bottom > maxGap)
                     continue;
-                if (cand.Bounds.Right < hLeft - 0.06f || cand.Bounds.Left > hRight + 0.06f)
+                if (cand.Bounds.Right < colLeftLimit - 0.045f || cand.Bounds.Left > colRightLimit + 0.045f)
                     continue;
                 candidatesBelow.Add(cand);
             }
@@ -1753,7 +1756,7 @@ namespace WindowsFormsApp3.Services
                     float tCenter = (token.Left + token.Right) * 0.5f;
                     float overlap = Math.Min(hRight, token.Right) - Math.Max(hLeft, token.Left);
                     float minW = Math.Max(0.002f, Math.Min(hWidth, token.Right - token.Left));
-                    bool insideColumn = tCenter >= hLeft - 0.015f && tCenter <= hRight + 0.015f;
+                    bool insideColumn = tCenter >= colLeftLimit && tCenter <= colRightLimit;
                     bool strongOverlap = overlap > 0f && overlap / minW >= 0.40f;
                     if (!insideColumn && !strongOverlap)
                         continue;
@@ -1770,6 +1773,112 @@ namespace WindowsFormsApp3.Services
             alignedTokens.Sort((a, b) => a.Left.CompareTo(b.Left));
             cellValue = string.Join(" ", alignedTokens.Select(t => t.Text)).Trim();
             return cellValue.Length > 0;
+        }
+
+        private static void ResolveHeaderColumnBounds(
+            PitStopPdfTextLine headerLine,
+            Match headerMatch,
+            out float hLeft,
+            out float hRight,
+            out float colLeftLimit,
+            out float colRightLimit)
+        {
+            string rawHeader = headerLine.Text ?? "";
+            RectangleF hb = headerLine.Bounds;
+            hLeft = hb.Left + (headerMatch.Index / (float)rawHeader.Length) * hb.Width;
+            hRight = hb.Left + ((headerMatch.Index + headerMatch.Length) / (float)rawHeader.Length) * hb.Width;
+            colLeftLimit = hLeft - 0.015f;
+            colRightLimit = hRight + 0.015f;
+
+            if (headerLine.Spans == null || headerLine.Spans.Count <= 1)
+                return;
+
+            string compactSpans = string.Concat(headerLine.Spans.Select(s => RemoveWhitespace(s.Text)));
+            string compactHeader = RemoveWhitespace(rawHeader);
+            if (!string.Equals(compactSpans, compactHeader, StringComparison.Ordinal))
+                return;
+
+            int matchNonWsStart = CountNonWhitespace(rawHeader, 0, headerMatch.Index);
+            int matchNonWsEnd = matchNonWsStart + CountNonWhitespace(rawHeader, headerMatch.Index, headerMatch.Length);
+            if (matchNonWsEnd <= matchNonWsStart)
+                return;
+
+            float? matchedLeft = null;
+            float? matchedRight = null;
+            float? prevSpanRight = null;
+            float? nextSpanLeft = null;
+            int cursor = 0;
+            foreach (var span in headerLine.Spans)
+            {
+                string st = span.Text ?? "";
+                int spanNonWs = CountNonWhitespace(st, 0, st.Length);
+                if (spanNonWs == 0 || span.Bounds.Width <= 0f)
+                    continue;
+
+                int spanStart = cursor;
+                int spanEnd = cursor + spanNonWs;
+                cursor = spanEnd;
+
+                if (spanEnd <= matchNonWsStart)
+                {
+                    if (!prevSpanRight.HasValue || span.Bounds.Right > prevSpanRight.Value)
+                        prevSpanRight = span.Bounds.Right;
+                    continue;
+                }
+
+                if (spanStart >= matchNonWsEnd)
+                {
+                    if (!nextSpanLeft.HasValue || span.Bounds.Left < nextSpanLeft.Value)
+                        nextSpanLeft = span.Bounds.Left;
+                    continue;
+                }
+
+                int segStart = Math.Max(spanStart, matchNonWsStart) - spanStart;
+                int segEnd = Math.Min(spanEnd, matchNonWsEnd) - spanStart;
+                float segLeft = span.Bounds.Left + (segStart / (float)spanNonWs) * span.Bounds.Width;
+                float segRight = span.Bounds.Left + (segEnd / (float)spanNonWs) * span.Bounds.Width;
+                matchedLeft = matchedLeft.HasValue ? Math.Min(matchedLeft.Value, segLeft) : segLeft;
+                matchedRight = matchedRight.HasValue ? Math.Max(matchedRight.Value, segRight) : segRight;
+            }
+
+            if (!matchedLeft.HasValue || !matchedRight.HasValue || matchedRight.Value <= matchedLeft.Value)
+                return;
+
+            hLeft = matchedLeft.Value;
+            hRight = matchedRight.Value;
+            colLeftLimit = hLeft - 0.015f;
+            colRightLimit = hRight + 0.015f;
+            if (prevSpanRight.HasValue && prevSpanRight.Value <= hLeft)
+                colLeftLimit = Math.Max(colLeftLimit, (prevSpanRight.Value + hLeft) * 0.5f);
+            if (nextSpanLeft.HasValue && nextSpanLeft.Value >= hRight)
+                colRightLimit = Math.Min(colRightLimit, (hRight + nextSpanLeft.Value) * 0.5f);
+        }
+
+        private static string RemoveWhitespace(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+            var sb = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (!char.IsWhiteSpace(text[i]))
+                    sb.Append(text[i]);
+            }
+            return sb.ToString();
+        }
+
+        private static int CountNonWhitespace(string text, int start, int length)
+        {
+            if (string.IsNullOrEmpty(text) || length <= 0)
+                return 0;
+            int end = Math.Min(text.Length, start + length);
+            int count = 0;
+            for (int i = Math.Max(0, start); i < end; i++)
+            {
+                if (!char.IsWhiteSpace(text[i]))
+                    count++;
+            }
+            return count;
         }
 
         private static IEnumerable<(float Left, float Right, string Text)> TokenizeLineHorizontally(PitStopPdfTextLine line)

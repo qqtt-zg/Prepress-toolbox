@@ -17,7 +17,7 @@ namespace WindowsFormsApp3.Services
         internal const double ToleranceMm = 0.1;
         private static readonly int[] AllowedIncreasesMm = { 0, 3, 4 };
         private static readonly Regex SizeLabel = new Regex(
-            @"(?<![\p{L}\p{N}])(?<label>(?:成品|铭牌|贴纸|标签|条码)?尺寸)[ \t]*(?:为[ \t]*)?:?[ \t]*(?<width>\d+(?:\.\d+)?)[ \t]*[x×*][ \t]*(?<height>\d+(?:\.\d+)?)[ \t]*(?<unit>mm|毫米|cm|厘米)(?![A-Z0-9])",
+            @"(?<![\p{L}\p{N}])(?<label>(?:(?:外箱|纸箱|内箱|彩盒|产品|机身|流水号)?(?:条码贴纸|条码标签|贴纸|标签|铭牌)|(?:外箱|纸箱|内箱|彩盒|产品|机身|流水号)条码|成品|条码)?尺寸)[ \t]*(?:为[ \t]*)?:?[ \t]*(?<width>\d+(?:\.\d+)?)[ \t]*[x×*][ \t]*(?<height>\d+(?:\.\d+)?)[ \t]*(?<unit>mm|毫米|cm|厘米)(?![A-Z0-9])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(150));
 
         internal static SizeF? FindExpectedSize(IEnumerable<string> lines)

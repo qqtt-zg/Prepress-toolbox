@@ -1215,5 +1215,57 @@ namespace WindowsFormsApp3.Tests.Forms
                 try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
             }
         }
+
+        [UIFact]
+        public void CrossCheckAlertForm_FitsAllCardsAndBottomButtonsWithoutCrushingHeight()
+        {
+            var context = new PitStopCrossCheckAlertContext
+            {
+                Title = "PitStop 固定信息核对提醒 - 正文未读到文字",
+                Banner = "说明区检出固定信息，但正文未读到文字（可能已转曲或暂留空白），请目视或框选核对！",
+                FileName = "897 HYS000037 75张 MGB-568 GTO2002 QTO-360石英炉外箱贴.pdf",
+                EffectiveStatus = PitStopPoStatus.SingleSideOnly,
+                Items = new[]
+                {
+                    new PitStopInfoFieldCheckResult
+                    {
+                        FieldName = "PO",
+                        Status = PitStopPoStatus.SingleSideOnly,
+                        BodyValues = Array.Empty<string>(),
+                        InstructionValues = new[] { "90001234" },
+                        HasDetected = true
+                    },
+                    new PitStopInfoFieldCheckResult
+                    {
+                        FieldName = "生产日期",
+                        Status = PitStopPoStatus.Consistent,
+                        BodyValues = new[] { "08.01.2027" },
+                        InstructionValues = new[] { "08.01.2027" },
+                        HasDetected = true
+                    },
+                    new PitStopInfoFieldCheckResult
+                    {
+                        FieldName = "批号",
+                        Status = PitStopPoStatus.SingleSideOnly,
+                        BodyValues = Array.Empty<string>(),
+                        InstructionValues = new[] { "2CI" },
+                        HasDetected = true
+                    }
+                }
+            };
+
+            using var alert = new PitStopCrossCheckAlertForm(context);
+            alert.Show();
+            Application.DoEvents();
+
+            var confirmBtn = Assert.Single(alert.Controls.Find("PitStopCrossCheckConfirmManual", true));
+            var btnBottomInClient = alert.PointToClient(confirmBtn.Parent.PointToScreen(
+                new Point(confirmBtn.Left, confirmBtn.Bottom))).Y;
+
+            // 弹窗高度必须完整容纳全部 3 张卡片、提示条与底部操作按钮，不可再被压扁到 220px
+            Assert.True(alert.ClientSize.Height > 320, $"弹窗高度过小：{alert.ClientSize.Height}");
+            Assert.True(btnBottomInClient <= alert.ClientSize.Height,
+                $"底部按钮被截断：按钮底边 {btnBottomInClient} > 客户区高度 {alert.ClientSize.Height}");
+        }
     }
 }

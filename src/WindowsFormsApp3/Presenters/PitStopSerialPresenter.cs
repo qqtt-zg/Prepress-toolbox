@@ -101,6 +101,7 @@ namespace WindowsFormsApp3.Presenters
         private FileSystemWatcher _workCopyWatcher;
         private PdfFileStamp? _workCopyLastSyncedVersion;
         private bool _sendToMonitorInProgress;
+        private bool _pendingAutoDuplicateOnSend;
         private bool _syncingWorkCopyToSource;
         private bool _watchExternalFileClose;
         private bool _observedExternalFileOpen;
@@ -169,6 +170,7 @@ namespace WindowsFormsApp3.Presenters
             _view.DockStateChanged += SaveDockState;
             _view.VisibleChanged += ViewVisibilityChanged;
             _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
+            SyncAutoDuplicateView();
             SyncFirstCodeColorView();
         }
 
@@ -314,6 +316,19 @@ namespace WindowsFormsApp3.Presenters
             {
                 if (!_captureInProgress && !_pasteInProgress && !_firstCodeColorBusy)
                     ToggleAutoTagColor();
+                return;
+            }
+            if (command == PitStopHelperCommand.ToggleAutoDuplicateCopies)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
+                    ToggleAutoDuplicateCopies();
+                return;
+            }
+            if (command == PitStopHelperCommand.SetAutoDuplicatePatternContinuous ||
+                command == PitStopHelperCommand.SetAutoDuplicatePatternAlternating)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
+                    SetAutoDuplicatePattern(alternatingCycle: command == PitStopHelperCommand.SetAutoDuplicatePatternAlternating);
                 return;
             }
 
@@ -599,8 +614,42 @@ namespace WindowsFormsApp3.Presenters
             _confirmedPreflightDialog = IntPtr.Zero;
             RefreshAnalysis();
             _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
+            SyncAutoDuplicateView();
             SyncFirstCodeColorView();
             UpdateWatchTimerState();
+        }
+
+        private PdfSplitService.PageCopyPattern CurrentAutoDuplicatePattern =>
+            Options.AutoDuplicateAlternatingCycle
+                ? PdfSplitService.PageCopyPattern.AlternatingCycle
+                : PdfSplitService.PageCopyPattern.ContinuousRepeat;
+
+        private void SyncAutoDuplicateView()
+        {
+            if (_disposed || _view.IsDisposed)
+                return;
+            _view.UpdateAutoDuplicateState(
+                Options.AutoDuplicateMissingCopies,
+                Options.AutoDuplicateAlternatingCycle);
+        }
+
+        private void ToggleAutoDuplicateCopies()
+        {
+            bool next = !Options.AutoDuplicateMissingCopies;
+            AppSettings.UpdatePitStopSerialOptions(options => options.AutoDuplicateMissingCopies = next);
+            SyncAutoDuplicateView();
+            string patternText = Options.AutoDuplicateAlternatingCycle ? "123123 整套循环" : "1122 同号连出";
+            _view.ShowStatus(next
+                ? $"已开启自动补份（{patternText}）：保存并送监控若仅缺份数将免弹窗直接补齐"
+                : "已关闭自动补份：缺份时将恢复弹窗确认");
+        }
+
+        private void SetAutoDuplicatePattern(bool alternatingCycle)
+        {
+            AppSettings.UpdatePitStopSerialOptions(options => options.AutoDuplicateAlternatingCycle = alternatingCycle);
+            SyncAutoDuplicateView();
+            string patternText = alternatingCycle ? "123123 整套循环" : "1122 同号连出";
+            _view.ShowStatus($"自动补份页序已切换为：{patternText}");
         }
 
         private void ToggleAutoTagColor()
@@ -1113,8 +1162,42 @@ namespace WindowsFormsApp3.Presenters
                 // 用户显式点击送出时先关闭可能残留的旧弹窗并重置去重签名，确保最新核对不通过时必定弹出明显提醒
                 CloseActiveFinishedSizeAlert();
                 _lastAlertedFinishedSignature = null;
+                _pendingAutoDuplicateOnSend = false;
                 await RecheckSavedSizeAsync(force: true);
                 token.ThrowIfCancellationRequested();
+
+                // 2.5 已开启「一式多份缺份自动补份」且仅缺份数（尺寸与首尾码均正常）时，免弹窗直接补齐并送入监控
+                if (_pendingAutoDuplicateOnSend)
+                {
+                    _pendingAutoDuplicateOnSend = false;
+                    var pattern = CurrentAutoDuplicatePattern;
+                    var postAction = copyMode
+                        ? PitStopDuplicatePostAction.CopyToMonitor
+                        : PitStopDuplicatePostAction.MoveToMonitor;
+                    string patternText = pattern == PdfSplitService.PageCopyPattern.ContinuousRepeat
+                        ? "1122 同号连出"
+                        : "123123 整套循环";
+                    int targetCopies = Math.Max(2, _detectedPagePlan?.Copies ?? 2);
+                    _view.ShowStatus($"检测到缺一式{targetCopies}份，正按「{patternText}」自动补齐并{verb}至监控…");
+                    LogHelper.Info($"[PitStop 送入监控] 已开启自动补份，免弹窗按「{patternText}」补齐一式{targetCopies}份并{verb}：{currentPath}");
+
+                    var dupResult = await DuplicateSavedPdfToCopiesAsync(
+                        currentPath, pattern, postAction, preResolvedMonitorDir: monitorDir);
+                    token.ThrowIfCancellationRequested();
+                    if (!dupResult.Success)
+                    {
+                        string reason = dupResult.Message ?? $"自动补齐一式{targetCopies}份并{verb}失败。";
+                        _view.ShowStatus(reason);
+                        if (!_finishedSizeAlertOpen)
+                        {
+                            NotifyTransferAlert($"文件未{verb}（自动补份失败）",
+                                $"未能自动补齐一式{targetCopies}份并{verb}到监控目录！\n\n文件：{fileName}\n原因：{reason}\n\n请核对文件后重试。");
+                        }
+                        UpdateWatchTimerState();
+                        return false;
+                    }
+                    return true;
+                }
 
                 if (_view.LastFinishedSizeMatches == false)
                 {
@@ -1217,6 +1300,7 @@ namespace WindowsFormsApp3.Presenters
             }
             finally
             {
+                _pendingAutoDuplicateOnSend = false;
                 _sendToMonitorInProgress = false;
                 if (!_disposed && !_view.IsDisposed)
                 {
@@ -1592,11 +1676,39 @@ namespace WindowsFormsApp3.Presenters
             if (matches != false)
                 return;
 
+            // 送入监控且开启了「缺份自动补份」时，仅当 100% 确认为单纯缺少一式多份且尺寸、首尾码均无异常，
+            // 跳过拦截弹窗，交由 SendToMonitorAsync 直接自动复制补齐并送出。
+            if (ShouldAutoDuplicateOnSendToMonitor(
+                _sendToMonitorInProgress,
+                Options.AutoDuplicateMissingCopies,
+                sizeMatch,
+                pagesMatch,
+                pageDiagnosis,
+                serialMatch))
+            {
+                _pendingAutoDuplicateOnSend = true;
+                return;
+            }
+
             TryNotifyFinishedSizeMismatch(label, fullDetails,
                 sizeBadge, sizeDetails, sizeMatch,
                 pageDetails, pagesMatch, pageDiagnosis,
                 serialBadge, serialDetails, serialMatch);
         }
+
+        internal static bool ShouldAutoDuplicateOnSendToMonitor(
+            bool sendToMonitorInProgress,
+            bool autoDuplicateEnabled,
+            bool? sizeMatch,
+            bool? pagesMatch,
+            PitStopPageCountDiagnosis pageDiagnosis,
+            bool? serialMatch) =>
+            sendToMonitorInProgress &&
+            autoDuplicateEnabled &&
+            pagesMatch == false &&
+            pageDiagnosis.CanAutoDuplicate &&
+            sizeMatch != false &&
+            serialMatch != false;
 
         private string GetSavedSerialBoundsDetails(out string badge, out bool? matches)
         {
@@ -1745,7 +1857,8 @@ namespace WindowsFormsApp3.Presenters
         internal async Task<(bool Success, string Message)> DuplicateSavedPdfToCopiesAsync(
             string targetPath,
             PdfSplitService.PageCopyPattern pattern,
-            PitStopDuplicatePostAction postAction = PitStopDuplicatePostAction.KeepLocal)
+            PitStopDuplicatePostAction postAction = PitStopDuplicatePostAction.KeepLocal,
+            string preResolvedMonitorDir = null)
         {
             if (_disposed || string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
                 return (false, "目标 PDF 不存在，无法补成一式多份。");
@@ -1767,7 +1880,9 @@ namespace WindowsFormsApp3.Presenters
             string monitorDir = null;
             if (wantsTransfer)
             {
-                monitorDir = ResolveMonitorDirectory(_activeFinishedSizeAlert);
+                monitorDir = !string.IsNullOrWhiteSpace(preResolvedMonitorDir)
+                    ? preResolvedMonitorDir
+                    : ResolveMonitorDirectory(_activeFinishedSizeAlert);
                 if (string.IsNullOrWhiteSpace(monitorDir))
                     return (false, $"未选择监控路径，已取消补齐并{transferVerb}。");
             }
@@ -2211,7 +2326,9 @@ namespace WindowsFormsApp3.Presenters
             var items = new List<PitStopInfoFieldCheckResult>();
             if (po == null)
                 return items;
-            if (po.HasDetectedPo)
+            // 仅当正文或说明区至少一侧检出值（或存在待区分/格式异常）时才纳入核对项；
+            // 模板中空白未用的表头（如正文有空 Cust. Order No. 格且说明区未写 PO -> Status=NotDetected）不误报为待核对。
+            if (po.HasDetectedPo && po.Status != PitStopPoStatus.NotDetected)
             {
                 items.Add(new PitStopInfoFieldCheckResult
                 {
@@ -2227,7 +2344,7 @@ namespace WindowsFormsApp3.Presenters
             {
                 foreach (var check in po.AdditionalChecks)
                 {
-                    if (check?.HasDetected == true)
+                    if (check?.HasDetected == true && check.Status != PitStopPoStatus.NotDetected)
                         items.Add(check);
                 }
             }

@@ -50,8 +50,8 @@ namespace WindowsFormsApp3.Forms.Utils
             TopMost = true;
             BackColor = Color.White;
 
-            const int formWidth = 576;
-            const int innerWidth = 540;
+            const int formWidth = 608;
+            const int innerWidth = 572;
             var root = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -62,18 +62,31 @@ namespace WindowsFormsApp3.Forms.Utils
                 BackColor = Color.White
             };
 
-            // 1. 顶部红/琥珀提示横幅
+            // 1. 顶部红/琥珀提示横幅（自动按文字折行高度撑开，避免长标题被截断成省略号）
             Color bannerBack = isMismatch ? Color.FromArgb(254, 242, 242) : Color.FromArgb(255, 251, 235);
             Color bannerBorder = isMismatch ? Color.FromArgb(254, 202, 202) : Color.FromArgb(253, 230, 138);
             Color bannerStripe = isMismatch ? Color.FromArgb(220, 38, 38) : Color.FromArgb(217, 119, 6);
             Color bannerMainFore = isMismatch ? Color.FromArgb(185, 28, 28) : Color.FromArgb(146, 64, 14);
             Color bannerSubFore = isMismatch ? Color.FromArgb(127, 29, 29) : Color.FromArgb(120, 53, 15);
 
+            string bannerText = string.IsNullOrWhiteSpace(context.Banner)
+                ? (isMismatch
+                    ? "检测到固定信息与客户说明不一致，请先确认后再继续！"
+                    : "检测到固定信息待核对（正文转曲/空白或需框选区分），请确认！")
+                : context.Banner;
+            var bannerMainFont = new Font("Microsoft YaHei UI", 9.4f, FontStyle.Bold);
+            var bannerSubFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
+            int bannerTextWidth = innerWidth - 24;
+            int bannerMainH = Math.Max(22, TextRenderer.MeasureText(
+                bannerText, bannerMainFont, new Size(bannerTextWidth, 120), TextFormatFlags.WordBreak).Height + 2);
+            int bannerSubTop = 8 + bannerMainH + 3;
+            int bannerPanelH = bannerSubTop + 22 + 6;
+
             var bannerPanel = new Panel
             {
                 Name = "PitStopCrossCheckBanner",
                 Width = innerWidth,
-                Height = 56,
+                Height = bannerPanelH,
                 BackColor = bannerBack,
                 Margin = new Padding(0, 0, 0, 10)
             };
@@ -86,24 +99,19 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             var bannerMain = new Label
             {
-                Text = string.IsNullOrWhiteSpace(context.Banner)
-                    ? (isMismatch
-                        ? "检测到固定信息与客户说明不一致，请先确认后再继续！"
-                        : "检测到固定信息待核对（正文转曲/空白或需框选区分），请确认！")
-                    : context.Banner,
-                Font = new Font("Microsoft YaHei UI", 9.4f, FontStyle.Bold),
+                Text = bannerText,
+                Font = bannerMainFont,
                 ForeColor = bannerMainFore,
                 BackColor = Color.Transparent,
-                Bounds = new Rectangle(12, 7, innerWidth - 20, 22),
-                AutoEllipsis = true
+                Bounds = new Rectangle(12, 8, bannerTextWidth, bannerMainH)
             };
             var bannerSub = new Label
             {
                 Text = "文件：" + (string.IsNullOrWhiteSpace(context.FileName) ? "当前文档" : Path.GetFileName(context.FileName)),
-                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular),
+                Font = bannerSubFont,
                 ForeColor = bannerSubFore,
                 BackColor = Color.Transparent,
-                Bounds = new Rectangle(12, 30, innerWidth - 20, 20),
+                Bounds = new Rectangle(12, bannerSubTop, bannerTextWidth, 20),
                 AutoEllipsis = true
             };
             bannerPanel.Controls.AddRange(new Control[] { bannerMain, bannerSub });
@@ -116,24 +124,28 @@ namespace WindowsFormsApp3.Forms.Utils
                 root.Controls.Add(CreateFieldCard(item, innerWidth));
             }
 
-            // 3. 说明提示条
+            // 3. 说明提示条（按实际折行高度计算，避免高 DPI 下文字上下裁切）
+            string tipText = context.TriggeredBySendToMonitor
+                ? "点击「我已核对无误，确认放行」将解除拦截并放行后续送监控；也可先点「框选两区核对」重新圈选对比。"
+                : "若确认为正文转曲/原稿不印该项且你已目视核对无误，可点「我已核对无误，确认放行」；若未分清区域可点「框选两区核对」。";
+            var tipFont = new Font("Microsoft YaHei UI", 8.2f);
+            int tipTextH = Math.Max(34, TextRenderer.MeasureText(
+                tipText, tipFont, new Size(innerWidth - 20, 120), TextFormatFlags.WordBreak).Height + 6);
             var tipPanel = new Panel
             {
                 Width = innerWidth,
-                Height = 46,
+                Height = tipTextH + 12,
                 BackColor = Color.FromArgb(241, 245, 249),
                 Margin = new Padding(0, 2, 0, 12)
             };
             var tipLabel = new Label
             {
-                Text = context.TriggeredBySendToMonitor
-                    ? "点击「我已核对无误，确认放行」将解除拦截并放行后续送监控；也可先点「框选两区核对」重新圈选对比。"
-                    : "若确认为正文转曲/原稿不印该项且你已目视核对无误，可点「我已核对无误，确认放行」；若未分清区域可点「框选两区核对」。",
-                Font = new Font("Microsoft YaHei UI", 8.2f),
+                Text = tipText,
+                Font = tipFont,
                 ForeColor = Color.FromArgb(71, 85, 105),
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Bounds = new Rectangle(10, 4, innerWidth - 20, 38)
+                Bounds = new Rectangle(10, 6, innerWidth - 20, tipTextH)
             };
             tipPanel.Controls.Add(tipLabel);
             root.Controls.Add(tipPanel);
@@ -220,17 +232,34 @@ namespace WindowsFormsApp3.Forms.Utils
 
             void AdjustWindowHeight()
             {
-                int contentH = root.Padding.Vertical;
+                // 注意：WinForms 在 Form.Show() 之前子控件 c.Visible 恒为 false，
+                // 不可用 c.Visible 过滤，否则窗口高度会被压扁到最小值导致内容与底部按钮被截断。
+                int contentH = root.Padding.Top + root.Padding.Bottom;
+                int contentW = root.Padding.Left + root.Padding.Right;
                 foreach (Control c in root.Controls)
                 {
-                    if (c.Visible)
-                        contentH += c.Height + c.Margin.Vertical;
+                    contentH += c.Height + c.Margin.Top + c.Margin.Bottom;
+                    int requiredW = root.Padding.Left + root.Padding.Right + c.Width + c.Margin.Left + c.Margin.Right;
+                    if (requiredW > contentW)
+                        contentW = requiredW;
                 }
-                int maxH = Math.Max(320, Screen.FromControl(this).WorkingArea.Height - 40);
-                ClientSize = new Size(formWidth, Math.Min(maxH, Math.Max(220, contentH + 4)));
+                var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+                int nonClientH = Math.Max(32, Height - ClientSize.Height);
+                int maxClientH = Math.Max(360, workArea.Height - nonClientH - 48);
+                int targetW = Math.Max(formWidth, contentW + 8);
+                int targetH = Math.Min(maxClientH, Math.Max(220, contentH + 12));
+                ClientSize = new Size(targetW, targetH);
+                if (Visible)
+                {
+                    int clampedTop = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+                    int clampedLeft = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+                    Location = new Point(clampedLeft, clampedTop);
+                }
             }
 
             AdjustWindowHeight();
+            // Load 阶段在系统完成 DPI 缩放后再复算一次高度，确保 125%/150% 高分屏也不出现截断与多余滚动条。
+            Load += (_, _) => AdjustWindowHeight();
         }
 
         private static Panel CreateFieldCard(PitStopInfoFieldCheckResult item, int width)

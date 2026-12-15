@@ -11,7 +11,8 @@ namespace WindowsFormsApp3.Forms.Utils
     internal enum PitStopHelperCommand
     {
         ReadAcrobat, CaptureOcr, Open, PreviousPage, NextPage, Regions, ConfirmJob, QuickRelease, Settings, CopyFirst, CopyTemplate, CopyPo,
-        PasteFirst, ToggleSerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy, ToggleAutoTagColor, RecolorFirstCode
+        PasteFirst, ToggleSerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy, ToggleAutoTagColor, RecolorFirstCode,
+        ToggleAutoDuplicateCopies, SetAutoDuplicatePatternContinuous, SetAutoDuplicatePatternAlternating
     }
 
     internal sealed class PitStopFloatingDisplayModel
@@ -70,11 +71,19 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private readonly Panel _autoTagRow;
         private readonly AutoTagCheckButton _autoTagToggle;
+        private readonly CrispFlatButton _autoDuplicateButton;
+        private readonly ContextMenuStrip _autoDuplicateMenu;
+        private readonly ToolStripMenuItem _autoDuplicateContinuousItem;
+        private readonly ToolStripMenuItem _autoDuplicateAlternatingItem;
         private readonly CrispFlatButton _recolorButton;
         private bool _autoTagColorEnabled = true;
         private bool _firstCodeTagged;
         private bool _firstCodeColorBusy;
         private bool _canRecolorFirstCode;
+        private bool _autoDuplicateVisible;
+        private bool _autoDuplicateEnabled;
+        private bool _autoDuplicateAlternatingCycle;
+        private int _currentCopiesPerNumber = 1;
 
         private readonly Panel _primaryRow;
         private readonly Button _readButton;
@@ -281,6 +290,32 @@ namespace WindowsFormsApp3.Forms.Utils
                 Name = "PitStopAutoTagToggle"
             };
             _tips.SetToolTip(_autoTagToggle, "开启后，每次「读当前页」或拖入 PDF 将自动把成品正文区首个码标为专色 PitStop（备用显示色 C0 M88 Y0 K0，不受文件 ICC 影响）");
+
+            // 方案 C：检测到一式多份时，并入标色行右侧显示紧凑「自动补份:开/关」按钮（不增加额外行高，右键可切 1122/123123 页序）
+            _autoDuplicateMenu = new ContextMenuStrip();
+            _autoDuplicateContinuousItem = new ToolStripMenuItem("1122 同号连出（默认）");
+            _autoDuplicateContinuousItem.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.SetAutoDuplicatePatternContinuous);
+            _autoDuplicateAlternatingItem = new ToolStripMenuItem("123123 整套循环");
+            _autoDuplicateAlternatingItem.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.SetAutoDuplicatePatternAlternating);
+            _autoDuplicateMenu.Items.AddRange(new ToolStripItem[] { _autoDuplicateContinuousItem, _autoDuplicateAlternatingItem });
+
+            _autoDuplicateButton = new CrispFlatButton
+            {
+                Name = "PitStopAutoDuplicateCopies",
+                Text = "自动补份:关",
+                Font = _uiSmallBoldFont,
+                FlatStyle = FlatStyle.Flat,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                UseVisualStyleBackColor = false,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+                Visible = false,
+                ContextMenuStrip = _autoDuplicateMenu
+            };
+            _autoDuplicateButton.FlatAppearance.BorderSize = 1;
+            _autoDuplicateButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.ToggleAutoDuplicateCopies);
+
             _recolorButton = new CrispFlatButton
             {
                 Name = "PitStopRecolorFirstCode",
@@ -296,8 +331,9 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             _recolorButton.FlatAppearance.BorderSize = 1;
             _recolorButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.RecolorFirstCode);
-            _autoTagRow.Controls.AddRange(new Control[] { _autoTagToggle, _recolorButton });
+            _autoTagRow.Controls.AddRange(new Control[] { _autoTagToggle, _autoDuplicateButton, _recolorButton });
             ApplyFirstCodeColorVisuals();
+            ApplyAutoDuplicateVisuals();
 
             // 4. 主操作按钮行（去掉「选PDF」改由拖入文件触发并自动打开，4 按钮更宽敞易点）
             _primaryRow = new Panel { BackColor = Color.White };
@@ -558,6 +594,8 @@ namespace WindowsFormsApp3.Forms.Utils
             _poStatus = model.PoStatus;
             _hidePoBadge = model.HasDocument && model.HidePoBadge;
             _hasDocument = model.HasDocument;
+            _currentCopiesPerNumber = model.HasDocument ? Math.Max(1, model.CopiesPerNumber) : 1;
+            _autoDuplicateVisible = model.HasDocument && _currentCopiesPerNumber > 1;
             _canQuickRelease = model.HasDocument && model.CanQuickRelease && model.Counter == null;
             _isManuallyReleased = model.HasDocument && model.IsManuallyReleased && model.Counter != null;
 
@@ -657,6 +695,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
             // 动态步骤聚焦：未读稿时「读当前页」为主蓝；读到可填稿件后「填变量」升为主蓝、「读当前页」退为浅蓝、「复制字段」清爽白底
             StylePrimaryWorkflowButtons(model.HasDocument, model.CanCopyTemplate);
+            ApplyAutoDuplicateVisuals();
             ApplySendToMonitorVisuals();
             ApplyFirstCodeColorVisuals();
 
@@ -721,11 +760,63 @@ namespace WindowsFormsApp3.Forms.Utils
             _tips.SetToolTip(_recolorButton, tip);
         }
 
+        internal bool IsAutoDuplicateButtonVisible => _autoDuplicateVisible;
+
+        internal bool IsAutoDuplicateEnabled => _autoDuplicateEnabled;
+
+        internal void UpdateAutoDuplicateState(bool enabled, bool alternatingCycle)
+        {
+            _autoDuplicateEnabled = enabled;
+            _autoDuplicateAlternatingCycle = alternatingCycle;
+            ApplyAutoDuplicateVisuals();
+            ApplySendToMonitorVisuals();
+            Relayout();
+            InvalidateVisuals();
+        }
+
+        private void ApplyAutoDuplicateVisuals()
+        {
+            _autoDuplicateButton.Visible = _autoDuplicateVisible;
+            _autoDuplicateButton.Enabled = !_sendToMonitorBusy;
+            _autoDuplicateButton.Text = _autoDuplicateEnabled ? "自动补份:开" : "自动补份:关";
+            _autoTagToggle.CompactLabel = _autoDuplicateVisible;
+            _autoTagToggle.Invalidate();
+
+            if (_autoDuplicateEnabled)
+            {
+                _autoDuplicateButton.BackColor = Color.FromArgb(79, 70, 229);
+                _autoDuplicateButton.ForeColor = Color.White;
+                _autoDuplicateButton.FlatAppearance.BorderColor = Color.FromArgb(67, 56, 202);
+                _autoDuplicateButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(67, 56, 202);
+                _autoDuplicateButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(55, 48, 163);
+            }
+            else
+            {
+                _autoDuplicateButton.BackColor = Color.White;
+                _autoDuplicateButton.ForeColor = Color.FromArgb(71, 85, 105);
+                _autoDuplicateButton.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+                _autoDuplicateButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(238, 242, 255);
+                _autoDuplicateButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(224, 231, 255);
+            }
+
+            _autoDuplicateContinuousItem.Checked = !_autoDuplicateAlternatingCycle;
+            _autoDuplicateAlternatingItem.Checked = _autoDuplicateAlternatingCycle;
+
+            string patternDesc = _autoDuplicateAlternatingCycle ? "123123 整套循环" : "1122 同号连出";
+            string stateDesc = _autoDuplicateEnabled ? "已开启" : "未开启";
+            _tips.SetToolTip(_autoDuplicateButton,
+                $"一式{_currentCopiesPerNumber}份自动补份（{stateDesc} · {patternDesc}）：\n" +
+                $"开启后，点「保存并移至/复制至监控」若检测到文件仅缺份数（尺寸与首尾码均正常），\n" +
+                $"将免弹窗直接按「{patternDesc}」复制补齐并送入监控目录。\n" +
+                $"右键此按钮可切换 1122 / 123123 页序。");
+        }
+
         internal void UpdateSendToMonitorState(bool copyMode, string monitorDirectory, bool busy = false)
         {
             _sendToMonitorCopy = copyMode;
             _monitorDirectoryHint = monitorDirectory;
             _sendToMonitorBusy = busy;
+            ApplyAutoDuplicateVisuals();
             ApplySendToMonitorVisuals();
         }
 
@@ -733,9 +824,12 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             bool canSend = _hasPdfPage && !_sendToMonitorBusy;
             string verb = _sendToMonitorCopy ? "复制" : "移动";
+            bool autoDupArmed = _autoDuplicateVisible && _autoDuplicateEnabled;
             _sendToMonitorButton.Text = _sendToMonitorBusy
                 ? $"正在保存并{verb}…"
-                : (_sendToMonitorCopy ? "✓ 保存并复制至监控" : "✓ 保存并移至监控");
+                : autoDupArmed
+                    ? (_sendToMonitorCopy ? "✓ 保存·补份并复制监控" : "✓ 保存·补份并移至监控")
+                    : (_sendToMonitorCopy ? "✓ 保存并复制至监控" : "✓ 保存并移至监控");
             _sendToMonitorButton.Enabled = canSend;
             _modeMoveButton.Enabled = !_sendToMonitorBusy;
             _modeCopyButton.Enabled = !_sendToMonitorBusy;
@@ -763,8 +857,11 @@ namespace WindowsFormsApp3.Forms.Utils
             string targetDesc = string.IsNullOrWhiteSpace(_monitorDirectoryHint)
                 ? "尚未设置（点击时将提示选择监控目录）"
                 : _monitorDirectoryHint;
+            string autoDupHint = autoDupArmed
+                ? $"\n已开启缺份直补：若仅缺一式{_currentCopiesPerNumber}份，免弹窗直接补齐后送出。"
+                : "";
             _tips.SetToolTip(_sendToMonitorButton,
-                $"自动保存 Acrobat 文档 → 核对三项 → 关闭标签页 → {verb}到监控路径：\n{targetDesc}");
+                $"自动保存 Acrobat 文档 → 核对三项 → 关闭标签页 → {verb}到监控路径：\n{targetDesc}{autoDupHint}");
         }
 
         public void ShowStatus(string message) => ShowStatus(message, relayout: true);
@@ -838,6 +935,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 _edgeDockTimer.Stop();
                 _edgeDockTimer.Dispose();
                 _tips.Dispose();
+                _autoDuplicateMenu.Dispose();
                 _uiFont.Dispose();
                 _uiBoldFont.Dispose();
                 _uiSmallFont.Dispose();
@@ -971,14 +1069,23 @@ namespace WindowsFormsApp3.Forms.Utils
                 _rangeCard.Visible = false;
             }
 
-            // 3.5 首码自动标色行（方案 C：紧接卡片下方，22px 紧凑高度）
+            // 3.5 首码自动标色行（方案 C：紧接卡片下方，22px 紧凑高度；一式多份时右侧并入「自动补份:开/关」按钮）
             int autoTagH = ScalePx(22);
             _autoTagRow.SetBounds(padLeft, y, contentWidth, autoTagH);
             int recolorBtnW = Math.Max(ScalePx(40), MeasureButtonMinWidth(_recolorButton) - ScalePx(2));
             int innerPad = ScalePx(3);
             int innerBtnH = Math.Max(ScalePx(16), autoTagH - ScalePx(4));
-            _recolorButton.SetBounds(contentWidth - recolorBtnW - innerPad, (autoTagH - innerBtnH) / 2, recolorBtnW, innerBtnH);
-            _autoTagToggle.SetBounds(innerPad, 1, Math.Max(ScalePx(100), _recolorButton.Left - innerPad * 2), autoTagH - 2);
+            int btnY = (autoTagH - innerBtnH) / 2;
+            _recolorButton.SetBounds(contentWidth - recolorBtnW - innerPad, btnY, recolorBtnW, innerBtnH);
+            int rightEdgeForToggle = _recolorButton.Left;
+            if (_autoDuplicateButton.Visible)
+            {
+                int dupBtnW = Math.Max(ScalePx(66), MeasureButtonMinWidth(_autoDuplicateButton) - ScalePx(2));
+                int dupLeft = Math.Max(ScalePx(86), _recolorButton.Left - innerPad - dupBtnW);
+                _autoDuplicateButton.SetBounds(dupLeft, btnY, Math.Max(ScalePx(56), _recolorButton.Left - innerPad - dupLeft), innerBtnH);
+                rightEdgeForToggle = _autoDuplicateButton.Left;
+            }
+            _autoTagToggle.SetBounds(innerPad, 1, Math.Max(ScalePx(76), rightEdgeForToggle - innerPad * 2), autoTagH - 2);
             y += autoTagH + ScalePx(4);
 
             // 4. 主操作按钮行（23px 高、4px 间距，按实测文字宽度保底，杜绝截字）
@@ -1380,6 +1487,7 @@ namespace WindowsFormsApp3.Forms.Utils
             }
 
             public bool IsChecked { get; set; } = true;
+            public bool CompactLabel { get; set; }
 
             protected override void OnMouseEnter(EventArgs e)
             {
@@ -1439,7 +1547,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
                 var textRect = new Rectangle(boxRect.Right + 5, 0, Math.Max(10, Width - boxRect.Right - 6), Height);
                 Color textColor = Enabled ? Color.FromArgb(157, 23, 77) : Color.FromArgb(180, 140, 160);
-                TextRenderer.DrawText(g, "自动标专色 (PitStop)", Font, textRect, textColor,
+                string labelText = CompactLabel ? "自动标专色" : "自动标专色 (PitStop)";
+                TextRenderer.DrawText(g, labelText, Font, textRect, textColor,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             }
         }

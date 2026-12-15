@@ -819,5 +819,51 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Empty(oldBody.BodyValues);
             Assert.Equal(new[] { "5199272-UK" }, oldBody.InstructionValues);
         }
+
+        [Fact]
+        public void AnalyzePo_ExtractsLotNoBesideMeasurementParenthesisAndIgnoresEmptyCustOrderHeader()
+        {
+            var anchors = new[] { "更改内容", "修改内容", "铭牌尺寸" };
+            var lines = new[]
+            {
+                // 左侧外箱贴纸表格：Cust. Order No. 格留空，Production Date 填 08.01.2027，
+                // 底部 Measurement L*W*H (cm) 与 Lot No. 并排且下方为 68*43*36(in CM) 与 2CI
+                new PitStopPdfTextLine("MELANDRI System Srl,", new RectangleF(0.220f, 0.258f, 0.106f, 0.017f)),
+                new PitStopPdfTextLine("Sales Unit GTIN (EAN)", new RectangleF(0.131f, 0.477f, 0.062f, 0.010f)),
+                new PitStopPdfTextLine("Cust. Order No.", new RectangleF(0.213f, 0.477f, 0.043f, 0.010f)),
+                new PitStopPdfTextLine("Production Date", new RectangleF(0.267f, 0.477f, 0.045f, 0.010f)),
+                new PitStopPdfTextLine("Best Before Date", new RectangleF(0.321f, 0.477f, 0.047f, 0.010f)),
+                new PitStopPdfTextLine("4337147370090", new RectangleF(0.130f, 0.501f, 0.070f, 0.015f)),
+                new PitStopPdfTextLine("08.01.2027", new RectangleF(0.264f, 0.500f, 0.048f, 0.015f)),
+                new PitStopPdfTextLine("N/A", new RectangleF(0.337f, 0.499f, 0.015f, 0.015f)),
+                new PitStopPdfTextLine("Gross Weight (KG) Net Weight (KG)", new RectangleF(0.132f, 0.597f, 0.111f, 0.011f)),
+                new PitStopPdfTextLine("Measurement L*W*H (cm)", new RectangleF(0.261f, 0.598f, 0.076f, 0.010f)),
+                new PitStopPdfTextLine("Lot No.", new RectangleF(0.352f, 0.598f, 0.020f, 0.010f)),
+                new PitStopPdfTextLine("13.5(KG)", new RectangleF(0.135f, 0.612f, 0.045f, 0.018f)),
+                new PitStopPdfTextLine("10.2(KG)", new RectangleF(0.201f, 0.612f, 0.042f, 0.017f)),
+                new PitStopPdfTextLine("68*43*36(in CM)", new RectangleF(0.258f, 0.610f, 0.081f, 0.018f)),
+                new PitStopPdfTextLine("2CI", new RectangleF(0.352f, 0.612f, 0.016f, 0.017f)),
+                // 右侧说明区：仅改 Production Date / Carton No. / Lot No.，不涉及 Cust. Order No.
+                new PitStopPdfTextLine("更改内容：", new RectangleF(0.451f, 0.399f, 0.142f, 0.043f)),
+                new PitStopPdfTextLine("Production Date：08.01.2027", new RectangleF(0.451f, 0.464f, 0.399f, 0.043f)),
+                new PitStopPdfTextLine("Carton No.：1-25到25-25", new RectangleF(0.451f, 0.515f, 0.348f, 0.043f)),
+                new PitStopPdfTextLine("Lot No.：2CI", new RectangleF(0.451f, 0.566f, 0.173f, 0.043f)),
+                new PitStopPdfTextLine("一式一份，白色贴纸", new RectangleF(0.451f, 0.617f, 0.257f, 0.043f)),
+                new PitStopPdfTextLine("尺寸：74*105MM", new RectangleF(0.451f, 0.669f, 0.238f, 0.043f))
+            };
+
+            var result = PitStopSerialParserService.AnalyzePo(lines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(result.IsAutoSplit);
+            Assert.Equal(PitStopPoStatus.NotDetected, result.Status);
+
+            var prodDate = Assert.Single(result.AdditionalChecks, c => c.FieldName == "生产日期");
+            Assert.Equal(PitStopPoStatus.Consistent, prodDate.Status);
+            Assert.Equal(new[] { "08.01.2027" }, prodDate.BodyValues);
+
+            var lotNo = Assert.Single(result.AdditionalChecks, c => c.FieldName == "批号");
+            Assert.Equal(PitStopPoStatus.Consistent, lotNo.Status);
+            Assert.Equal(new[] { "2CI" }, lotNo.BodyValues);
+            Assert.Equal(new[] { "2CI" }, lotNo.InstructionValues);
+        }
     }
 }
