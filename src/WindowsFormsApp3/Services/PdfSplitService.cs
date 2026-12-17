@@ -1095,20 +1095,6 @@ namespace WindowsFormsApp3.Services
                 repeatCount = 1;
             }
 
-            // 2. 获取源PDF总页数并验证范围
-            int? totalSourcePages = GetSourcePageCount(sourcePdfPath);
-            if (!totalSourcePages.HasValue)
-            {
-                LogHelper.Error($"[CopyPagesWithPattern] 无法读取源PDF页数 - {sourcePdfPath}");
-                return false;
-            }
-
-            if (endPage > totalSourcePages.Value)
-            {
-                LogHelper.Error($"[CopyPagesWithPattern] 结束页{endPage}超出源文件范围(1-{totalSourcePages.Value})");
-                return false;
-            }
-
             int pageCount = endPage - startPage + 1;
             int totalOutputPages = pageCount * repeatCount;
 
@@ -1116,27 +1102,38 @@ namespace WindowsFormsApp3.Services
 
             try
             {
-                using (PdfReader reader = new PdfReader(sourcePdfPath))
+                // 单次打开源 PDF 校验页数并直接复制页面，避免局域网共享文件多开一次 PdfReader
+                using (var sourceStream = new FileStream(sourcePdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (PdfReader reader = new PdfReader(sourceStream))
                 using (PdfDocument sourceDocument = new PdfDocument(reader))
-                using (PdfWriter writer = new PdfWriter(outputPdfPath))
-                using (PdfDocument outputDocument = new PdfDocument(writer))
                 {
-                    switch (pattern)
+                    int totalSourcePages = sourceDocument.GetNumberOfPages();
+                    if (endPage > totalSourcePages)
                     {
-                        case PageCopyPattern.ContinuousRepeat:
-                            CopyPagesContinuousRepeat(sourceDocument, outputDocument, startPage, endPage, repeatCount, cancellationToken, progressCallback);
-                            break;
-
-                        case PageCopyPattern.AlternatingCycle:
-                            CopyPagesAlternatingCycle(sourceDocument, outputDocument, startPage, endPage, repeatCount, cancellationToken, progressCallback);
-                            break;
-
-                        default:
-                            LogHelper.Error($"[CopyPagesWithPattern] 未知的排列模式：{pattern}");
-                            return false;
+                        LogHelper.Error($"[CopyPagesWithPattern] 结束页{endPage}超出源文件范围(1-{totalSourcePages})");
+                        return false;
                     }
 
-                    outputDocument.Close();
+                    using (PdfWriter writer = new PdfWriter(outputPdfPath))
+                    using (PdfDocument outputDocument = new PdfDocument(writer))
+                    {
+                        switch (pattern)
+                        {
+                            case PageCopyPattern.ContinuousRepeat:
+                                CopyPagesContinuousRepeat(sourceDocument, outputDocument, startPage, endPage, repeatCount, cancellationToken, progressCallback);
+                                break;
+
+                            case PageCopyPattern.AlternatingCycle:
+                                CopyPagesAlternatingCycle(sourceDocument, outputDocument, startPage, endPage, repeatCount, cancellationToken, progressCallback);
+                                break;
+
+                            default:
+                                LogHelper.Error($"[CopyPagesWithPattern] 未知的排列模式：{pattern}");
+                                return false;
+                        }
+
+                        outputDocument.Close();
+                    }
                 }
 
                 LogHelper.Info($"[CopyPagesWithPattern] 复制完成 - 输出：{outputPdfPath}，总页数：{totalOutputPages}");

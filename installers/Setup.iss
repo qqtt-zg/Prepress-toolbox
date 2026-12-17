@@ -2,15 +2,15 @@
 ; 应用程序基本信息
 AppName=大诚重命名工具
 AppId={{D5F3E9B0-FEAT-ADD-PERF-MONITOR-FORM}}
-AppVersion=2.8.39
-AppVerName=大诚重命名工具 v2.8.39
+AppVersion=2.8.45
+AppVerName=大诚重命名工具 v2.8.45
 AppPublisher=大诚软件
 AppPublisherURL=
 AppSupportURL=
 AppUpdatesURL=
 AppCopyright=Copyright (C) 2026 大诚软件
 ; 版本更新说明
-AppComments=V2.8.39 更新内容：1）PitStop 流水号助手检测到一式两份/多份时在标色行右侧新增「自动补份:开/关」开关（右键可切 1122/123123 页序），开启后保存并送监控若仅缺份数（尺寸与首尾码均正常）免弹窗直接复制补齐并送出；2）修复表格型外箱贴邻列坐标侵占导致批号（如 Lot No. 2CI）漏读及空 Cust. Order No. 表头误报待核对的问题；3）修复固定信息核对提醒弹窗高度被压扁导致卡片与底部按钮截断的问题。
+AppComments=V2.8.45 更新内容：流水号助手 Excel 对照表款数登记支持自动回写表格最右侧「流水号进度」列（已读行标浅绿底色并写入「已读」），重启软件重新拖入表格即可自动根据表格标记恢复进度（如 10/27）；表格被 Excel 占用时不打断工作并在释放后自动补写，右键支持手动立即写入与重置清空表格标记。
 
 ; 默认安装目录
 DefaultDirName={autopf}\大诚重命名工具
@@ -19,7 +19,7 @@ DefaultGroupName=大诚重命名工具
 ; 输出设置
 ; 注意：文件名包含版本号，确保每次版本更新都会生成不同的文件名，从而保留旧版本的安装包
 ; 请确保在更新版本号时同步更新此处的文件名版本号
-OutputBaseFilename=大诚重命名工具_v2.8.39_安装包
+OutputBaseFilename=大诚重命名工具_v2.8.45_安装包
 OutputDir=.\安装包
 ; SetupIconFile=dc.ico
 

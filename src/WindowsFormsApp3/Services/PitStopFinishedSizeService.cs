@@ -19,6 +19,34 @@ namespace WindowsFormsApp3.Services
         private static readonly Regex SizeLabel = new Regex(
             @"(?<![\p{L}\p{N}])(?<label>(?:(?:外箱|纸箱|内箱|彩盒|产品|机身|流水号)?(?:条码贴纸|条码标签|贴纸|标签|铭牌)|(?:外箱|纸箱|内箱|彩盒|产品|机身|流水号)条码|成品|条码)?尺寸)[ \t]*(?:为[ \t]*)?:?[ \t]*(?<width>\d+(?:\.\d+)?)[ \t]*[x×*][ \t]*(?<height>\d+(?:\.\d+)?)[ \t]*(?<unit>mm|毫米|cm|厘米)(?![A-Z0-9])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(150));
+        private static readonly Regex BareSpecSize = new Regex(
+            @"(?<![\d.])(?<width>\d+(?:\.\d+)?)[ \t]*[x×*][ \t]*(?<height>\d+(?:\.\d+)?)[ \t]*(?<unit>mm|毫米|cm|厘米)(?![A-Z0-9])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(150));
+
+        internal static SizeF? FindExpectedSizeFromSpec(string specText)
+        {
+            if (string.IsNullOrWhiteSpace(specText))
+                return null;
+
+            SizeF? labeled = FindExpectedSize(new[] { specText });
+            if (labeled.HasValue)
+                return labeled;
+
+            string normalized = specText.Normalize(NormalizationForm.FormKC);
+            var candidates = BareSpecSize.Matches(normalized).Cast<Match>()
+                .Select(match =>
+                {
+                    string unit = match.Groups["unit"].Value;
+                    float scale = unit.Equals("cm", StringComparison.OrdinalIgnoreCase) || unit == "厘米" ? 10f : 1f;
+                    return TryParseTarget(match.Groups["width"].Value, match.Groups["height"].Value, out SizeF parsed)
+                        ? new SizeF(parsed.Width * scale, parsed.Height * scale)
+                        : SizeF.Empty;
+                })
+                .Where(size => IsDimension(size.Width) && IsDimension(size.Height))
+                .Distinct()
+                .ToArray();
+            return candidates.Length == 1 ? candidates[0] : (SizeF?)null;
+        }
 
         internal static SizeF? FindExpectedSize(IEnumerable<string> lines)
         {

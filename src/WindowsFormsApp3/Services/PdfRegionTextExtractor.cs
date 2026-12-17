@@ -27,36 +27,83 @@ namespace WindowsFormsApp3.Services
             using (var reader = new PdfReader(stream))
             using (var document = new PdfDocument(reader))
             {
-                int totalPages = document.GetNumberOfPages();
-                if (pageNumber < 1 || pageNumber > totalPages)
-                    throw new ArgumentOutOfRangeException(nameof(pageNumber));
-
-                var page = document.GetPage(pageNumber);
-                var crop = page.GetCropBox();
-                int rotation = page.GetRotation();
-                float userUnit = page.GetPdfObject().GetAsNumber(PdfName.UserUnit)?.FloatValue() ?? 1f;
-                var listener = new TextListener(crop, rotation, userUnit, cancellationToken);
-                var processor = new PdfCanvasProcessor(listener);
-                listener.GraphicsState = processor.GetGraphicsState;
-                IReadOnlyList<PitStopPdfTextLine> lines;
-                try
-                {
-                    processor.ProcessPageContent(page);
-                    lines = listener.BuildLines();
-                }
-                catch (PdfException error)
-                {
-                    LogHelper.Debug("PitStop 无法读取本页文字层：" + error.Message);
-                    lines = Array.Empty<PitStopPdfTextLine>();
-                }
-                cancellationToken.ThrowIfCancellationRequested();
-                float scale = userUnit > 0 ? userUnit : 1f;
-                bool rotated = rotation == 90 || rotation == 270;
-                var size = rotated ? new SizeF(crop.GetHeight() * scale, crop.GetWidth() * scale) :
-                    new SizeF(crop.GetWidth() * scale, crop.GetHeight() * scale);
-                return new PitStopPdfPageText(pageNumber, totalPages, size, lines,
-                    finishedSize: PitStopFinishedSizeService.ReadPageBox(page));
+                return ReadPageFromOpenDocument(document, pageNumber, cancellationToken);
             }
+        }
+
+        /// <summary>
+        /// 单次打开 PDF 同时读取总页数、成品页面框与多页文字（首/第2/末页），
+        /// 避免局域网共享或大文件在核对时反复打开 4 次 PdfReader 造成数秒延迟。
+        /// </summary>
+        internal static (int TotalPages, PitStopFinishedPageSize PageSize, Dictionary<int, PitStopPdfPageText> Pages)
+            ReadDocumentSnapshot(
+                string path,
+                int boxPageNumber,
+                bool readFirstPage,
+                bool readSecondPage,
+                bool readLastPage,
+                CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new PdfReader(stream))
+            using (var document = new PdfDocument(reader))
+            {
+                int totalPages = document.GetNumberOfPages();
+                var pageSize = boxPageNumber >= 1 && boxPageNumber <= totalPages
+                    ? PitStopFinishedSizeService.ReadPageBox(document.GetPage(boxPageNumber))
+                    : default;
+
+                var pages = new Dictionary<int, PitStopPdfPageText>();
+                if (totalPages > 0)
+                {
+                    if (readFirstPage)
+                        pages[1] = ReadPageFromOpenDocument(document, 1, cancellationToken);
+                    if (readLastPage && !pages.ContainsKey(totalPages))
+                        pages[totalPages] = ReadPageFromOpenDocument(document, totalPages, cancellationToken);
+                    if (readSecondPage && totalPages >= 2 && !pages.ContainsKey(2))
+                        pages[2] = ReadPageFromOpenDocument(document, 2, cancellationToken);
+                }
+
+                return (totalPages, pageSize, pages);
+            }
+        }
+
+        private static PitStopPdfPageText ReadPageFromOpenDocument(
+            PdfDocument document,
+            int pageNumber,
+            CancellationToken cancellationToken)
+        {
+            int totalPages = document.GetNumberOfPages();
+            if (pageNumber < 1 || pageNumber > totalPages)
+                throw new ArgumentOutOfRangeException(nameof(pageNumber));
+
+            var page = document.GetPage(pageNumber);
+            var crop = page.GetCropBox();
+            int rotation = page.GetRotation();
+            float userUnit = page.GetPdfObject().GetAsNumber(PdfName.UserUnit)?.FloatValue() ?? 1f;
+            var listener = new TextListener(crop, rotation, userUnit, cancellationToken);
+            var processor = new PdfCanvasProcessor(listener);
+            listener.GraphicsState = processor.GetGraphicsState;
+            IReadOnlyList<PitStopPdfTextLine> lines;
+            try
+            {
+                processor.ProcessPageContent(page);
+                lines = listener.BuildLines();
+            }
+            catch (PdfException error)
+            {
+                LogHelper.Debug("PitStop 无法读取本页文字层：" + error.Message);
+                lines = Array.Empty<PitStopPdfTextLine>();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            float scale = userUnit > 0 ? userUnit : 1f;
+            bool rotated = rotation == 90 || rotation == 270;
+            var size = rotated ? new SizeF(crop.GetHeight() * scale, crop.GetWidth() * scale) :
+                new SizeF(crop.GetWidth() * scale, crop.GetHeight() * scale);
+            return new PitStopPdfPageText(pageNumber, totalPages, size, lines,
+                finishedSize: PitStopFinishedSizeService.ReadPageBox(page));
         }
 
         private sealed class TextListener : IEventListener

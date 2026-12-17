@@ -56,6 +56,13 @@ namespace WindowsFormsApp3.Tests.Services
                 PitStopAcrobatMonitorTransferService.NormalizeAcrobatJsPath("/d/来稿/2026/测试.pdf"));
             Assert.Equal(@"\\server\share\订单.pdf",
                 PitStopAcrobatMonitorTransferService.NormalizeAcrobatJsPath("//server/share/订单.pdf"));
+            // Adobe Acrobat 在 Windows 下对局域网 UNC 路径常返回单斜杠 /主机名/共享名/...
+            Assert.Equal(@"\\前台99\j\客户文件\2026-12-15\HYS002630 流水号贴纸.pdf",
+                PitStopAcrobatMonitorTransferService.NormalizeAcrobatJsPath("/前台99/j/客户文件/2026-12-15/HYS002630 流水号贴纸.pdf"));
+            Assert.Equal(@"\\192.168.1.99\share\订单.pdf",
+                PitStopAcrobatMonitorTransferService.NormalizeAcrobatJsPath("/192.168.1.99/share/订单.pdf"));
+            Assert.Equal(@"\\中\share\订单.pdf",
+                PitStopAcrobatMonitorTransferService.NormalizeAcrobatJsPath("/中/share/订单.pdf"));
         }
 
         [Fact]
@@ -664,6 +671,92 @@ namespace WindowsFormsApp3.Tests.Services
                 string movedPath = Path.Combine(_monitorDir, Path.GetFileName(pdfPath));
                 Assert.True(File.Exists(movedPath));
                 Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(movedPath, 1).TotalPages);
+            }
+            finally
+            {
+                AppSettings.UpdatePitStopSerialOptions(o =>
+                {
+                    o.SendToMonitorCopy = prevOptions.SendToMonitorCopy;
+                    o.AutoDuplicateMissingCopies = prevOptions.AutoDuplicateMissingCopies;
+                    o.AutoDuplicateAlternatingCycle = prevOptions.AutoDuplicateAlternatingCycle;
+                });
+            }
+        }
+
+        [UIFact]
+        public async Task CopyMode_WithAutoDuplicate_LeavesOriginalUntouchedAndOutputsDuplicatedCopyToMonitor()
+        {
+            var prevOptions = AppSettings.PitStopSerialOptions.Clone();
+            try
+            {
+                AppSettings.UpdatePitStopSerialOptions(o =>
+                {
+                    o.SendToMonitorCopy = true;
+                    o.AutoDuplicateMissingCopies = true;
+                    o.AutoDuplicateAlternatingCycle = false;
+                });
+
+                // 原路径仅保存 1 页未编码原稿
+                string origPath = Path.Combine(_sourceDir, "830 HYS002630 6张 复制不改原稿测试.pdf");
+                WritePdf(origPath, 210f, 297f);
+                byte[] origBytesBefore = File.ReadAllBytes(origPath);
+
+                int saveInPlaceCalls = 0;
+                int saveCopyCalls = 0;
+                int closeCalls = 0;
+                int alertCount = 0;
+
+                using var view = new PitStopSerialFloatingForm();
+                using var presenter = new PitStopSerialPresenter(
+                    view,
+                    _ => { },
+                    showFinishedSizeAlert: (_, _, _, _, _) =>
+                    {
+                        alertCount++;
+                        return (false, null, null);
+                    },
+                    saveInAcrobat: _ =>
+                    {
+                        saveInPlaceCalls++;
+                        return new AcrobatDocActionResult { Success = true, DocumentWasOpen = true };
+                    },
+                    closeInAcrobat: (_, _) =>
+                    {
+                        closeCalls++;
+                        return Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = true });
+                    },
+                    getMonitorDirectory: () => _monitorDir,
+                    saveCopyInAcrobat: (src, dst) =>
+                    {
+                        saveCopyCalls++;
+                        // 模拟 Acrobat 内存中已通过 PitStop 编好 3 页单份成品（原路径仍保持 1 页原稿未动）
+                        WriteMultiPagePdf(dst, 49f, 49f, 3, "463210301", "463210303");
+                        return new AcrobatDocActionResult { Success = true, DocumentWasOpen = true };
+                    });
+
+                await presenter.OpenPathAsync(origPath, 1);
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = typeof(PitStopSerialPresenter);
+                type.GetField("_targetSize", flags).SetValue(presenter, new SizeF(45f, 45f));
+                type.GetField("_ocrSerial", flags).SetValue(presenter,
+                    "编辑内容：463210301-463210303\n尺寸：45*45MM，一式两份");
+                type.GetMethod("RefreshAnalysis", flags).Invoke(presenter, null);
+
+                bool ok = await presenter.SendToMonitorAsync();
+                Assert.True(ok);
+                Assert.Equal(0, alertCount);
+                Assert.Equal(0, saveInPlaceCalls);
+                Assert.Equal(1, saveCopyCalls);
+                Assert.Equal(1, closeCalls);
+
+                // 1. 原路径文件必须 100% 字节级原封不动（未被 3 页或 6 页成品替换！）
+                Assert.True(File.Exists(origPath));
+                Assert.Equal(origBytesBefore, File.ReadAllBytes(origPath));
+
+                // 2. 监控目录收到按原文件名命名的 6 页双份成品
+                string monitorOut = Path.Combine(_monitorDir, Path.GetFileName(origPath));
+                Assert.True(File.Exists(monitorOut));
+                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(monitorOut, 1).TotalPages);
             }
             finally
             {

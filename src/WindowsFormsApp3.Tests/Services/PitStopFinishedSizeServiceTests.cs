@@ -912,7 +912,7 @@ namespace WindowsFormsApp3.Tests.Services
                 Assert.Null(type.GetField("_page", flags).GetValue(presenter));
                 Assert.False(view.CanCheckFinishedSize);
 
-                // 2) 在弹窗里手动切换到「复制到监控」-> 补齐并复制到监控、保留本地 6 页文件并清空助手
+                // 2) 在弹窗里手动切换到「复制到监控」-> 补齐并复制到监控、原路径文件不改动且清空助手
                 WritePage(pdfCopy, widthMm: 45, heightMm: 45, pages: 1, serialText: "S.N:25391270462100001-25391270462100003");
                 await presenter.OpenPathAsync(pdfCopy, 1);
                 type.GetField("_ocrSerial", flags).SetValue(presenter,
@@ -943,7 +943,7 @@ namespace WindowsFormsApp3.Tests.Services
                 string copiedTarget = Path.Combine(monitorDir, Path.GetFileName(pdfCopy));
                 Assert.True(File.Exists(pdfCopy));
                 Assert.True(File.Exists(copiedTarget));
-                Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(pdfCopy, 1).TotalPages);
+                Assert.Equal(3, PitStopFinishedSizeService.ReadSavedDocument(pdfCopy, 1).TotalPages);
                 Assert.Equal(6, PitStopFinishedSizeService.ReadSavedDocument(copiedTarget, 1).TotalPages);
                 Assert.Null(type.GetField("_page", flags).GetValue(presenter));
                 Assert.False(view.CanCheckFinishedSize);

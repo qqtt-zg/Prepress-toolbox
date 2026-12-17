@@ -46,6 +46,63 @@ namespace WindowsFormsApp3.Services
             @"^(?<prefix>(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|(?<!\.)S[/.]N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*)(?<code>.+)$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+        /// <summary>
+        /// 单次打开 PDF 完成总页数、成品尺寸框与首/第2/末页流水号联核，避免反复打开文件。
+        /// </summary>
+        internal static async Task<(int TotalPages, PitStopFinishedPageSize PageSize, PitStopSerialBoundsCheckResult SerialBounds)>
+            InspectSavedDocumentAsync(
+                string path,
+                int boxPageNumber,
+                bool verifySerialBounds,
+                string expectedFirstCode,
+                string expectedLastCode,
+                bool checkSecondPage = false,
+                CancellationToken token = default)
+        {
+            string expectedFirst = expectedFirstCode?.Trim();
+            string expectedLast = expectedLastCode?.Trim();
+            bool needSerial = verifySerialBounds &&
+                (!string.IsNullOrEmpty(expectedFirst) || !string.IsNullOrEmpty(expectedLast));
+
+            var snapshot = PdfRegionTextExtractor.ReadDocumentSnapshot(
+                path,
+                boxPageNumber,
+                readFirstPage: needSerial,
+                readSecondPage: needSerial && checkSecondPage && !string.IsNullOrEmpty(expectedFirst),
+                readLastPage: needSerial,
+                cancellationToken: token);
+
+            if (!verifySerialBounds)
+                return (snapshot.TotalPages, snapshot.PageSize, null);
+
+            if (string.IsNullOrEmpty(expectedFirst) && string.IsNullOrEmpty(expectedLast))
+            {
+                return (snapshot.TotalPages, snapshot.PageSize, new PitStopSerialBoundsCheckResult
+                {
+                    Matches = null,
+                    Badge = "未设首尾码",
+                    Detail = "原稿未识别出明确的首尾流水号，跳过首尾码核对。"
+                });
+            }
+
+            if (snapshot.TotalPages <= 0)
+            {
+                return (snapshot.TotalPages, snapshot.PageSize, new PitStopSerialBoundsCheckResult
+                {
+                    ExpectedFirstCode = expectedFirst,
+                    ExpectedLastCode = expectedLast,
+                    Matches = false,
+                    Badge = "首尾不符",
+                    Detail = "已保存 PDF 无有效页面，无法核对首尾流水号。"
+                });
+            }
+
+            var serialResult = await EvaluateExtractedPagesAsync(
+                path, snapshot.TotalPages, snapshot.Pages, expectedFirst, expectedLast, checkSecondPage, token)
+                .ConfigureAwait(false);
+            return (snapshot.TotalPages, snapshot.PageSize, serialResult);
+        }
+
         internal static async Task<PitStopSerialBoundsCheckResult> VerifySerialBoundsAsync(
             string path, int totalPages, string expectedFirstCode, string expectedLastCode,
             CancellationToken token = default, bool checkSecondPage = false)
@@ -74,14 +131,36 @@ namespace WindowsFormsApp3.Services
                 };
             }
 
-            var firstPage = PdfRegionTextExtractor.Read(path, 1, token);
+            var snapshot = PdfRegionTextExtractor.ReadDocumentSnapshot(
+                path,
+                boxPageNumber: 0,
+                readFirstPage: true,
+                readSecondPage: checkSecondPage && !string.IsNullOrEmpty(expectedFirst),
+                readLastPage: true,
+                cancellationToken: token);
+
+            return await EvaluateExtractedPagesAsync(
+                path, snapshot.TotalPages, snapshot.Pages, expectedFirst, expectedLast, checkSecondPage, token)
+                .ConfigureAwait(false);
+        }
+
+        private static async Task<PitStopSerialBoundsCheckResult> EvaluateExtractedPagesAsync(
+            string path,
+            int totalPages,
+            Dictionary<int, PitStopPdfPageText> extractedPages,
+            string expectedFirst,
+            string expectedLast,
+            bool checkSecondPage,
+            CancellationToken token)
+        {
+            var firstPage = extractedPages[1];
             firstPage = await PitStopPopplerTextReader.RecoverAsync(path, firstPage, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
 
             PitStopPdfPageText lastPage = firstPage;
             if (totalPages > 1)
             {
-                lastPage = PdfRegionTextExtractor.Read(path, totalPages, token);
+                lastPage = extractedPages[totalPages];
                 lastPage = await PitStopPopplerTextReader.RecoverAsync(path, lastPage, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
             }
@@ -95,7 +174,7 @@ namespace WindowsFormsApp3.Services
                 }
                 else
                 {
-                    secondPage = PdfRegionTextExtractor.Read(path, 2, token);
+                    secondPage = extractedPages[2];
                     secondPage = await PitStopPopplerTextReader.RecoverAsync(path, secondPage, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                 }

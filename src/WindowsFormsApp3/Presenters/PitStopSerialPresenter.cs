@@ -29,8 +29,10 @@ namespace WindowsFormsApp3.Presenters
         private readonly PitStopBackupService _backupService;
         private readonly Action<string> _openDroppedFile;
         private readonly Func<string, AcrobatDocActionResult> _saveInAcrobat;
+        private readonly Func<string, string, AcrobatDocActionResult> _saveCopyInAcrobat;
         private readonly Func<string, CancellationToken, Task<AcrobatDocActionResult>> _closeInAcrobat;
         private readonly Func<string, CancellationToken, Task<AcrobatDocActionResult>> _closeDiscardInAcrobat;
+        private readonly Func<string, CancellationToken, Task<AcrobatDocActionResult>> _closeDiscardNoWaitInAcrobat;
         private readonly Func<string> _getMonitorDirectory;
         private readonly Func<AcrobatActiveDocState, IntPtr[], AcrobatLinkedDocState> _checkLinkedDocumentState;
         private readonly bool _hasCustomLinkCloseCheck;
@@ -73,6 +75,9 @@ namespace WindowsFormsApp3.Presenters
         private PitStopSerialCounter _confirmedCounter;
         private bool _isManuallyReleased;
         private int? _lastOrderQuantity;
+        private PitStopExcelSerialWorkbook _excelWorkbook;
+        private PitStopExcelSerialRow _matchedExcelRow;
+        private string _canvasPlaceholderCode;
         private PitStopSerialStyleInfo _productStyle;
         private string _customOutputPrefix;
         private bool? _jobPrefixOverride;
@@ -145,7 +150,8 @@ namespace WindowsFormsApp3.Presenters
             Action<string> openDroppedFile = null,
             Func<string, AcrobatDocActionResult> saveInAcrobat = null,
             Func<string, CancellationToken, Task<AcrobatDocActionResult>> closeInAcrobat = null,
-            Func<string> getMonitorDirectory = null)
+            Func<string> getMonitorDirectory = null,
+            Func<string, string, AcrobatDocActionResult> saveCopyInAcrobat = null)
         {
             _view = view;
             _saveOptions = saveOptions;
@@ -153,10 +159,29 @@ namespace WindowsFormsApp3.Presenters
             _backupService = backupService ?? new PitStopBackupService(() => Options.BackupDirectory);
             _openDroppedFile = openDroppedFile ?? PitStopAcrobatMonitorTransferService.OpenInAcrobatOrDefault;
             _saveInAcrobat = saveInAcrobat ?? PitStopAcrobatMonitorTransferService.SaveIfOpenInAcrobat;
+            _saveCopyInAcrobat = saveCopyInAcrobat ?? (saveInAcrobat != null
+                ? new Func<string, string, AcrobatDocActionResult>((src, dst) =>
+                {
+                    var res = _saveInAcrobat(src);
+                    if (!res.Success)
+                        return res;
+                    if (File.Exists(src))
+                    {
+                        string dir = Path.GetDirectoryName(dst);
+                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                            Directory.CreateDirectory(dir);
+                        File.Copy(src, dst, overwrite: true);
+                    }
+                    return res;
+                })
+                : PitStopAcrobatMonitorTransferService.SaveCopyIfOpenInAcrobat);
             _closeInAcrobat = closeInAcrobat ?? PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync;
             _closeDiscardInAcrobat = closeInAcrobat ??
                 ((path, token) => PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync(
                     path, token, discardUnsavedChanges: true));
+            _closeDiscardNoWaitInAcrobat = closeInAcrobat ??
+                ((path, token) => PitStopAcrobatMonitorTransferService.CloseInAcrobatAndWaitUnlockAsync(
+                    path, token, discardUnsavedChanges: true, waitUnlock: false));
             _getMonitorDirectory = getMonitorDirectory ?? (() => AppSettings.LastInputDir);
             _hasCustomLinkCloseCheck = checkLinkedDocumentState != null;
             _checkLinkedDocumentState = checkLinkedDocumentState ??
@@ -226,6 +251,10 @@ namespace WindowsFormsApp3.Presenters
         internal string CurrentBackupPath => _originalBackupPath;
         internal string CurrentWorkingCopyPath => _taggedWorkCopyPath;
         internal string CurrentSourceOriginalPath => _sourceOriginalPath;
+        internal PitStopExcelSerialWorkbook CurrentExcelWorkbook => _excelWorkbook;
+        internal PitStopExcelSerialRow CurrentMatchedExcelRow => _matchedExcelRow;
+        private string CurrentExcelLookupPath =>
+            !string.IsNullOrWhiteSpace(_sourceOriginalPath) ? _sourceOriginalPath : _path;
         private bool IsUsingTaggedWorkCopy =>
             !string.IsNullOrEmpty(_taggedWorkCopyPath) &&
             !string.IsNullOrEmpty(_sourceOriginalPath) &&
@@ -288,6 +317,12 @@ namespace WindowsFormsApp3.Presenters
                     ToggleSerialPrefix();
                 return;
             }
+            if (command == PitStopHelperCommand.ToggleSkipVerifySerialPrefix)
+            {
+                if (!_captureInProgress && !_pasteInProgress)
+                    ToggleSkipVerifySerialPrefix();
+                return;
+            }
             if (command == PitStopHelperCommand.ConfirmJob)
             {
                 if (!_captureInProgress && !_pasteInProgress)
@@ -329,6 +364,30 @@ namespace WindowsFormsApp3.Presenters
             {
                 if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
                     SetAutoDuplicatePattern(alternatingCycle: command == PitStopHelperCommand.SetAutoDuplicatePatternAlternating);
+                return;
+            }
+            if (command == PitStopHelperCommand.SelectExcelTable)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
+                    SelectExcelTable();
+                return;
+            }
+            if (command == PitStopHelperCommand.ClearExcelTable)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
+                    ClearExcelTable();
+                return;
+            }
+            if (command == PitStopHelperCommand.ResetExcelReadProgress)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
+                    ResetExcelReadProgress();
+                return;
+            }
+            if (command == PitStopHelperCommand.SyncExcelReadProgress)
+            {
+                if (!_captureInProgress && !_pasteInProgress && !_sendToMonitorInProgress)
+                    SyncExcelReadProgressNow();
                 return;
             }
 
@@ -401,6 +460,12 @@ namespace WindowsFormsApp3.Presenters
 
         internal async Task OpenDroppedAsync(string path)
         {
+            if (PitStopExcelSerialLookupService.IsAnyExcelExtension(path))
+            {
+                LoadExcelWorkbook(path);
+                return;
+            }
+
             bool loaded = await OpenPathAsync(path, 1);
             if (loaded && !_disposed && !string.IsNullOrWhiteSpace(path) && File.Exists(path))
             {
@@ -600,6 +665,29 @@ namespace WindowsFormsApp3.Presenters
                 _targetSize = null;
                 _manualSizeTarget = false;
             }
+            _matchedExcelRow = null;
+            bool shouldSyncExcelMarks = false;
+            if (_excelWorkbook != null && _excelWorkbook.TryLookup(CurrentExcelLookupPath, out var excelRow))
+            {
+                _matchedExcelRow = excelRow;
+                // 完成读取后登记该款（如 1/27）；读取同款计数不变；首次登记或存在待补写时同步回写 Excel
+                bool newlyRegistered = _excelWorkbook.RegisterStyleRead(excelRow);
+                shouldSyncExcelMarks = newlyRegistered || _excelWorkbook.HasPendingDiskSync;
+            }
+            else if (_excelWorkbook?.HasPendingDiskSync == true)
+            {
+                shouldSyncExcelMarks = true;
+            }
+            if (shouldSyncExcelMarks && _excelWorkbook != null)
+            {
+                var workbookToSync = _excelWorkbook;
+                await Task.Run(() => PitStopExcelSerialLookupService.SyncReadMarksToFile(workbookToSync), token);
+                token.ThrowIfCancellationRequested();
+            }
+            if (!_manualSizeTarget && _matchedExcelRow?.FinishedSize.HasValue == true)
+            {
+                _targetSize = _matchedExcelRow.FinishedSize.Value;
+            }
             _targetSize ??= PitStopFinishedSizeService.FindExpectedSize(_page.Lines.Select(line => line.Text));
             _savedPageSize = _page.FinishedSize;
             _savedSizeVersion = read.Version;
@@ -613,10 +701,172 @@ namespace WindowsFormsApp3.Presenters
                 : Array.Empty<IntPtr>();
             _confirmedPreflightDialog = IntPtr.Zero;
             RefreshAnalysis();
+            SyncExcelLookupView();
             _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory());
             SyncAutoDuplicateView();
             SyncFirstCodeColorView();
             UpdateWatchTimerState();
+        }
+
+        private void SelectExcelTable()
+        {
+            string initialDir = Options.LastExcelLookupDirectory;
+            if (string.IsNullOrWhiteSpace(initialDir) || !Directory.Exists(initialDir))
+            {
+                string currentDir = !string.IsNullOrWhiteSpace(CurrentExcelLookupPath)
+                    ? Path.GetDirectoryName(CurrentExcelLookupPath)
+                    : null;
+                if (!string.IsNullOrWhiteSpace(currentDir) && Directory.Exists(currentDir))
+                    initialDir = currentDir;
+            }
+
+            using (var dialog = new OpenFileDialog
+            {
+                Title = "选择 Excel 流水号对照表（含文件名列与计划跟踪号/流水号列）",
+                Filter = "Excel 表格 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|所有文件 (*.*)|*.*",
+                RestoreDirectory = true
+            })
+            {
+                if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
+                    dialog.InitialDirectory = initialDir;
+
+                if (dialog.ShowDialog(_view) != DialogResult.OK)
+                {
+                    _view.EnsureTopMost();
+                    return;
+                }
+                _view.EnsureTopMost();
+                LoadExcelWorkbook(dialog.FileName);
+            }
+        }
+
+        internal bool LoadExcelWorkbook(string filePath, bool preserveProgressIfSameFile = false)
+        {
+            var result = PitStopExcelSerialLookupService.LoadWorkbook(filePath, Options);
+            if (!result.Success || result.Workbook == null)
+            {
+                _view.ShowStatus(result.ErrorMessage ?? "导入 Excel 表格失败。");
+                return false;
+            }
+
+            var previous = _excelWorkbook;
+            if (preserveProgressIfSameFile && previous != null &&
+                string.Equals(previous.FilePath, result.Workbook.FilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Workbook.RestoreReadKeysFrom(previous);
+            }
+
+            _excelWorkbook = result.Workbook;
+            string dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                AppSettings.UpdatePitStopSerialOptions(o => o.LastExcelLookupDirectory = dir);
+            }
+
+            _matchedExcelRow = null;
+            if (_page != null && !string.IsNullOrWhiteSpace(CurrentExcelLookupPath))
+            {
+                if (_excelWorkbook.TryLookup(CurrentExcelLookupPath, out var matchedRow))
+                {
+                    _matchedExcelRow = matchedRow;
+                    bool newlyRegistered = _excelWorkbook.RegisterStyleRead(matchedRow);
+                    if (newlyRegistered || _excelWorkbook.HasPendingDiskSync)
+                        PitStopExcelSerialLookupService.SyncReadMarksToFile(_excelWorkbook);
+                }
+                if (!_manualSizeTarget)
+                {
+                    _targetSize = _matchedExcelRow?.FinishedSize
+                        ?? PitStopFinishedSizeService.FindExpectedSize(_page.Lines.Select(line => line.Text));
+                }
+                _confirmedCounter = null;
+                _isManuallyReleased = false;
+                RefreshAnalysis();
+                SyncExcelLookupView();
+                SyncAutoDuplicateView();
+                SyncFirstCodeColorView();
+                return true;
+            }
+
+            SyncExcelLookupView();
+            string restoreHint = _excelWorkbook.InitialRestoredReadCount > 0
+                ? $"已从表格恢复进度 {_excelWorkbook.ProgressText}"
+                : $"已读 {_excelWorkbook.ProgressText}";
+            _view.ShowStatus($"已载入「{_excelWorkbook.FileName}」（共 {_excelWorkbook.TotalStyles} 款，{restoreHint}），请读取或拖入 PDF");
+            return true;
+        }
+
+        internal void ClearExcelTable()
+        {
+            if (_excelWorkbook == null)
+                return;
+
+            string oldName = _excelWorkbook.FileName;
+            _excelWorkbook = null;
+            _matchedExcelRow = null;
+            SyncExcelLookupView();
+
+            if (_page != null)
+            {
+                if (!_manualSizeTarget)
+                    _targetSize = PitStopFinishedSizeService.FindExpectedSize(_page.Lines.Select(line => line.Text));
+                _confirmedCounter = null;
+                _isManuallyReleased = false;
+                RefreshAnalysis();
+                SyncAutoDuplicateView();
+                SyncFirstCodeColorView();
+            }
+            _view.ShowStatus($"已卸载「{oldName}」，恢复仅从 PDF 原文识别。");
+        }
+
+        internal void ResetExcelReadProgress()
+        {
+            if (_excelWorkbook == null)
+                return;
+            _excelWorkbook.ResetReadProgress();
+            var sync = PitStopExcelSerialLookupService.SyncReadMarksToFile(_excelWorkbook);
+            SyncExcelLookupView();
+            _view.ShowStatus(sync.Success
+                ? $"已重置「{_excelWorkbook.FileName}」已读款数（{_excelWorkbook.ProgressText}）并清空表格标记。"
+                : $"已重置本次进度（{_excelWorkbook.ProgressText}），但{sync.ErrorMessage}");
+        }
+
+        internal void SyncExcelReadProgressNow()
+        {
+            if (_excelWorkbook == null)
+                return;
+            var sync = PitStopExcelSerialLookupService.SyncReadMarksToFile(_excelWorkbook);
+            SyncExcelLookupView();
+            _view.ShowStatus(sync.Success
+                ? $"✓ 已将进度（{_excelWorkbook.ProgressText}）写入「{_excelWorkbook.FileName}」的「{_excelWorkbook.MatchedMarkColumn}」列。"
+                : sync.ErrorMessage);
+        }
+
+        private void SyncExcelLookupView()
+        {
+            if (_disposed || _view.IsDisposed)
+                return;
+            if (_excelWorkbook == null)
+            {
+                _view.UpdateExcelLookupState(false, "", 0, 0, null);
+                return;
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"对照表：{_excelWorkbook.FilePath}");
+            sb.AppendLine($"工作表：{_excelWorkbook.SheetName} · 已读 {_excelWorkbook.ReadStyleCount}/{_excelWorkbook.TotalStyles} 款（同款重复读取不累加）");
+            sb.Append($"匹配列：文件名「{_excelWorkbook.MatchedFileNameColumn}」 · 流水号「{_excelWorkbook.MatchedSerialColumn}」");
+            if (!string.IsNullOrEmpty(_excelWorkbook.MatchedSpecColumn))
+                sb.Append($" · 规格「{_excelWorkbook.MatchedSpecColumn}」");
+            if (!string.IsNullOrEmpty(_excelWorkbook.MatchedQuantityColumn))
+                sb.Append($" · 数量「{_excelWorkbook.MatchedQuantityColumn}」");
+            if (_excelWorkbook.HasPendingDiskSync)
+                sb.Append($"\n⚠ 待写入表格：{_excelWorkbook.LastDiskSyncError}");
+            else if (!string.IsNullOrEmpty(_excelWorkbook.MatchedMarkColumn))
+                sb.Append($"\n✓ 已自动同步至表格「{_excelWorkbook.MatchedMarkColumn}」列（重启重拖自动恢复进度）");
+            else
+                sb.Append("\n进度将在读取命中时自动写入表格「流水号进度」列（重启重拖自动恢复进度）");
+            sb.Append("\n提示：直接拖入新 .xlsx 可切换表格；右键本条可手动写入、重置或卸载。");
+            _view.UpdateExcelLookupState(true, _excelWorkbook.FileName, _excelWorkbook.ReadStyleCount, _excelWorkbook.TotalStyles, sb.ToString());
         }
 
         private PdfSplitService.PageCopyPattern CurrentAutoDuplicatePattern =>
@@ -824,9 +1074,11 @@ namespace WindowsFormsApp3.Presenters
                 // 3. 将专色 PitStop 标色结果以增量模式快速写入备份目录的工作副本（原目录文件丝毫不动！）
                 var body = _body;
                 var instructions = _instructions;
-                string fallbackCanvasCode = _confirmedCounter != null && _bodySerialCheck?.HasMismatch == true
-                    ? _bodySerialCheck.BodyCode
-                    : null;
+                string fallbackCanvasCode = !string.IsNullOrWhiteSpace(_canvasPlaceholderCode)
+                    ? _canvasPlaceholderCode
+                    : (_confirmedCounter != null && _bodySerialCheck?.HasMismatch == true
+                        ? _bodySerialCheck.BodyCode
+                        : null);
                 var result = await Task.Run(() => PitStopFirstCodeColorService.RecolorFirstCode(
                     inputPathForRecolor, targetPageNumber, pureCode, activePrefix, body, instructions,
                     InstructionAnchors, token, outputPath: workCopyPath, fallbackCanvasCode: fallbackCanvasCode), token);
@@ -999,7 +1251,8 @@ namespace WindowsFormsApp3.Presenters
         /// </summary>
         internal async Task<bool> TrySyncWorkingCopySaveToOriginalAsync(bool skipDebounce = false)
         {
-            if (_disposed || _sendToMonitorInProgress || _restoreBackupInProgress || _firstCodeColorBusy || _syncingWorkCopyToSource || !IsUsingTaggedWorkCopy)
+            // 复制模式下坚持「原路径完全不改动」，即使在标色工作副本里手动按 Ctrl+S 也不回写覆盖原目录
+            if (_disposed || _sendToMonitorInProgress || _restoreBackupInProgress || _firstCodeColorBusy || _syncingWorkCopyToSource || !IsUsingTaggedWorkCopy || Options.SendToMonitorCopy)
                 return false;
 
             string workPath = _taggedWorkCopyPath;
@@ -1137,23 +1390,52 @@ namespace WindowsFormsApp3.Presenters
             _linkWatchTimer.Stop();
             StopWorkCopyWatcher();
             _view.UpdateSendToMonitorState(copyMode, monitorDir, busy: true);
+            string copyStagingPath = null;
             try
             {
-                // 1. 通过 Acrobat COM 保存当前已读文档
-                _view.ShowStatus("正在保存 Acrobat 文档…");
-                var saveResult = await Task.Run(() => _saveInAcrobat(currentPath), token);
-                token.ThrowIfCancellationRequested();
-                if (!saveResult.Success)
+                string verifyTargetPath = currentPath;
+                if (copyMode)
                 {
-                    string reason = saveResult.Message ?? "保存 Acrobat 文档失败。";
-                    _view.ShowStatus(reason);
-                    NotifyTransferAlert($"文件未{verb}（保存失败）",
-                        $"Acrobat 自动保存未成功，文件尚未{verb}到监控目录！\n\n文件：{fileName}\n原因：{reason}\n\n请先在 Acrobat 中按 Ctrl+S 手动保存，再重新点击「保存并{verb}至监控」。");
-                    UpdateWatchTimerState();
-                    return false;
+                    // 1A. 复制模式：直接通过 PDSaveFull|PDSaveCopy 将 Acrobat 编辑结果无损导出到本机 SSD 暂存文件，
+                    //     原路径（如局域网共享目录）完全不改动，同时避免多次跨局域网读写造成十几秒延迟。
+                    copyStagingPath = CreateLocalStagingPdfPath();
+                    _view.ShowStatus("正在从 Acrobat 导出编辑副本…");
+                    var exportResult = await Task.Run(() => _saveCopyInAcrobat(currentPath, copyStagingPath), token);
+                    token.ThrowIfCancellationRequested();
+                    if (!exportResult.Success)
+                    {
+                        string reason = exportResult.Message ?? "导出 Acrobat 文档副本失败。";
+                        _view.ShowStatus(reason);
+                        NotifyTransferAlert($"文件未{verb}（保存失败）",
+                            $"Acrobat 自动导出副本未成功，文件尚未{verb}到监控目录！\n\n文件：{fileName}\n原因：{reason}\n\n请先在 Acrobat 中按 Ctrl+S 手动保存，再重新点击「保存并{verb}至监控」。");
+                        UpdateWatchTimerState();
+                        return false;
+                    }
+
+                    if (!File.Exists(copyStagingPath))
+                    {
+                        await Task.Run(() => File.Copy(currentPath, copyStagingPath, overwrite: true), token);
+                    }
+                    verifyTargetPath = copyStagingPath;
+                }
+                else
+                {
+                    // 1B. 移动模式：通过 Acrobat COM 保存当前已读文档
+                    _view.ShowStatus("正在保存 Acrobat 文档…");
+                    var saveResult = await Task.Run(() => _saveInAcrobat(currentPath), token);
+                    token.ThrowIfCancellationRequested();
+                    if (!saveResult.Success)
+                    {
+                        string reason = saveResult.Message ?? "保存 Acrobat 文档失败。";
+                        _view.ShowStatus(reason);
+                        NotifyTransferAlert($"文件未{verb}（保存失败）",
+                            $"Acrobat 自动保存未成功，文件尚未{verb}到监控目录！\n\n文件：{fileName}\n原因：{reason}\n\n请先在 Acrobat 中按 Ctrl+S 手动保存，再重新点击「保存并{verb}至监控」。");
+                        UpdateWatchTimerState();
+                        return false;
+                    }
                 }
 
-                // 2. 保存落盘后立即强制做一次三项联核（尺寸/页数/首尾码），异常则拦住不送入监控路径
+                // 2. 落盘/导出后立即强制做一次单次打开三项联核（尺寸/页数/首尾码），异常则拦住不送入监控路径
                 // 先等待后台轮询中的旧复核任务收尾，避免 RecheckSavedSizeAsync(force: true) 复用保存前的旧任务结果。
                 _view.ShowStatus("正在核对已保存 PDF（尺寸/页数/首尾码）…");
                 await _sizeRefreshTask;
@@ -1163,10 +1445,10 @@ namespace WindowsFormsApp3.Presenters
                 CloseActiveFinishedSizeAlert();
                 _lastAlertedFinishedSignature = null;
                 _pendingAutoDuplicateOnSend = false;
-                await RecheckSavedSizeAsync(force: true);
+                await RecheckSavedSizeAsync(force: true, overridePath: verifyTargetPath);
                 token.ThrowIfCancellationRequested();
 
-                // 2.5 已开启「一式多份缺份自动补份」且仅缺份数（尺寸与首尾码均正常）时，免弹窗直接补齐并送入监控
+                // 2.5 已开启「一式多份缺份自动补份」且仅缺份数（尺寸与首尾码均正常）时，免弹窗直接在本机补齐并送入监控
                 if (_pendingAutoDuplicateOnSend)
                 {
                     _pendingAutoDuplicateOnSend = false;
@@ -1182,7 +1464,12 @@ namespace WindowsFormsApp3.Presenters
                     LogHelper.Info($"[PitStop 送入监控] 已开启自动补份，免弹窗按「{patternText}」补齐一式{targetCopies}份并{verb}：{currentPath}");
 
                     var dupResult = await DuplicateSavedPdfToCopiesAsync(
-                        currentPath, pattern, postAction, preResolvedMonitorDir: monitorDir);
+                        currentPath,
+                        pattern,
+                        postAction,
+                        preResolvedMonitorDir: monitorDir,
+                        preExportedSourcePath: copyMode ? copyStagingPath : null,
+                        alreadySavedInAcrobat: true);
                     token.ThrowIfCancellationRequested();
                     if (!dupResult.Success)
                     {
@@ -1213,9 +1500,13 @@ namespace WindowsFormsApp3.Presenters
                     return false;
                 }
 
-                // 3. 核对通过，自动关闭 Acrobat 中对应的标签页并等待文件锁释放
+                // 3. 核对通过，关闭 Acrobat 中对应的标签页
+                //    复制模式下已将完整编辑副本无损导出到本机暂存文件，直接丢弃未保存改动关闭标签页（不覆盖原路径且不等 SMB 锁释放）；
+                //    移动模式下按常规已保存校验关闭并等待文件锁释放。
                 _view.ShowStatus("核对通过，正在关闭 Acrobat 标签页…");
-                var closeResult = await _closeInAcrobat(currentPath, token);
+                var closeResult = copyMode
+                    ? await _closeDiscardNoWaitInAcrobat(currentPath, token)
+                    : await _closeInAcrobat(currentPath, token);
                 token.ThrowIfCancellationRequested();
                 if (!closeResult.Success)
                 {
@@ -1227,10 +1518,14 @@ namespace WindowsFormsApp3.Presenters
                     return false;
                 }
 
-                // 4. 原子移动或复制到监控路径
+                // 4. 原子送入监控路径（复制模式直接把本机暂存文件原子移入监控目录，保留原路径文件原封不动）
                 _view.ShowStatus($"正在{verb}到监控路径…");
                 var transferResult = await Task.Run(
-                    () => PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(currentPath, monitorDir, copyMode),
+                    () => copyMode
+                        ? PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(
+                            copyStagingPath, monitorDir, copyMode: false, targetFileNameOverride: fileName)
+                        : PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(
+                            currentPath, monitorDir, copyMode: false),
                     token);
                 token.ThrowIfCancellationRequested();
                 if (!transferResult.Success)
@@ -1264,7 +1559,9 @@ namespace WindowsFormsApp3.Presenters
                     ? $"✓ 已保存关闭（文件已在监控目录）：{Path.GetFileName(currentPath)}"
                     : !string.IsNullOrEmpty(sourceDeleteError)
                         ? $"⚠ 已送入监控，但原目录旧文件未删：{Path.GetFileName(transferResult.TargetPath)}"
-                        : $"✓ 已保存关闭并{verb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
+                        : copyMode
+                            ? $"✓ 已导出关闭并复制至监控（原文件未改动）：{Path.GetFileName(transferResult.TargetPath)}"
+                            : $"✓ 已保存关闭并{verb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
 
                 ClearDocument();
                 _view.Display(null, doneMsg, transferResult.TargetPath ?? "", 0, 0);
@@ -1275,7 +1572,7 @@ namespace WindowsFormsApp3.Presenters
                     NotifyTransferAlert("已送入监控，但原目录旧文件未移走",
                         $"成品已成功送入监控目录：\n{transferResult.TargetPath}\n\n但原目录旧文件正被占用，未能自动移除：\n{sourceOriginalToDelete}\n原因：{sourceDeleteError}\n\n请勿重复送入，稍后手动删除原目录旧文件即可。");
                 }
-                else if (!string.IsNullOrEmpty(transferResult.SourceDeleteWarning) && !usingWorkCopy)
+                else if (!copyMode && !string.IsNullOrEmpty(transferResult.SourceDeleteWarning) && !usingWorkCopy)
                 {
                     NotifyTransferAlert("已送入监控，但原文件未移走",
                         $"成品已成功送入监控目录：\n{transferResult.TargetPath}\n\n但原路径旧文件未能自动删除：\n{currentPath}\n原因：{transferResult.SourceDeleteWarning}\n\n请勿重复送入，稍后手动清理原文件即可。");
@@ -1300,6 +1597,7 @@ namespace WindowsFormsApp3.Presenters
             }
             finally
             {
+                TryDeleteQuietlyLocal(copyStagingPath);
                 _pendingAutoDuplicateOnSend = false;
                 _sendToMonitorInProgress = false;
                 if (!_disposed && !_view.IsDisposed)
@@ -1309,6 +1607,25 @@ namespace WindowsFormsApp3.Presenters
                     _view.UpdateSendToMonitorState(Options.SendToMonitorCopy, _getMonitorDirectory(), busy: false);
                 }
             }
+        }
+
+        private static string CreateLocalStagingPdfPath()
+        {
+            string stageDir = Path.Combine(Path.GetTempPath(), "PrepressToolbox_Stage");
+            Directory.CreateDirectory(stageDir);
+            return Path.Combine(stageDir, $".pitstop_stage_{Guid.NewGuid():N}.pdf");
+        }
+
+        private static void TryDeleteQuietlyLocal(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return;
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch { }
         }
 
         private void NotifyTransferAlert(string title, string message)
@@ -1385,8 +1702,8 @@ namespace WindowsFormsApp3.Presenters
         {
             var options = Options;
             string pageText = _ocrSerial ?? string.Join("\n", _page.Lines.Select(line => line.Text));
-            int? quantityHint = null;
-            if (!string.IsNullOrWhiteSpace(_path))
+            int? quantityHint = _matchedExcelRow?.Quantity;
+            if (!quantityHint.HasValue && !string.IsNullOrWhiteSpace(_path))
             {
                 var quantity = BatchQuantityExtractionService.ExtractSingleQuantity(Path.GetFileName(_path),
                     BatchQuantityExtractionService.ParseUnits("张,个,PCS"));
@@ -1395,13 +1712,67 @@ namespace WindowsFormsApp3.Presenters
             }
             _lastOrderQuantity = quantityHint;
             int safeWidth = options.TailWidth >= 3 && options.TailWidth <= 6 ? options.TailWidth : 4;
-            _serial = PitStopSerialParserService.ParseSerial(pageText, safeWidth,
-                options.SmartDiff, quantityHint, singleCodeReviewed: _ocrSerial != null);
-            _bodySerialCheck = _ocrSerial == null
+            bool usedExcelSerial = false;
+            if (_matchedExcelRow != null)
+            {
+                // 已命中 Excel 行：一律优先以 Excel 的「计划跟踪号」为准（空或非号段时明确提示不编流水号）
+                if (!string.IsNullOrWhiteSpace(_matchedExcelRow.SerialRangeText))
+                {
+                    _serial = PitStopSerialParserService.ParseSerial(_matchedExcelRow.SerialRangeText, safeWidth,
+                        options.SmartDiff, quantityHint, singleCodeReviewed: false);
+                    if (_serial.Selected != null || !string.IsNullOrWhiteSpace(_serial.FirstCode))
+                    {
+                        usedExcelSerial = true;
+                    }
+                    else
+                    {
+                        _serial.Warning = $"Excel 第 {_matchedExcelRow.RowNumber} 行无流水号范围：{_matchedExcelRow.SerialRangeText}";
+                    }
+                }
+                else
+                {
+                    string serialCol = string.IsNullOrWhiteSpace(_excelWorkbook?.MatchedSerialColumn)
+                        ? "计划跟踪号"
+                        : _excelWorkbook.MatchedSerialColumn;
+                    _serial = new PitStopSerialExtractResult
+                    {
+                        CopiesPerNumber = 1,
+                        Candidates = Array.Empty<PitStopSerialCounter>(),
+                        Suggestions = Array.Empty<PitStopSerialCounter>(),
+                        Warning = $"Excel 第 {_matchedExcelRow.RowNumber} 行「{serialCol}」为空（无需编流水号）"
+                    };
+                }
+            }
+            else
+            {
+                _serial = PitStopSerialParserService.ParseSerial(pageText, safeWidth,
+                    options.SmartDiff, quantityHint, singleCodeReviewed: _ocrSerial != null);
+            }
+            _bodySerialCheck = _ocrSerial == null && _matchedExcelRow == null
                 ? PitStopSerialParserService.AnalyzeBodyFirstCode(_page.Lines, _serial, _body, _instructions, InstructionAnchors)
                 : null;
+            // Excel 对照表 / 人工放行 / OCR 模式下，若模板 PDF 正文里仍是旧批号占位码（如 GEG21012BI8676V1 vs 新码 GEG21012CI2636V1），
+            // 自动定位高置信同结构旧占位码，供自动标专色、识别正文前缀与字号使用。
+            _canvasPlaceholderCode = null;
+            if ((_matchedExcelRow != null || _confirmedCounter != null || _ocrSerial != null) &&
+                _serial != null && !string.IsNullOrWhiteSpace(_serial.CopyableFirstCode))
+            {
+                string foundPlaceholder = PitStopSerialParserService.FindCanvasPlaceholderCode(
+                    _page.Lines, _serial, _body, _instructions, InstructionAnchors);
+                if (!string.IsNullOrWhiteSpace(foundPlaceholder) &&
+                    !string.Equals(foundPlaceholder, _serial.CopyableFirstCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    _canvasPlaceholderCode = foundPlaceholder;
+                }
+            }
             string productBodyPrefix = PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
-                    _serial.CopyableFirstCode, _body, _instructions, InstructionAnchors)
+                    _serial.CopyableFirstCode, _body, _instructions, InstructionAnchors,
+                    allowWithoutSplit: _matchedExcelRow != null)
+                ?? (!string.IsNullOrEmpty(_canvasPlaceholderCode)
+                    ? PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
+                        _canvasPlaceholderCode, _body, _instructions, InstructionAnchors,
+                        allowWithoutSplit: true)
+                    : null)
                 ?? (_bodySerialCheck?.HasMismatch == true
                     ? PitStopSerialParserService.FindProductSerialPrefix(_page.Lines,
                         _bodySerialCheck.BodyCode, _body, _instructions, InstructionAnchors)
@@ -1442,29 +1813,60 @@ namespace WindowsFormsApp3.Presenters
             {
                 string activePrefix = EffectiveOutputPrefix;
                 _detectedPagePlan = (counter.Count, Math.Max(1, _serial.CopiesPerNumber));
-                _detectedSerialBounds = (
-                    EnsureVerifyPrefix(effectiveFirstCode ?? counter.FirstCode, activePrefix, productBodyPrefix),
-                    EnsureVerifyPrefix(effectiveLastCode ?? counter.LastCode, activePrefix, productBodyPrefix));
+                if (options.SkipVerifySerialPrefix)
+                {
+                    _detectedSerialBounds = (
+                        StripVerifyPrefix(effectiveFirstCode ?? counter.FirstCode, activePrefix, productBodyPrefix),
+                        StripVerifyPrefix(effectiveLastCode ?? counter.LastCode, activePrefix, productBodyPrefix));
+                }
+                else
+                {
+                    _detectedSerialBounds = (
+                        EnsureVerifyPrefix(effectiveFirstCode ?? counter.FirstCode, activePrefix, productBodyPrefix),
+                        EnsureVerifyPrefix(effectiveLastCode ?? counter.LastCode, activePrefix, productBodyPrefix));
+                }
             }
             string activeSerialWarning = CurrentSerialWarning;
             string statusMessage = counter == null && !string.IsNullOrWhiteSpace(activeSerialWarning)
                 ? activeSerialWarning
-                : poMessage;
+                : (usedExcelSerial && !hasPo && _matchedExcelRow != null && _excelWorkbook != null
+                    ? $"Excel 第 {_matchedExcelRow.RowNumber} 行已匹配（{_excelWorkbook.ProgressText}）" +
+                      (_matchedExcelRow.FinishedSize.HasValue ? $" · 尺寸 {PitStopFinishedSizeService.Format(_matchedExcelRow.FinishedSize.Value)}" : "") +
+                      (_excelWorkbook.HasPendingDiskSync ? " · 表被占用待补写" : "")
+                    : poMessage);
             string widthLabel = counter != null && counter.IsUnpadded ? "不补零" : $"{counter?.Width} 位";
             string preview = counter == null ? (activeSerialWarning ?? "") :
                 $"{counter.Count} 号 × {_serial.CopiesPerNumber} 份 · {widthLabel} · Offset {counter.GetOffset(_startPage):+0;-0;0}\n" +
                 counter.BuildTemplate(options.Variable, _startPage, AllowPageCountToken);
+            string excelHeaderNote = null;
+            if (_matchedExcelRow != null && _excelWorkbook != null)
+            {
+                excelHeaderNote = $"Excel：{_excelWorkbook.FileName} 第 {_matchedExcelRow.RowNumber} 行（已读 {_excelWorkbook.ProgressText}）\n" +
+                    $"{_excelWorkbook.MatchedSerialColumn}：{(string.IsNullOrWhiteSpace(_matchedExcelRow.SerialRangeText) ? "（空）" : _matchedExcelRow.SerialRangeText)}";
+                if (!string.IsNullOrWhiteSpace(_matchedExcelRow.SpecText))
+                    excelHeaderNote += $"\n规格：{_matchedExcelRow.SpecText}";
+            }
+            else if (_excelWorkbook != null)
+            {
+                excelHeaderNote = $"Excel「{_excelWorkbook.FileName}」未找到此文件名，已回退 PDF 原文识别。";
+            }
             string detailPreview = string.IsNullOrEmpty(poDetails) ? preview : poDetails + "\n" + preview;
+            if (!string.IsNullOrEmpty(excelHeaderNote))
+                detailPreview = excelHeaderNote + (string.IsNullOrEmpty(detailPreview) ? "" : "\n" + detailPreview);
             string fileName = Path.GetFileName(_path);
             string source = (_link == null ? "磁盘指定" : "Acrobat 联动") +
                 $" · 第 {_page.PageNumber}/{_page.TotalPages} 页 · {fileName}";
+            if (usedExcelSerial && _excelWorkbook != null)
+                source += $" · Excel({_excelWorkbook.ProgressText})";
             if (HasReviewedOcr)
                 source += " · 含人工确认的 OCR";
             if (_page.IsPopplerFallback)
                 source += " · Poppler 回退，请复核画面";
 
             var productStyle = PitStopSerialParserService.FindProductSerialStyle(
-                _page.Lines, _serial, _body, _instructions, InstructionAnchors);
+                _page.Lines, _serial, _body, _instructions, InstructionAnchors,
+                fallbackCanvasCode: _canvasPlaceholderCode,
+                allowWithoutSplit: _matchedExcelRow != null);
             _productStyle = productStyle;
 
             _view.Display(new PitStopFloatingDisplayModel
@@ -1489,6 +1891,7 @@ namespace WindowsFormsApp3.Presenters
                 ActiveOutputPrefix = EffectiveOutputPrefix,
                 ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null || canQuickRelease),
                 SerialPrefixEnabled = SerialPrefixEnabled,
+                SkipVerifySerialPrefix = Options.SkipVerifySerialPrefix,
                 IsCustomPrefix = !string.IsNullOrEmpty(_customOutputPrefix),
                 FirstCode = effectiveFirstCode,
                 LastCode = effectiveLastCode,
@@ -1538,16 +1941,17 @@ namespace WindowsFormsApp3.Presenters
             (!string.IsNullOrWhiteSpace(_detectedSerialBounds.Value.First) ||
              !string.IsNullOrWhiteSpace(_detectedSerialBounds.Value.Last));
 
-        internal Task RecheckSavedSizeAsync(bool force = false)
+        internal Task RecheckSavedSizeAsync(bool force = false, string overridePath = null)
         {
             if (_disposed || _page == null || (!_targetSize.HasValue && !HasPageCountWatchTarget && !HasExpectedSerialBounds && !force) ||
                 !_sizeRefreshTask.IsCompleted)
                 return _sizeRefreshTask;
-            _sizeRefreshTask = ReadSavedSizeAsync(_page, _path, force);
+            string inspectPath = string.IsNullOrWhiteSpace(overridePath) ? _path : overridePath;
+            _sizeRefreshTask = ReadSavedSizeAsync(_page, inspectPath, force, isStagingOverride: !string.IsNullOrWhiteSpace(overridePath));
             return _sizeRefreshTask;
         }
 
-        private async Task ReadSavedSizeAsync(PitStopPdfPageText page, string path, bool force)
+        private async Task ReadSavedSizeAsync(PitStopPdfPageText page, string path, bool force, bool isStagingOverride = false)
         {
             var previous = _savedSizeVersion;
             var pending = _pendingSizeVersion;
@@ -1567,18 +1971,19 @@ namespace WindowsFormsApp3.Presenters
                         return (Version: version, Pages: (int?)null, Size: default(PitStopFinishedPageSize),
                             SerialBounds: (PitStopSerialBoundsCheckResult)null, Pending: true);
 
-                    var saved = PitStopFinishedSizeService.ReadSavedDocument(path, page.PageNumber);
-                    PitStopSerialBoundsCheckResult serialBounds = null;
-                    if ((checkedAfterRead || version != previous) && expectedBounds.HasValue)
-                    {
-                        serialBounds = await PitStopSavedPdfVerifyService.VerifySerialBoundsAsync(
-                            path, saved.TotalPages, expectedBounds.Value.First, expectedBounds.Value.Last,
-                            checkSecondPage: checkSecondPageForCopies)
-                            .ConfigureAwait(false);
-                    }
+                    bool shouldVerifySerial = (checkedAfterRead || isStagingOverride || version != previous) && expectedBounds.HasValue;
+                    var inspected = await PitStopSavedPdfVerifyService.InspectSavedDocumentAsync(
+                        path,
+                        page.PageNumber,
+                        shouldVerifySerial,
+                        expectedBounds?.First,
+                        expectedBounds?.Last,
+                        checkSecondPage: checkSecondPageForCopies)
+                        .ConfigureAwait(false);
+
                     return PitStopPdfFileIdentity.Read(path) == version
-                        ? (Version: version, Pages: (int?)saved.TotalPages, Size: saved.PageSize,
-                            SerialBounds: serialBounds, Pending: false)
+                        ? (Version: version, Pages: (int?)inspected.TotalPages, Size: inspected.PageSize,
+                            SerialBounds: inspected.SerialBounds, Pending: false)
                         : (Version: version, Pages: (int?)null, Size: default(PitStopFinishedPageSize),
                             SerialBounds: (PitStopSerialBoundsCheckResult)null, Pending: true);
                 });
@@ -1594,8 +1999,15 @@ namespace WindowsFormsApp3.Presenters
                     _savedPdfPages = result.Pages.Value;
                     _savedPageSize = result.Size;
                     _savedSerialBounds = result.SerialBounds;
-                    _pageCountCheckedAfterRead |= result.Version != _savedSizeVersion;
-                    _savedSizeVersion = result.Version;
+                    if (!isStagingOverride)
+                    {
+                        _pageCountCheckedAfterRead |= result.Version != _savedSizeVersion;
+                        _savedSizeVersion = result.Version;
+                    }
+                    else
+                    {
+                        _pageCountCheckedAfterRead = true;
+                    }
                 }
                 UpdateFinishedSizeStatus();
             }
@@ -1858,7 +2270,9 @@ namespace WindowsFormsApp3.Presenters
             string targetPath,
             PdfSplitService.PageCopyPattern pattern,
             PitStopDuplicatePostAction postAction = PitStopDuplicatePostAction.KeepLocal,
-            string preResolvedMonitorDir = null)
+            string preResolvedMonitorDir = null,
+            string preExportedSourcePath = null,
+            bool alreadySavedInAcrobat = false)
         {
             if (_disposed || string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
                 return (false, "目标 PDF 不存在，无法补成一式多份。");
@@ -1889,99 +2303,149 @@ namespace WindowsFormsApp3.Presenters
 
             bool usingWorkCopy = IsUsingTaggedWorkCopy;
             string sourceOriginalToDelete = !copyToMonitor && usingWorkCopy ? _sourceOriginalPath : null;
-            bool syncSourceOriginal = usingWorkCopy &&
+            bool syncSourceOriginal = !copyToMonitor && usingWorkCopy &&
                 !string.IsNullOrWhiteSpace(_sourceOriginalPath) &&
                 !string.Equals(_sourceOriginalPath, targetPath, StringComparison.OrdinalIgnoreCase);
+            string targetFileName = Path.GetFileName(targetPath);
 
             _restoreBackupInProgress = true;
             _linkWatchTimer.Stop();
             StopWorkCopyWatcher();
+            string ownedExportPath = null;
             string tempDupPath = null;
             try
             {
-                // 1. 先自动保存并安全关闭 Acrobat 中已打开的当前标签页，等待文件锁释放。
-                //    任一步失败立即中止，避免丢弃未保存改动或在文件仍被占用时强行覆盖。
-                var saveResult = await Task.Run(() => _saveInAcrobat(targetPath));
-                if (!saveResult.Success)
-                {
-                    string reason = saveResult.Message ?? "Acrobat 自动保存未完成，请先手动按 Ctrl+S 保存后重试。";
-                    if (!_disposed)
-                        _view.ShowStatus(reason);
-                    return (false, reason);
-                }
+                string sourceForDuplicate = targetPath;
+                AcrobatDocActionResult closeResult = null;
 
-                var closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
-                if (!closeResult.Success)
+                if (copyToMonitor)
                 {
-                    string reason = closeResult.Message ?? "未能关闭 Acrobat 中的标签页或文件仍被占用，请先手动关闭后重试。";
-                    if (!_disposed)
-                        _view.ShowStatus(reason);
-                    return (false, reason);
-                }
-
-                if (syncSourceOriginal && File.Exists(_sourceOriginalPath))
-                {
-                    var origSaveResult = await Task.Run(() => _saveInAcrobat(_sourceOriginalPath));
-                    if (!origSaveResult.Success)
+                    // 复制模式快速无损通道：全程走本机 SSD 暂存文件，绝不覆盖原路径文件！
+                    if (!string.IsNullOrWhiteSpace(preExportedSourcePath) && File.Exists(preExportedSourcePath))
                     {
-                        string reason = origSaveResult.Message ?? "原目录文件在 Acrobat 中未能自动保存，请先手动保存并关闭后重试。";
+                        sourceForDuplicate = preExportedSourcePath;
+                    }
+                    else
+                    {
+                        ownedExportPath = CreateLocalStagingPdfPath();
+                        var exportResult = await Task.Run(() => _saveCopyInAcrobat(targetPath, ownedExportPath));
+                        if (!exportResult.Success)
+                        {
+                            string reason = exportResult.Message ?? "Acrobat 导出副本未完成，请先手动按 Ctrl+S 保存后重试。";
+                            if (!_disposed)
+                                _view.ShowStatus(reason);
+                            return (false, reason);
+                        }
+                        if (!File.Exists(ownedExportPath))
+                        {
+                            await Task.Run(() => File.Copy(targetPath, ownedExportPath, overwrite: true));
+                        }
+                        sourceForDuplicate = ownedExportPath;
+                    }
+                }
+                else
+                {
+                    // 1. 保留原地或移动模式：先自动保存（若刚保存过则不重复）并安全关闭 Acrobat 标签页
+                    if (!alreadySavedInAcrobat)
+                    {
+                        var saveResult = await Task.Run(() => _saveInAcrobat(targetPath));
+                        if (!saveResult.Success)
+                        {
+                            string reason = saveResult.Message ?? "Acrobat 自动保存未完成，请先手动按 Ctrl+S 保存后重试。";
+                            if (!_disposed)
+                                _view.ShowStatus(reason);
+                            return (false, reason);
+                        }
+                    }
+
+                    closeResult = await _closeInAcrobat(targetPath, CancellationToken.None);
+                    if (!closeResult.Success)
+                    {
+                        string reason = closeResult.Message ?? "未能关闭 Acrobat 中的标签页或文件仍被占用，请先手动关闭后重试。";
                         if (!_disposed)
                             _view.ShowStatus(reason);
                         return (false, reason);
                     }
 
-                    var origCloseResult = await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
-                    if (!origCloseResult.Success)
+                    if (syncSourceOriginal && File.Exists(_sourceOriginalPath))
                     {
-                        string reason = origCloseResult.Message ?? "原目录文件仍被 Acrobat 或其他程序占用，请先手动关闭后重试。";
-                        if (!_disposed)
-                            _view.ShowStatus(reason);
-                        return (false, reason);
+                        var origSaveResult = await Task.Run(() => _saveInAcrobat(_sourceOriginalPath));
+                        if (!origSaveResult.Success)
+                        {
+                            string reason = origSaveResult.Message ?? "原目录文件在 Acrobat 中未能自动保存，请先手动保存并关闭后重试。";
+                            if (!_disposed)
+                                _view.ShowStatus(reason);
+                            return (false, reason);
+                        }
+
+                        var origCloseResult = await _closeInAcrobat(_sourceOriginalPath, CancellationToken.None);
+                        if (!origCloseResult.Success)
+                        {
+                            string reason = origCloseResult.Message ?? "原目录文件仍被 Acrobat 或其他程序占用，请先手动关闭后重试。";
+                            if (!_disposed)
+                                _view.ShowStatus(reason);
+                            return (false, reason);
+                        }
                     }
                 }
 
-                // 2. 落盘前再核对一次实际页数：若确为单份页数则补齐，避免重复翻倍；
-                //    若上一次补齐成功但送监控失败，允许直接进入复核与重送监控。
-                var currentDoc = await Task.Run(() => PitStopFinishedSizeService.ReadSavedDocument(targetPath, 1));
-                bool alreadyDuplicated = wantsTransfer && currentDoc.TotalPages == expectedTotal;
-                if (!alreadyDuplicated && currentDoc.TotalPages != codes)
+                // 2. 落盘前核对实际页数：若调用方刚复核确认单份页数且未变则跳过重复读盘，否则单次校验防重复翻倍
+                bool alreadyDuplicated = false;
+                if (!(alreadySavedInAcrobat && _savedPdfPages == codes))
                 {
-                    return (false, $"当前 PDF 实际为 {currentDoc.TotalPages} 页（非单份 {codes} 页），已取消自动补份。");
+                    var currentDoc = await Task.Run(() => PitStopFinishedSizeService.ReadSavedDocument(sourceForDuplicate, 1));
+                    alreadyDuplicated = wantsTransfer && currentDoc.TotalPages == expectedTotal;
+                    if (!alreadyDuplicated && currentDoc.TotalPages != codes)
+                    {
+                        return (false, $"当前 PDF 实际为 {currentDoc.TotalPages} 页（非单份 {codes} 页），已取消自动补份。");
+                    }
                 }
 
+                // 3. 复用项目内置 PdfSplitService.CopyPagesWithPattern 生成目标份数：
+                //    送监控模式（无论复制还是移动）一律写入本机 SSD 暂存路径，彻底省去跨局域网写临时文件再读回覆盖的漫长耗时！
+                string verifiedOutputPath = sourceForDuplicate;
                 if (!alreadyDuplicated)
                 {
-                    // 3. 复用项目内置 PdfSplitService.CopyPagesWithPattern 生成目标份数到同目录临时文件
-                    string dir = Path.GetDirectoryName(targetPath) ?? Path.GetTempPath();
-                    tempDupPath = Path.Combine(dir, $".pitstop_dup_{Guid.NewGuid():N}.pdf");
+                    tempDupPath = wantsTransfer
+                        ? CreateLocalStagingPdfPath()
+                        : Path.Combine(Path.GetDirectoryName(targetPath) ?? Path.GetTempPath(), $".pitstop_dup_{Guid.NewGuid():N}.pdf");
+
                     bool copied = await Task.Run(() => new PdfSplitService().CopyPagesWithPattern(
-                        targetPath, tempDupPath, 1, (int)codes, copies, pattern));
+                        sourceForDuplicate, tempDupPath, 1, (int)codes, copies, pattern));
                     if (!copied || !File.Exists(tempDupPath))
                     {
                         return (false, "生成一式多份 PDF 失败，请检查磁盘空间或文件完整性。");
                     }
 
-                    // 4. 覆盖目标文件（并在标色工作副本模式下同步覆盖回原目录原稿）
-                    string replaceError = await Task.Run(() =>
+                    if (wantsTransfer)
                     {
-                        if (!PitStopBackupService.TryCopyFileOverwriteWithRetry(tempDupPath, targetPath, out string err))
-                            return err ?? "目标 PDF 仍被占用，无法写入。";
-                        if (syncSourceOriginal &&
-                            !PitStopBackupService.TryCopyFileOverwriteWithRetry(targetPath, _sourceOriginalPath, out string origErr))
-                            return "工作副本已补齐，但原目录文件正被占用无法同步：" + origErr;
-                        return null;
-                    });
-                    if (!string.IsNullOrEmpty(replaceError))
+                        verifiedOutputPath = tempDupPath;
+                    }
+                    else
                     {
-                        string message = !closeResult.Success && !string.IsNullOrWhiteSpace(closeResult.Message)
-                            ? $"{closeResult.Message}\n{replaceError}"
-                            : replaceError;
-                        return (false, message);
+                        // 仅「保留原地」模式需要写回原目录目标文件（并在标色工作副本模式下同步回原稿）
+                        string replaceError = await Task.Run(() =>
+                        {
+                            if (!PitStopBackupService.TryCopyFileOverwriteWithRetry(tempDupPath, targetPath, out string err))
+                                return err ?? "目标 PDF 仍被占用，无法写入。";
+                            if (syncSourceOriginal &&
+                                !PitStopBackupService.TryCopyFileOverwriteWithRetry(targetPath, _sourceOriginalPath, out string origErr))
+                                return "工作副本已补齐，但原目录文件正被占用无法同步：" + origErr;
+                            return null;
+                        });
+                        if (!string.IsNullOrEmpty(replaceError))
+                        {
+                            string message = closeResult != null && !closeResult.Success && !string.IsNullOrWhiteSpace(closeResult.Message)
+                                ? $"{closeResult.Message}\n{replaceError}"
+                                : replaceError;
+                            return (false, message);
+                        }
+                        verifiedOutputPath = targetPath;
                     }
                 }
 
-                // 5. 不重开 Acrobat；先同步工作副本状态，再强制复核三项联核
-                if (syncSourceOriginal)
+                // 5. 对最终产物执行单次打开三项复核（送监控模式下走本机 SSD，仅需几十毫秒）
+                if (!wantsTransfer && syncSourceOriginal)
                 {
                     _workCopySyncedAtLeastOnce = true;
                     try { _workCopyLastSyncedVersion = PitStopPdfFileIdentity.Read(targetPath); }
@@ -1991,7 +2455,7 @@ namespace WindowsFormsApp3.Presenters
                 _pageCountCheckedAfterRead = true;
                 _lastAlertedFinishedSignature = null;
                 await _sizeRefreshTask;
-                await RecheckSavedSizeAsync(force: true);
+                await RecheckSavedSizeAsync(force: true, overridePath: wantsTransfer ? verifiedOutputPath : null);
 
                 string patternLabel = pattern == PdfSplitService.PageCopyPattern.ContinuousRepeat
                     ? "112233 同号连出"
@@ -2010,11 +2474,25 @@ namespace WindowsFormsApp3.Presenters
                     return (false, blockedMsg);
                 }
 
-                // 6A. 用户选择「补齐并移动/复制到监控」：全部核对通过后送入监控目录并清空助手
+                // 6A. 用户选择「补齐并移动/复制到监控」：核对通过后直接将本机已补齐成品原子移入监控目录
                 if (wantsTransfer)
                 {
+                    if (copyToMonitor)
+                    {
+                        // 复制模式：全部核对通过后再直接关闭 Acrobat 标签页（丢弃未保存改动，保留原路径文件原封不动）
+                        var discardClose = await _closeDiscardNoWaitInAcrobat(targetPath, CancellationToken.None);
+                        if (!discardClose.Success)
+                        {
+                            string reason = discardClose.Message ?? "未能关闭 Acrobat 中的标签页，请手动关闭后重试。";
+                            if (!_disposed)
+                                _view.ShowStatus(reason);
+                            return (false, reason);
+                        }
+                    }
+
                     var transferResult = await Task.Run(
-                        () => PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(targetPath, monitorDir, copyToMonitor));
+                        () => PitStopAcrobatMonitorTransferService.TransferToMonitorDirectory(
+                            verifiedOutputPath, monitorDir, copyMode: false, targetFileNameOverride: targetFileName));
                     if (!transferResult.Success)
                     {
                         string transferErr = $"已按「{patternLabel}」补成 {expectedTotal} 页，但{transferVerb}到监控路径失败：{transferResult.Message}";
@@ -2023,17 +2501,31 @@ namespace WindowsFormsApp3.Presenters
                         return (false, transferErr);
                     }
 
+                    // 移动模式：成品已安全落盘到监控目录后，再删除原路径文件（及标色工作副本的原稿）
                     string sourceDeleteError = null;
-                    if (!string.IsNullOrEmpty(sourceOriginalToDelete) && File.Exists(sourceOriginalToDelete))
+                    string primarySourceDeleteWarning = null;
+                    if (!copyToMonitor)
                     {
-                        bool sameAsTarget = !string.IsNullOrWhiteSpace(transferResult.TargetPath) &&
-                            string.Equals(Path.GetFullPath(sourceOriginalToDelete),
-                                Path.GetFullPath(transferResult.TargetPath), StringComparison.OrdinalIgnoreCase);
-                        if (!sameAsTarget)
+                        if (!string.Equals(Path.GetFullPath(targetPath),
+                                Path.GetFullPath(transferResult.TargetPath), StringComparison.OrdinalIgnoreCase) &&
+                            File.Exists(targetPath))
                         {
-                            sourceDeleteError = TryDeleteFileWithRetry(sourceOriginalToDelete);
-                            if (!string.IsNullOrEmpty(sourceDeleteError))
-                                LogHelper.Warn($"PitStop 补份送入监控后清理原目录原始文件失败（{sourceOriginalToDelete}）：{sourceDeleteError}");
+                            primarySourceDeleteWarning = TryDeleteFileWithRetry(targetPath);
+                            if (!string.IsNullOrEmpty(primarySourceDeleteWarning))
+                                LogHelper.Warn($"PitStop 补份送入监控后清理原文件失败（{targetPath}）：{primarySourceDeleteWarning}");
+                        }
+
+                        if (!string.IsNullOrEmpty(sourceOriginalToDelete) && File.Exists(sourceOriginalToDelete))
+                        {
+                            bool sameAsTarget = !string.IsNullOrWhiteSpace(transferResult.TargetPath) &&
+                                string.Equals(Path.GetFullPath(sourceOriginalToDelete),
+                                    Path.GetFullPath(transferResult.TargetPath), StringComparison.OrdinalIgnoreCase);
+                            if (!sameAsTarget)
+                            {
+                                sourceDeleteError = TryDeleteFileWithRetry(sourceOriginalToDelete);
+                                if (!string.IsNullOrEmpty(sourceDeleteError))
+                                    LogHelper.Warn($"PitStop 补份送入监控后清理原目录原始文件失败（{sourceOriginalToDelete}）：{sourceDeleteError}");
+                            }
                         }
                     }
 
@@ -2041,7 +2533,9 @@ namespace WindowsFormsApp3.Presenters
                         ? $"✓ 已补成{expectedTotal}页并关闭（文件已在监控目录）：{Path.GetFileName(targetPath)}"
                         : !string.IsNullOrEmpty(sourceDeleteError)
                             ? $"⚠ 已补成{expectedTotal}页并送入监控，但原目录旧文件未删：{Path.GetFileName(transferResult.TargetPath)}"
-                            : $"✓ 已补成{expectedTotal}页并{transferVerb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
+                            : copyToMonitor
+                                ? $"✓ 已补成{expectedTotal}页并复制至监控（原文件未改动）：{Path.GetFileName(transferResult.TargetPath)}"
+                                : $"✓ 已补成{expectedTotal}页并{transferVerb}至监控：{Path.GetFileName(transferResult.TargetPath)}";
 
                     ClearDocument();
                     if (!_disposed && !_view.IsDisposed)
@@ -2055,10 +2549,10 @@ namespace WindowsFormsApp3.Presenters
                         NotifyTransferAlert("已送入监控，但原目录旧文件未移走",
                             $"成品已补齐一式{copies}份并送入监控目录：\n{transferResult.TargetPath}\n\n但原目录旧文件正被占用，未能自动移除：\n{sourceOriginalToDelete}\n原因：{sourceDeleteError}\n\n请勿重复送入，稍后手动删除原目录旧文件即可。");
                     }
-                    else if (!string.IsNullOrEmpty(transferResult.SourceDeleteWarning) && !usingWorkCopy)
+                    else if (!string.IsNullOrEmpty(primarySourceDeleteWarning) && !usingWorkCopy)
                     {
                         NotifyTransferAlert("已送入监控，但原文件未移走",
-                            $"成品已补齐一式{copies}份并送入监控目录：\n{transferResult.TargetPath}\n\n但原路径旧文件未能自动删除：\n{targetPath}\n原因：{transferResult.SourceDeleteWarning}\n\n请勿重复送入，稍后手动清理原文件即可。");
+                            $"成品已补齐一式{copies}份并送入监控目录：\n{transferResult.TargetPath}\n\n但原路径旧文件未能自动删除：\n{targetPath}\n原因：{primarySourceDeleteWarning}\n\n请勿重复送入，稍后手动清理原文件即可。");
                     }
 
                     return (true, doneMsg);
@@ -2082,10 +2576,8 @@ namespace WindowsFormsApp3.Presenters
             }
             finally
             {
-                if (!string.IsNullOrEmpty(tempDupPath) && File.Exists(tempDupPath))
-                {
-                    try { File.Delete(tempDupPath); } catch { }
-                }
+                TryDeleteQuietlyLocal(ownedExportPath);
+                TryDeleteQuietlyLocal(tempDupPath);
                 _restoreBackupInProgress = false;
                 if (!_disposed && !_view.IsDisposed && _page != null)
                 {
@@ -2903,6 +3395,7 @@ namespace WindowsFormsApp3.Presenters
                 ActiveOutputPrefix = EffectiveOutputPrefix,
                 ShowPrefixToggle = HasPrefixOption && (_serial.CopyableFirstCode != null || counter != null || canQuickRelease),
                 SerialPrefixEnabled = SerialPrefixEnabled,
+                SkipVerifySerialPrefix = Options.SkipVerifySerialPrefix,
                 IsCustomPrefix = !string.IsNullOrEmpty(_customOutputPrefix),
                 FirstCode = effectiveFirstCode,
                 LastCode = effectiveLastCode,
@@ -3116,6 +3609,11 @@ namespace WindowsFormsApp3.Presenters
             var previous = Options;
             bool countingChanged = previous.TailWidth != updated.TailWidth || previous.SmartDiff != updated.SmartDiff;
             bool presetChanged = !previous.HasSameActionPreset(updated);
+            bool excelColumnsChanged =
+                !string.Equals(previous.ExcelFileNameColumns ?? "", updated.ExcelFileNameColumns ?? "", StringComparison.Ordinal) ||
+                !string.Equals(previous.ExcelSerialRangeColumns ?? "", updated.ExcelSerialRangeColumns ?? "", StringComparison.Ordinal) ||
+                !string.Equals(previous.ExcelSpecColumns ?? "", updated.ExcelSpecColumns ?? "", StringComparison.Ordinal) ||
+                !string.Equals(previous.ExcelQuantityColumns ?? "", updated.ExcelQuantityColumns ?? "", StringComparison.Ordinal);
             _saveOptions(updated);
             if (countingChanged)
             {
@@ -3127,7 +3625,11 @@ namespace WindowsFormsApp3.Presenters
             if (countingChanged || presetChanged || (previous.ActionVerified && !updated.ActionVerified))
                 _confirmedPreflightDialog = IntPtr.Zero;
 
-            if (countingChanged || presetChanged)
+            if (excelColumnsChanged && _excelWorkbook != null && File.Exists(_excelWorkbook.FilePath))
+            {
+                LoadExcelWorkbook(_excelWorkbook.FilePath, preserveProgressIfSameFile: true);
+            }
+            else if (countingChanged || presetChanged)
             {
                 if (_page != null)
                     RefreshAnalysis();
@@ -3181,6 +3683,21 @@ namespace WindowsFormsApp3.Presenters
             }
 
             _customOutputPrefix = value;
+        }
+
+        private void ToggleSkipVerifySerialPrefix()
+        {
+            bool next = !Options.SkipVerifySerialPrefix;
+            AppSettings.UpdatePitStopSerialOptions(options => options.SkipVerifySerialPrefix = next);
+            _lastAlertedFinishedSignature = null;
+            if (_page != null)
+                RefreshAnalysis();
+            else if (HasReviewedOcr)
+                RefreshScreenAnalysis();
+
+            _view.ShowStatus(next
+                ? "已开启「免查前缀」：保存核对首尾流水号时仅校验纯号码，不再检查前缀"
+                : "已关闭「免查前缀」：保存核对首尾流水号时将恢复校验前缀");
         }
 
         private void ToggleSerialPrefix()
@@ -3574,6 +4091,26 @@ namespace WindowsFormsApp3.Presenters
                 : productBodyPrefix + trimmedCode;
         }
 
+        private static string StripVerifyPrefix(string code, string activeOutputPrefix, string productBodyPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(code))
+                return code;
+
+            string trimmedCode = code.Trim();
+            foreach (string rawPrefix in new[] { activeOutputPrefix, productBodyPrefix })
+            {
+                if (string.IsNullOrWhiteSpace(rawPrefix))
+                    continue;
+                string trimmedPrefix = rawPrefix.Trim();
+                if (trimmedCode.Length > trimmedPrefix.Length &&
+                    trimmedCode.StartsWith(trimmedPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return trimmedCode.Substring(trimmedPrefix.Length).TrimStart();
+                }
+            }
+            return trimmedCode;
+        }
+
         private async Task<bool> CheckDiskVersionAsync(CancellationToken token)
         {
             string path = _path;
@@ -3600,7 +4137,13 @@ namespace WindowsFormsApp3.Presenters
             if (counter == null || string.IsNullOrWhiteSpace(template))
                 return null;
 
-            var productStyle = VerifiedProductSerialStyle(_productStyle, _serial?.FirstCode, _serial?.LastCode, counter.FirstCode);
+            string placeholderCode = !string.IsNullOrWhiteSpace(_canvasPlaceholderCode)
+                ? _canvasPlaceholderCode
+                : (_confirmedCounter != null && _bodySerialCheck?.HasMismatch == true
+                    ? _bodySerialCheck.BodyCode
+                    : null);
+            var productStyle = VerifiedProductSerialStyle(
+                _productStyle, _serial?.FirstCode, _serial?.LastCode, counter.FirstCode, placeholderCode);
             string fontSizePt = productStyle?.FontSizePt.HasValue == true
                 ? productStyle.FontSizePt.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
                 : null;
@@ -3627,13 +4170,13 @@ namespace WindowsFormsApp3.Presenters
         }
 
         internal static PitStopSerialStyleInfo VerifiedProductSerialStyle(PitStopSerialStyleInfo style, string firstCode,
-            string lastCode, string activeFirstCode = null)
+            string lastCode, string activeFirstCode = null, string placeholderCanvasCode = null)
         {
             if (style?.IsFromProductArea != true || style.IsOutlinedOrMissing || string.IsNullOrWhiteSpace(style.MatchedText))
                 return null;
 
             string matched = style.MatchedText.Trim();
-            foreach (string candidate in new[] { firstCode, lastCode, activeFirstCode })
+            foreach (string candidate in new[] { firstCode, lastCode, activeFirstCode, placeholderCanvasCode })
             {
                 if (string.IsNullOrWhiteSpace(candidate))
                     continue;
@@ -4063,6 +4606,8 @@ namespace WindowsFormsApp3.Presenters
             _link = null;
             _trackedDocViewHandles = Array.Empty<IntPtr>();
             _confirmedPreflightDialog = IntPtr.Zero;
+            _matchedExcelRow = null;
+            _canvasPlaceholderCode = null;
             _serial = null;
             _bodySerialCheck = null;
             _po = null;

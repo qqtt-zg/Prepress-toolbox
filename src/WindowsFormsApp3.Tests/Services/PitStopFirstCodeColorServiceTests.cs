@@ -367,36 +367,53 @@ namespace WindowsFormsApp3.Tests.Services
             CreateLabelWithNotePdf(pdfPath, productLine: "S/N: A0001", noteLine: "更改内容：S/N: A0001 - A0005");
             byte[] originalBytes = File.ReadAllBytes(pdfPath);
 
+            bool origCopyMode = AppSettings.PitStopSerialOptions.SendToMonitorCopy;
             AppSettings.UpdatePitStopSerialOptions(o =>
             {
                 o.AutoTagFirstCodeColor = true;
                 o.IncludeDetectedPrefix = false;
+                o.SendToMonitorCopy = false;
             });
 
-            string openedWorkPath = null;
-            using var view = new PitStopSerialFloatingForm();
-            var backupSvc = new PitStopBackupService(backupDir, Path.Combine(_tempDir, "logs_sync"));
-            using var presenter = new PitStopSerialPresenter(
-                view,
-                saveOptions: _ => { },
-                backupService: backupSvc,
-                openDroppedFile: p => openedWorkPath = p,
-                saveInAcrobat: _ => new AcrobatDocActionResult { Success = true, DocumentWasOpen = false },
-                closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = false }));
+            try
+            {
+                string openedWorkPath = null;
+                using var view = new PitStopSerialFloatingForm();
+                var backupSvc = new PitStopBackupService(backupDir, Path.Combine(_tempDir, "logs_sync"));
+                using var presenter = new PitStopSerialPresenter(
+                    view,
+                    saveOptions: _ => { },
+                    backupService: backupSvc,
+                    openDroppedFile: p => openedWorkPath = p,
+                    saveInAcrobat: _ => new AcrobatDocActionResult { Success = true, DocumentWasOpen = false },
+                    closeInAcrobat: (_, _) => Task.FromResult(new AcrobatDocActionResult { Success = true, DocumentWasOpen = false }));
 
-            await presenter.OpenDroppedAsync(pdfPath);
-            Assert.NotNull(openedWorkPath);
-            Assert.Equal(originalBytes, File.ReadAllBytes(pdfPath)); // 未按 Ctrl+S 保存前，原目录文件不动
+                await presenter.OpenDroppedAsync(pdfPath);
+                Assert.NotNull(openedWorkPath);
+                Assert.Equal(originalBytes, File.ReadAllBytes(pdfPath)); // 未按 Ctrl+S 保存前，原目录文件不动
 
-            // 模拟操作员在 Acrobat 里编辑并按 Ctrl+S 保存工作副本（写入新内容）
-            string editedTemp = Path.Combine(_tempDir, "edited_saved.pdf");
-            CreateLabelWithNotePdf(editedTemp, productLine: "S/N: A0001 EDITED", noteLine: "更改内容：S/N: A0001 - A0005");
-            File.Copy(editedTemp, openedWorkPath, overwrite: true);
-            byte[] editedBytes = File.ReadAllBytes(openedWorkPath);
+                // 模拟操作员在 Acrobat 里编辑并按 Ctrl+S 保存工作副本（写入新内容）
+                string editedTemp = Path.Combine(_tempDir, "edited_saved.pdf");
+                CreateLabelWithNotePdf(editedTemp, productLine: "S/N: A0001 EDITED", noteLine: "更改内容：S/N: A0001 - A0005");
+                File.Copy(editedTemp, openedWorkPath, overwrite: true);
+                byte[] editedBytes = File.ReadAllBytes(openedWorkPath);
 
-            bool synced = await presenter.TrySyncWorkingCopySaveToOriginalAsync(skipDebounce: true);
-            Assert.True(synced);
-            Assert.Equal(editedBytes, File.ReadAllBytes(pdfPath)); // 保存动作后已立刻覆盖替换回原目录！
+                // 复制模式下即使手动保存工作副本也不得回写原目录
+                AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = true);
+                bool syncedInCopyMode = await presenter.TrySyncWorkingCopySaveToOriginalAsync(skipDebounce: true);
+                Assert.False(syncedInCopyMode);
+                Assert.Equal(originalBytes, File.ReadAllBytes(pdfPath));
+
+                // 切回移动模式后，手动保存立即覆盖替换回原目录
+                AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = false);
+                bool synced = await presenter.TrySyncWorkingCopySaveToOriginalAsync(skipDebounce: true);
+                Assert.True(synced);
+                Assert.Equal(editedBytes, File.ReadAllBytes(pdfPath)); // 保存动作后已立刻覆盖替换回原目录！
+            }
+            finally
+            {
+                AppSettings.UpdatePitStopSerialOptions(o => o.SendToMonitorCopy = origCopyMode);
+            }
         }
 
         [Theory]

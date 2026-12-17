@@ -11,8 +11,9 @@ namespace WindowsFormsApp3.Forms.Utils
     internal enum PitStopHelperCommand
     {
         ReadAcrobat, CaptureOcr, Open, PreviousPage, NextPage, Regions, ConfirmJob, QuickRelease, Settings, CopyFirst, CopyTemplate, CopyPo,
-        PasteFirst, ToggleSerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy, ToggleAutoTagColor, RecolorFirstCode,
-        ToggleAutoDuplicateCopies, SetAutoDuplicatePatternContinuous, SetAutoDuplicatePatternAlternating
+        PasteFirst, ToggleSerialPrefix, ToggleSkipVerifySerialPrefix, FinishedSize, SendToMonitor, SetTransferMove, SetTransferCopy, ToggleAutoTagColor, RecolorFirstCode,
+        ToggleAutoDuplicateCopies, SetAutoDuplicatePatternContinuous, SetAutoDuplicatePatternAlternating,
+        SelectExcelTable, ClearExcelTable, ResetExcelReadProgress, SyncExcelReadProgress
     }
 
     internal sealed class PitStopFloatingDisplayModel
@@ -37,6 +38,7 @@ namespace WindowsFormsApp3.Forms.Utils
         public string ActiveOutputPrefix { get; set; }
         public bool ShowPrefixToggle { get; set; }
         public bool SerialPrefixEnabled { get; set; }
+        public bool SkipVerifySerialPrefix { get; set; }
         public bool IsCustomPrefix { get; set; }
         public string FirstCode { get; set; }
         public string LastCode { get; set; }
@@ -59,6 +61,7 @@ namespace WindowsFormsApp3.Forms.Utils
         private readonly Label _source;
         private readonly Label _headerCountTag;
         private readonly CrispFlatButton _quickReleaseButton;
+        private readonly CrispFlatButton _excelButton;
         private readonly PinToggleButton _pinButton;
         private readonly Button _detailsButton;
         private readonly Button _hideButton;
@@ -66,6 +69,18 @@ namespace WindowsFormsApp3.Forms.Utils
         private readonly Panel _statusPanel;
         private readonly Label _poBadge;
         private readonly Label _status;
+
+        private readonly Panel _excelStrip;
+        private readonly Label _excelNameLabel;
+        private readonly Label _excelProgressTag;
+        private readonly CrispFlatButton _excelChangeButton;
+        private readonly CrispFlatButton _excelClearButton;
+        private readonly ContextMenuStrip _excelStripMenu;
+        private bool _excelLoaded;
+        private string _excelFileName = "";
+        private int _excelReadCount;
+        private int _excelTotalStyles;
+        private string _excelTooltipDetails = "";
 
         private readonly SerialRangeCard _rangeCard;
 
@@ -230,6 +245,21 @@ namespace WindowsFormsApp3.Forms.Utils
             _quickReleaseButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.QuickRelease);
             _tips.SetToolTip(_quickReleaseButton, "按首码确认放行：保留首码并输入放行数量，解锁「填变量」和「复制字段」");
 
+            _excelButton = new CrispFlatButton
+            {
+                Name = "PitStopSelectExcel",
+                Text = "表",
+                Font = _uiSmallBoldFont,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                Cursor = Cursors.Hand,
+                TabStop = false,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            _excelButton.FlatAppearance.BorderSize = 1;
+            _excelButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.SelectExcelTable);
+
             _pinButton = new PinToggleButton(() => ToggleEdgePin())
             {
                 Name = "PitStopPinDock"
@@ -242,7 +272,7 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _headerPanel.Controls.AddRange(new Control[]
             {
-                _gripLabel, _pageTag, _source, _headerCountTag, _quickReleaseButton, _pinButton, _detailsButton, _hideButton
+                _gripLabel, _pageTag, _source, _headerCountTag, _quickReleaseButton, _excelButton, _pinButton, _detailsButton, _hideButton
             });
             BindDrag(_headerPanel);
             BindDrag(_gripLabel);
@@ -271,9 +301,101 @@ namespace WindowsFormsApp3.Forms.Utils
             };
             _statusPanel.Controls.AddRange(new Control[] { _poBadge, _status });
 
+            // 2.5 方案 A：Excel 对照表状态条（未选表时完全隐藏、0 增高；选表后显示表名、已读款数如 1/27、换表与卸载）
+            _excelStripMenu = new ContextMenuStrip();
+            var excelMenuChange = new ToolStripMenuItem("更换 Excel 表格…");
+            excelMenuChange.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.SelectExcelTable);
+            var excelMenuSync = new ToolStripMenuItem("立即写入标记到表格");
+            excelMenuSync.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.SyncExcelReadProgress);
+            var excelMenuReset = new ToolStripMenuItem("重置已读款数（并清空表格标记）");
+            excelMenuReset.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.ResetExcelReadProgress);
+            var excelMenuClear = new ToolStripMenuItem("卸载当前表格");
+            excelMenuClear.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.ClearExcelTable);
+            _excelStripMenu.Items.AddRange(new ToolStripItem[] { excelMenuChange, excelMenuSync, excelMenuReset, new ToolStripSeparator(), excelMenuClear });
+
+            _excelStrip = new Panel
+            {
+                Name = "PitStopExcelStrip",
+                BackColor = Color.FromArgb(236, 253, 243),
+                Visible = false,
+                ContextMenuStrip = _excelStripMenu
+            };
+            _excelStrip.Paint += (s, e) =>
+            {
+                Color borderColor = (_excelTotalStyles > 0 && _excelReadCount >= _excelTotalStyles)
+                    ? Color.FromArgb(34, 197, 94)
+                    : Color.FromArgb(134, 239, 172);
+                using (var pen = new Pen(borderColor))
+                    e.Graphics.DrawRectangle(pen, 0, 0, _excelStrip.Width - 1, _excelStrip.Height - 1);
+            };
+            _excelNameLabel = new Label
+            {
+                Name = "PitStopExcelName",
+                Text = "",
+                AutoSize = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Color.FromArgb(21, 128, 61),
+                BackColor = Color.Transparent,
+                Font = _uiSmallBoldFont,
+                ContextMenuStrip = _excelStripMenu
+            };
+            _excelProgressTag = new Label
+            {
+                Name = "PitStopExcelProgress",
+                Text = "",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = _uiSmallBoldFont,
+                ContextMenuStrip = _excelStripMenu
+            };
+            _excelChangeButton = new CrispFlatButton
+            {
+                Name = "PitStopExcelChange",
+                Text = "换表",
+                Font = _uiSmallBoldFont,
+                FlatStyle = FlatStyle.Flat,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                UseVisualStyleBackColor = false,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(21, 128, 61),
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            _excelChangeButton.FlatAppearance.BorderSize = 1;
+            _excelChangeButton.FlatAppearance.BorderColor = Color.FromArgb(134, 239, 172);
+            _excelChangeButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 252, 231);
+            _excelChangeButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(187, 247, 208);
+            _excelChangeButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.SelectExcelTable);
+
+            _excelClearButton = new CrispFlatButton
+            {
+                Name = "PitStopExcelClear",
+                Text = "×",
+                Font = _uiSmallBoldFont,
+                FlatStyle = FlatStyle.Flat,
+                TabStop = false,
+                Cursor = Cursors.Hand,
+                UseVisualStyleBackColor = false,
+                BackColor = Color.Transparent,
+                ForeColor = Color.FromArgb(21, 128, 61),
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            _excelClearButton.FlatAppearance.BorderSize = 0;
+            _excelClearButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 226, 226);
+            _excelClearButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(254, 202, 202);
+            _excelClearButton.Click += (_, _) => Command?.Invoke(PitStopHelperCommand.ClearExcelTable);
+            _tips.SetToolTip(_excelChangeButton, "更换 Excel 流水号对照表（也可直接将 .xlsx 拖入悬浮窗）");
+            _tips.SetToolTip(_excelClearButton, "卸载当前 Excel 表格，恢复仅从 PDF 原文识别");
+            _excelStrip.Controls.AddRange(new Control[] { _excelNameLabel, _excelProgressTag, _excelChangeButton, _excelClearButton });
+            ApplyExcelLookupVisuals();
+
             // 3. 紧凑流水号范围 + 合并底栏（字样与前缀开关同一行，省高度不遮稿）
             _rangeCard = new SerialRangeCard(_uiSmallFont, _uiSmallBoldFont, _monoFont, _monoBoldFont, _tips,
-                () => Command?.Invoke(PitStopHelperCommand.ToggleSerialPrefix))
+                () => Command?.Invoke(PitStopHelperCommand.ToggleSerialPrefix),
+                () => Command?.Invoke(PitStopHelperCommand.ToggleSkipVerifySerialPrefix))
             {
                 Name = "PitStopSerialRange"
             };
@@ -362,7 +484,7 @@ namespace WindowsFormsApp3.Forms.Utils
             _modeMoveButton = CreateModeToggleButton("PitStopModeMove", "移动", PitStopHelperCommand.SetTransferMove);
             _modeCopyButton = CreateModeToggleButton("PitStopModeCopy", "复制", PitStopHelperCommand.SetTransferCopy);
             _tips.SetToolTip(_modeMoveButton, "保存并关闭后，将原文件移动到监控路径");
-            _tips.SetToolTip(_modeCopyButton, "保存并关闭后，复制一份到监控路径（保留原目录文件）");
+            _tips.SetToolTip(_modeCopyButton, "不改动原路径文件，直接导出当前编辑结果（缺份时一并补齐）到监控路径并关闭标签页");
             _transferModePanel.Controls.AddRange(new Control[] { _modeMoveButton, _modeCopyButton });
             _monitorRow.Controls.AddRange(new Control[] { _sendToMonitorButton, _transferModePanel });
             ApplySendToMonitorVisuals();
@@ -409,7 +531,7 @@ namespace WindowsFormsApp3.Forms.Utils
             _cardContainer.Paint += (_, e) => PaintCardFrame(e.Graphics, _cardContainer.ClientSize);
             _cardContainer.Controls.AddRange(new Control[]
             {
-                _headerPanel, _statusPanel, _rangeCard, _autoTagRow, _primaryRow, _monitorRow, _detailsPanel
+                _headerPanel, _statusPanel, _excelStrip, _rangeCard, _autoTagRow, _primaryRow, _monitorRow, _detailsPanel
             });
 
             _edgeHandle = new EdgeDockHandleControl(
@@ -677,7 +799,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
             _rangeCard.UpdateContent(model.FirstCode, model.LastCode, model.Counter,
                 model.CopiesPerNumber, model.StartPage, model.ProductStyle, model.HasDocument,
-                model.DetectedPrefix, model.ActiveOutputPrefix, model.ShowPrefixToggle, model.IsCustomPrefix);
+                model.DetectedPrefix, model.ActiveOutputPrefix, model.ShowPrefixToggle, model.IsCustomPrefix,
+                model.SkipVerifySerialPrefix);
             _tips.SetToolTip(_rangeCard, _rangeCard.TooltipText);
 
             _preview.Text = model.DetailPreview ?? "";
@@ -763,6 +886,79 @@ namespace WindowsFormsApp3.Forms.Utils
         internal bool IsAutoDuplicateButtonVisible => _autoDuplicateVisible;
 
         internal bool IsAutoDuplicateEnabled => _autoDuplicateEnabled;
+
+        internal bool IsExcelStripVisible => _excelLoaded;
+
+        internal string ExcelProgressText => _excelProgressTag.Text;
+
+        internal bool IsSkipVerifyPrefixActive => _rangeCard.SkipVerifySerialPrefix;
+
+        internal void UpdateExcelLookupState(bool loaded, string fileName, int readCount, int totalStyles, string tooltipDetails = null)
+        {
+            _excelLoaded = loaded;
+            _excelFileName = fileName ?? "";
+            _excelReadCount = Math.Max(0, readCount);
+            _excelTotalStyles = Math.Max(0, totalStyles);
+            _excelTooltipDetails = tooltipDetails ?? "";
+            ApplyExcelLookupVisuals();
+            Relayout();
+            InvalidateVisuals();
+        }
+
+        private void ApplyExcelLookupVisuals()
+        {
+            if (_excelLoaded)
+            {
+                bool allDone = _excelTotalStyles > 0 && _excelReadCount >= _excelTotalStyles;
+                _excelButton.Text = "表";
+                _excelButton.BackColor = Color.FromArgb(236, 253, 243);
+                _excelButton.ForeColor = Color.FromArgb(21, 128, 61);
+                _excelButton.FlatAppearance.BorderColor = Color.FromArgb(134, 239, 172);
+                _excelButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(220, 252, 231);
+                _excelButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(187, 247, 208);
+
+                _excelNameLabel.Text = $"表: {_excelFileName}";
+                _excelProgressTag.Text = allDone
+                    ? $"✓ {_excelReadCount}/{_excelTotalStyles}"
+                    : $"{_excelReadCount}/{_excelTotalStyles}";
+                if (allDone)
+                {
+                    _excelProgressTag.BackColor = Color.FromArgb(22, 163, 74);
+                    _excelProgressTag.ForeColor = Color.White;
+                }
+                else if (_excelReadCount > 0)
+                {
+                    _excelProgressTag.BackColor = Color.FromArgb(220, 252, 231);
+                    _excelProgressTag.ForeColor = Color.FromArgb(21, 128, 61);
+                }
+                else
+                {
+                    _excelProgressTag.BackColor = Color.White;
+                    _excelProgressTag.ForeColor = Color.FromArgb(21, 128, 61);
+                }
+
+                string tip = string.IsNullOrWhiteSpace(_excelTooltipDetails)
+                    ? $"当前对照表：{_excelFileName}（已读 {_excelReadCount}/{_excelTotalStyles} 款，同款不重复计数；右键可重置计数）"
+                    : _excelTooltipDetails;
+                _tips.SetToolTip(_excelButton, tip);
+                _tips.SetToolTip(_excelStrip, tip);
+                _tips.SetToolTip(_excelNameLabel, tip);
+                _tips.SetToolTip(_excelProgressTag, tip);
+            }
+            else
+            {
+                _excelButton.Text = "表";
+                _excelButton.BackColor = Color.FromArgb(248, 250, 252);
+                _excelButton.ForeColor = Color.FromArgb(71, 85, 105);
+                _excelButton.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+                _excelButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(236, 253, 243);
+                _excelButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(220, 252, 231);
+                _excelNameLabel.Text = "";
+                _excelProgressTag.Text = "";
+                _tips.SetToolTip(_excelButton, "导入 Excel 流水号对照表（也可直接将 .xlsx 拖入悬浮窗）");
+            }
+            _excelStrip.Invalidate();
+        }
 
         internal void UpdateAutoDuplicateState(bool enabled, bool alternatingCycle)
         {
@@ -936,6 +1132,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 _edgeDockTimer.Dispose();
                 _tips.Dispose();
                 _autoDuplicateMenu.Dispose();
+                _excelStripMenu.Dispose();
                 _uiFont.Dispose();
                 _uiBoldFont.Dispose();
                 _uiSmallFont.Dispose();
@@ -983,7 +1180,11 @@ namespace WindowsFormsApp3.Forms.Utils
             _detailsButton.SetBounds(rightEdge - detailsW, 0, detailsW, headerH);
             rightEdge -= detailsW + ScalePx(2);
             _pinButton.SetBounds(rightEdge - pinW, 0, pinW, headerH);
-            rightEdge -= pinW + ScalePx(3);
+            rightEdge -= pinW + ScalePx(2);
+            int excelBtnW = ScalePx(22);
+            int excelBtnH = ScalePx(17);
+            _excelButton.SetBounds(rightEdge - excelBtnW, (headerH - excelBtnH) / 2, excelBtnW, excelBtnH);
+            rightEdge -= excelBtnW + ScalePx(3);
 
             if (_quickReleaseButton.Visible)
             {
@@ -1053,6 +1254,32 @@ namespace WindowsFormsApp3.Forms.Utils
                     _status.SetBounds(badgeW + ScalePx(5), 0, textAvailW, statusH);
                 }
                 y += statusH + gap;
+            }
+
+            // 2.5 方案 A：Excel 对照表绿条（仅选表后显示，未选表时 0 增高）
+            _excelStrip.Visible = _excelLoaded;
+            if (_excelLoaded)
+            {
+                int stripH = ScalePx(23);
+                int stripPad = ScalePx(3);
+                int stripBtnH = Math.Max(ScalePx(16), stripH - ScalePx(5));
+                int stripBtnY = (stripH - stripBtnH) / 2;
+                _excelStrip.SetBounds(padLeft, y, contentWidth, stripH);
+
+                int clearW = ScalePx(18);
+                int changeW = Math.Max(ScalePx(34), MeasureButtonMinWidth(_excelChangeButton) - ScalePx(2));
+                int progW = Math.Max(ScalePx(34), TextRenderer.MeasureText(_excelProgressTag.Text ?? "0/0",
+                    _uiSmallBoldFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + ScalePx(10));
+
+                int stripRight = contentWidth - stripPad;
+                _excelClearButton.SetBounds(stripRight - clearW, stripBtnY, clearW, stripBtnH);
+                stripRight -= clearW + ScalePx(2);
+                _excelChangeButton.SetBounds(stripRight - changeW, stripBtnY, changeW, stripBtnH);
+                stripRight -= changeW + ScalePx(4);
+                _excelProgressTag.SetBounds(stripRight - progW, stripBtnY, progW, stripBtnH);
+                stripRight -= progW + ScalePx(4);
+                _excelNameLabel.SetBounds(stripPad + ScalePx(2), 1, Math.Max(ScalePx(40), stripRight - stripPad - ScalePx(2)), stripH - 2);
+                y += stripH + gap;
             }
 
             // 3. 紧致流水号范围 + 合并底栏卡片（无多余标题行，字样与前缀合一行）
@@ -1631,13 +1858,16 @@ namespace WindowsFormsApp3.Forms.Utils
 
         private int ScalePx(int px96) => (int)Math.Round(px96 * DeviceDpi / 96.0);
 
-        private static bool TryGetPdf(DragEventArgs args, out string path)
+        private static bool TryGetSupportedFile(DragEventArgs args, out string path)
         {
             path = null;
-            if (!(args.Data?.GetData(DataFormats.FileDrop) is string[] files) || files.Length != 1 ||
-                !files[0].EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            if (!(args.Data?.GetData(DataFormats.FileDrop) is string[] files) || files.Length != 1)
                 return false;
-            path = files[0];
+            string candidate = files[0];
+            if (!candidate.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
+                !WindowsFormsApp3.Services.PitStopExcelSerialLookupService.IsAnyExcelExtension(candidate))
+                return false;
+            path = candidate;
             return true;
         }
 
@@ -1654,6 +1884,7 @@ namespace WindowsFormsApp3.Forms.Utils
             private readonly Font _monoBoldFont;
             private readonly ToolTip _tips;
             private readonly PrefixToggleBar _prefixBar;
+            private readonly SkipVerifyPrefixToggleBar _skipVerifyPrefixBar;
 
             private string _firstCode;
             private string _lastCode;
@@ -1663,9 +1894,10 @@ namespace WindowsFormsApp3.Forms.Utils
             private bool _hasDocument;
             private string _activeOutputPrefix = "";
             private bool _showPrefixToggle;
+            private bool _skipVerifySerialPrefix;
 
             public SerialRangeCard(Font smallFont, Font smallBoldFont, Font monoFont, Font monoBoldFont,
-                ToolTip tips, Action onTogglePrefix)
+                ToolTip tips, Action onTogglePrefix, Action onToggleSkipVerifyPrefix)
             {
                 _smallFont = smallFont;
                 _smallBoldFont = smallBoldFont;
@@ -1680,8 +1912,15 @@ namespace WindowsFormsApp3.Forms.Utils
                     Name = "PitStopToggleSerialPrefix",
                     Visible = false
                 };
-                Controls.Add(_prefixBar);
+                _skipVerifyPrefixBar = new SkipVerifyPrefixToggleBar(smallFont, smallBoldFont, onToggleSkipVerifyPrefix)
+                {
+                    Name = "PitStopSkipVerifyPrefix",
+                    Visible = false
+                };
+                Controls.AddRange(new Control[] { _prefixBar, _skipVerifyPrefixBar });
             }
+
+            public bool SkipVerifySerialPrefix => _skipVerifySerialPrefix;
 
             public bool HasVisibleContent =>
                 _hasDocument && (!string.IsNullOrWhiteSpace(_firstCode) || _counter != null || _styleInfo != null || _showPrefixToggle);
@@ -1694,7 +1933,8 @@ namespace WindowsFormsApp3.Forms.Utils
 
             public void UpdateContent(string firstCode, string lastCode, PitStopSerialCounter counter,
                 int copiesPerNumber, int startPage, PitStopSerialStyleInfo styleInfo, bool hasDocument,
-                string detectedPrefix, string activeOutputPrefix, bool showPrefixToggle, bool isCustomPrefix)
+                string detectedPrefix, string activeOutputPrefix, bool showPrefixToggle, bool isCustomPrefix,
+                bool skipVerifySerialPrefix = false)
             {
                 _firstCode = firstCode;
                 _lastCode = lastCode;
@@ -1703,6 +1943,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 _hasDocument = hasDocument;
                 _activeOutputPrefix = activeOutputPrefix ?? "";
                 _showPrefixToggle = hasDocument && showPrefixToggle && !string.IsNullOrEmpty(detectedPrefix);
+                _skipVerifySerialPrefix = skipVerifySerialPrefix;
 
                 if (_showPrefixToggle)
                 {
@@ -1713,11 +1954,19 @@ namespace WindowsFormsApp3.Forms.Utils
                     string spaceHint = detectedPrefix.EndsWith(" ", StringComparison.Ordinal) ? "（末尾含空格）" : "";
                     _tips?.SetToolTip(_prefixBar,
                         $"{modeLabel}「{detectedPrefix}」{spaceHint}，点击切换是否在输出中附带（自动记住偏好）");
+
+                    _skipVerifyPrefixBar.UpdateState(skipVerifySerialPrefix);
+                    _skipVerifyPrefixBar.Visible = true;
+                    _tips?.SetToolTip(_skipVerifyPrefixBar, skipVerifySerialPrefix
+                        ? "已开启「免查前缀」：保存送监控核对首尾码时仅校验纯号码，不要求存在前缀（点击恢复检查）"
+                        : "当前保存核对首尾码时会检查前缀；点击开启「免查前缀」（仅校验纯号码，自动记住偏好）");
                 }
                 else
                 {
                     _prefixBar.UpdateState("", false, false);
                     _prefixBar.Visible = false;
+                    _skipVerifyPrefixBar.UpdateState(false);
+                    _skipVerifyPrefixBar.Visible = false;
                 }
 
                 if (counter != null)
@@ -1789,6 +2038,7 @@ namespace WindowsFormsApp3.Forms.Utils
                 if (!_showPrefixToggle)
                 {
                     _prefixBar.Visible = false;
+                    _skipVerifyPrefixBar.Visible = false;
                     return;
                 }
 
@@ -1807,10 +2057,20 @@ namespace WindowsFormsApp3.Forms.Utils
                     y += s(8);
                 }
 
-                int maxPillW = HasStyleRow ? Math.Max(s(58), (int)(innerW * 0.48)) : innerW;
-                int pillW = Math.Min(maxPillW, _prefixBar.MeasurePreferredWidth(s));
+                // 方案 A：前缀添加开关与「查前缀/免查前缀」小胶囊紧挨着并排在底栏右侧（0 增高）
                 int pillH = s(18);
-                _prefixBar.SetBounds(Width - padX - pillW, y, pillW, pillH);
+                int pillGap = s(3);
+                int skipW = _skipVerifyPrefixBar.MeasurePreferredWidth(s);
+                int rightGroupMax = HasStyleRow ? Math.Max(s(106), (int)(innerW * 0.64)) : innerW;
+                skipW = Math.Min(skipW, Math.Max(s(46), rightGroupMax - s(48) - pillGap));
+                int maxPrefixW = Math.Max(s(44), rightGroupMax - skipW - pillGap);
+                int prefixW = Math.Min(maxPrefixW, _prefixBar.MeasurePreferredWidth(s));
+
+                int skipLeft = Width - padX - skipW;
+                int prefixLeft = skipLeft - pillGap - prefixW;
+                _skipVerifyPrefixBar.SetBounds(skipLeft, y, skipW, pillH);
+                _skipVerifyPrefixBar.Visible = true;
+                _prefixBar.SetBounds(prefixLeft, y, prefixW, pillH);
                 _prefixBar.Visible = true;
             }
 
@@ -2259,6 +2519,115 @@ namespace WindowsFormsApp3.Forms.Utils
             }
         }
 
+        /// <summary>
+        /// 方案 A 紧凑「免查前缀」胶囊开关：紧挨前缀开关并排显示，点击切换保存核对首尾码时是否跳过前缀检查。
+        /// </summary>
+        private sealed class SkipVerifyPrefixToggleBar : Control
+        {
+            private readonly Font _smallFont;
+            private readonly Font _smallBoldFont;
+            private readonly Action _onToggle;
+
+            private bool _skipVerify;
+            private bool _hovered;
+
+            public SkipVerifyPrefixToggleBar(Font smallFont, Font smallBoldFont, Action onToggle)
+            {
+                _smallFont = smallFont;
+                _smallBoldFont = smallBoldFont;
+                _onToggle = onToggle;
+                DoubleBuffered = true;
+                Cursor = Cursors.Hand;
+                TabStop = false;
+            }
+
+            public void UpdateState(bool skipVerify)
+            {
+                _skipVerify = skipVerify;
+                Text = _skipVerify ? "免查前缀" : "查前缀";
+                Invalidate();
+            }
+
+            public int MeasurePreferredWidth(Func<int, int> s)
+            {
+                Font font = _skipVerify ? _smallBoldFont : _smallFont;
+                string label = _skipVerify ? "免查前缀" : "查前缀";
+                int textW = TextRenderer.MeasureText(label, font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+                return Math.Max(s(46), s(5) + s(5) + s(3) + textW + s(6));
+            }
+
+            protected override void OnClick(EventArgs e)
+            {
+                base.OnClick(e);
+                _onToggle?.Invoke();
+            }
+
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                base.OnMouseEnter(e);
+                _hovered = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                base.OnMouseLeave(e);
+                _hovered = false;
+                Invalidate();
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int s(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
+
+                var outer = new Rectangle(0, 0, Width - 1, Height - 1);
+                Color bgColor = _skipVerify
+                    ? (_hovered ? Color.FromArgb(254, 243, 199) : Color.FromArgb(255, 251, 235))
+                    : (_hovered ? Color.FromArgb(241, 245, 249) : Color.White);
+                Color borderColor = _skipVerify
+                    ? (_hovered ? Color.FromArgb(217, 119, 6) : Color.FromArgb(245, 158, 11))
+                    : (_hovered ? Color.FromArgb(148, 163, 184) : Color.FromArgb(203, 213, 225));
+
+                using (var path = CreateRoundedRect(outer, s(3)))
+                using (var bg = new SolidBrush(bgColor))
+                using (var pen = new Pen(borderColor, 1f))
+                {
+                    g.FillPath(bg, path);
+                    g.DrawPath(pen, path);
+                }
+
+                int dotSize = Math.Max(4, s(5));
+                int dotX = s(5);
+                int dotY = (Height - dotSize) / 2;
+                using (var dotBrush = new SolidBrush(_skipVerify ? Color.FromArgb(217, 119, 6) : Color.FromArgb(203, 213, 225)))
+                    g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+
+                int textX = dotX + dotSize + s(3);
+                var textRect = new Rectangle(textX, 0, Math.Max(8, Width - textX - s(4)), Height);
+                Font font = _skipVerify ? _smallBoldFont : _smallFont;
+                Color textColor = _skipVerify ? Color.FromArgb(180, 83, 9) : Color.FromArgb(100, 116, 139);
+                string label = _skipVerify ? "免查前缀" : "查前缀";
+                TextRenderer.DrawText(g, label, font, textRect, textColor,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+
+            private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
+            {
+                var path = new GraphicsPath();
+                int d = Math.Max(2, Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height)));
+                path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+                path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+                path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+                path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+                path.CloseFigure();
+                return path;
+            }
+        }
+
         internal PitStopDockEdge DockEdge => _dockEdge;
         internal bool DockPinned => _dockPinned;
         internal bool IsEdgeCollapsed => _isEdgeCollapsed;
@@ -2443,7 +2812,7 @@ namespace WindowsFormsApp3.Forms.Utils
         {
             target.DragEnter += (_, e) =>
             {
-                bool valid = TryGetPdf(e, out string _);
+                bool valid = TryGetSupportedFile(e, out string _);
                 e.Effect = valid ? DragDropEffects.Copy : DragDropEffects.None;
                 if (_isDragHovering != valid)
                 {
@@ -2468,7 +2837,7 @@ namespace WindowsFormsApp3.Forms.Utils
                     _isDragHovering = false;
                     InvalidateVisuals();
                 }
-                if (TryGetPdf(e, out var path))
+                if (TryGetSupportedFile(e, out var path))
                     FileDropped?.Invoke(path);
             };
         }

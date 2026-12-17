@@ -682,15 +682,20 @@ namespace WindowsFormsApp3.Services
             @"(?<![A-Z0-9_/-])(?<prefix>" + InlineSerialPrefix + @")(?<code>" + Code + @")(?![A-Z0-9_/-])");
 
         internal static string FindProductSerialPrefix(IReadOnlyList<PitStopPdfTextLine> lines, string firstCode,
-            RectangleF bodyRegion, RectangleF instructionRegion, IEnumerable<string> instructionAnchors)
+            RectangleF bodyRegion, RectangleF instructionRegion, IEnumerable<string> instructionAnchors,
+            bool allowWithoutSplit = false)
         {
             if (lines == null || lines.Count == 0 || string.IsNullOrWhiteSpace(firstCode))
                 return null;
 
-            var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
+            IReadOnlyList<PitStopPdfTextLine> productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
                 out bool hasSplit, anchorTolerance: 0f);
             if (!hasSplit)
-                return null;
+            {
+                if (!allowWithoutSplit)
+                    return null;
+                productLines = FilterOutTemplateNoteLines(lines);
+            }
 
             string normalizedCode = NormalizeWidth(firstCode);
             string detected = MatchProductSerialPrefix(productLines, normalizedCode, instructionRegion);
@@ -744,14 +749,22 @@ namespace WindowsFormsApp3.Services
             PitStopSerialExtractResult serial,
             RectangleF bodyRegion,
             RectangleF instructionRegion,
-            IEnumerable<string> instructionAnchors = null)
+            IEnumerable<string> instructionAnchors = null,
+            string fallbackCanvasCode = null,
+            bool allowWithoutSplit = false)
         {
             if (lines == null || lines.Count == 0 || serial == null)
                 return null;
 
-            var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
+            IReadOnlyList<PitStopPdfTextLine> productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
                 out bool hasSplit);
-            var match = MatchBestSerialStyle(productLines, serial, isFromProductArea: hasSplit);
+            bool effectiveProductArea = hasSplit;
+            if (!hasSplit && allowWithoutSplit)
+            {
+                productLines = FilterOutTemplateNoteLines(lines);
+                effectiveProductArea = true;
+            }
+            var match = MatchBestSerialStyle(productLines, serial, isFromProductArea: effectiveProductArea);
             if (match != null)
                 return match;
 
@@ -759,9 +772,29 @@ namespace WindowsFormsApp3.Services
             var stitchedLines = StitchSameRowLines(productLines);
             if (stitchedLines.Count > 0)
             {
-                match = MatchBestSerialStyle(stitchedLines, serial, isFromProductArea: hasSplit);
+                match = MatchBestSerialStyle(stitchedLines, serial, isFromProductArea: effectiveProductArea);
                 if (match != null)
                     return match;
+            }
+
+            if (!string.IsNullOrWhiteSpace(fallbackCanvasCode))
+            {
+                var canvasLines = hasSplit ? productLines : FilterOutTemplateNoteLines(lines);
+                var placeholderSerial = new PitStopSerialExtractResult
+                {
+                    FirstCode = fallbackCanvasCode.Trim(),
+                    CopyableFirstCode = fallbackCanvasCode.Trim()
+                };
+                match = MatchBestSerialStyle(canvasLines, placeholderSerial, isFromProductArea: true);
+                if (match != null)
+                    return match;
+                var canvasStitched = StitchSameRowLines(canvasLines);
+                if (canvasStitched.Count > 0)
+                {
+                    match = MatchBestSerialStyle(canvasStitched, placeholderSerial, isFromProductArea: true);
+                    if (match != null)
+                        return match;
+                }
             }
 
             // 若成品区尚未填入占位数字、但保留了明确的流水号标签（如 "Serial No.:" / "S/N:"），取该标签样式供参考。
@@ -1002,6 +1035,211 @@ namespace WindowsFormsApp3.Services
             return bestRaw;
         }
 
+        /// <summary>
+        /// 在模板 PDF 正文中定位与目标首码同结构的旧占位流水号（如 Excel/新单给 GEG21012CI2636V1，而模板 PDF 正文里仍是旧批号 GEG21012BI8676V1）。
+        /// 仅在候选唯一最高分时返回，若出现多个不同同分候选码则返回 null，防止误标其他字段。
+        /// </summary>
+        public static string FindCanvasPlaceholderCode(
+            IReadOnlyList<PitStopPdfTextLine> lines,
+            PitStopSerialExtractResult serial,
+            RectangleF bodyRegion,
+            RectangleF instructionRegion,
+            IEnumerable<string> instructionAnchors = null)
+        {
+            if (lines == null || lines.Count == 0 || serial == null || string.IsNullOrWhiteSpace(serial.CopyableFirstCode))
+                return null;
+
+            var productLines = GetProductLines(lines, bodyRegion, instructionRegion, instructionAnchors,
+                out bool hasSplit);
+            IReadOnlyList<PitStopPdfTextLine> searchLines = hasSplit && productLines.Count > 0
+                ? productLines
+                : FilterOutTemplateNoteLines(lines);
+            if (searchLines.Count == 0)
+                return null;
+
+            string expectedRaw = serial.CopyableFirstCode.Trim();
+            string expectedNorm = NormalizeWidth(expectedRaw).ToUpperInvariant();
+            var stitchedLines = StitchSameRowLines(searchLines);
+
+            if (ContainsExactCode(searchLines, expectedNorm) || ContainsExactCode(stitchedLines, expectedNorm))
+                return expectedRaw;
+
+            string selectedPrefix = serial.Selected != null && !string.IsNullOrWhiteSpace(serial.Selected.Prefix)
+                ? NormalizeWidth(serial.Selected.Prefix).ToUpperInvariant()
+                : null;
+
+            var scored = new Dictionary<string, (string Raw, int Score)>(StringComparer.OrdinalIgnoreCase);
+            CollectCanvasPlaceholderCandidates(searchLines, expectedNorm, selectedPrefix, scored);
+            CollectCanvasPlaceholderCandidates(stitchedLines, expectedNorm, selectedPrefix, scored);
+
+            if (scored.Count == 0)
+                return null;
+
+            int maxScore = scored.Values.Max(v => v.Score);
+            if (maxScore <= 0)
+                return null;
+
+            var winners = scored.Values.Where(v => v.Score == maxScore).ToList();
+            // 同一旧占位码在画布上出现多处（如铭牌上下各 1 处）已按键去重为 1 条，允许一并标色；
+            // 仅当存在两个及以上「不同内容」的同分候选码时视为歧义不猜。
+            return winners.Count == 1 ? winners[0].Raw : null;
+        }
+
+        private static IReadOnlyList<PitStopPdfTextLine> FilterOutTemplateNoteLines(IReadOnlyList<PitStopPdfTextLine> lines)
+        {
+            var result = new List<PitStopPdfTextLine>(lines.Count);
+            foreach (var line in lines)
+            {
+                if (string.IsNullOrWhiteSpace(line?.Text))
+                    continue;
+                string normalized = NormalizeWidth(line.Text).Trim();
+                if (IsTemplateNoteLine(normalized))
+                    continue;
+                result.Add(line);
+            }
+            return result;
+        }
+
+        private static bool IsTemplateNoteLine(string normalizedLine)
+        {
+            if (string.IsNullOrEmpty(normalizedLine))
+                return true;
+            if (Serial.IsMatch(normalizedLine))
+                return false;
+            return normalizedLine.IndexOf("需要更换", StringComparison.Ordinal) >= 0 ||
+                   normalizedLine.IndexOf("根据每张单", StringComparison.Ordinal) >= 0 ||
+                   normalizedLine.IndexOf("按订单", StringComparison.Ordinal) >= 0 ||
+                   normalizedLine.IndexOf("字体", StringComparison.Ordinal) >= 0 ||
+                   normalizedLine.IndexOf("尺寸", StringComparison.Ordinal) >= 0 ||
+                   normalizedLine.IndexOf("过塑", StringComparison.Ordinal) >= 0 ||
+                   normalizedLine.IndexOf("张贴位置", StringComparison.Ordinal) >= 0;
+        }
+
+        private static void CollectCanvasPlaceholderCandidates(
+            IReadOnlyList<PitStopPdfTextLine> candidateLines,
+            string expectedUpper,
+            string selectedPrefixUpper,
+            Dictionary<string, (string Raw, int Score)> scored)
+        {
+            if (candidateLines == null || candidateLines.Count == 0)
+                return;
+
+            foreach (var line in candidateLines)
+            {
+                if (string.IsNullOrWhiteSpace(line?.Text))
+                    continue;
+
+                string normalizedLine = NormalizeWidth(line.Text).Trim();
+                if (string.IsNullOrEmpty(normalizedLine))
+                    continue;
+
+                bool isSerialLabeled = Serial.IsMatch(normalizedLine);
+                if (!isSerialLabeled && Interference.IsMatch(normalizedLine))
+                    continue;
+
+                string searchLine = isSerialLabeled ? Serial.Replace(normalizedLine, "", 1).Trim() : normalizedLine;
+                foreach (Match tokenMatch in CodeToken.Matches(searchLine))
+                {
+                    string rawToken = tokenMatch.Groups[1].Value;
+                    string tokenUpper = rawToken.ToUpperInvariant();
+                    if (tokenUpper.Length < 5 || Date.IsMatch(tokenUpper) || !tokenUpper.Any(IsDigit))
+                        continue;
+                    if (string.Equals(tokenUpper, expectedUpper, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string trailing = searchLine.Substring(tokenMatch.Index + tokenMatch.Length);
+                    if (MeasurementUnitAfter.IsMatch(trailing))
+                        continue;
+
+                    int score = ScoreCanvasPlaceholderCandidate(tokenUpper, expectedUpper, selectedPrefixUpper, isSerialLabeled);
+                    if (score <= 0)
+                        continue;
+
+                    if (!scored.TryGetValue(tokenUpper, out var existing) || score > existing.Score)
+                        scored[tokenUpper] = (rawToken, score);
+                }
+            }
+        }
+
+        private static int ScoreCanvasPlaceholderCandidate(
+            string tokenUpper,
+            string expectedUpper,
+            string selectedPrefixUpper,
+            bool isSerialLabeled)
+        {
+            int strictScore = ScoreBodyMismatchCandidate(tokenUpper, expectedUpper, selectedPrefixUpper, isSerialLabeled);
+            if (strictScore > 0)
+                return strictScore;
+
+            if (!SameCharClassPattern(tokenUpper, expectedUpper))
+                return 0;
+
+            bool expectedHasLetters = expectedUpper.Any(IsAsciiLetter);
+            bool tokenHasLetters = tokenUpper.Any(IsAsciiLetter);
+            if (expectedHasLetters != tokenHasLetters)
+                return 0;
+
+            int commonPrefix = CommonPrefixLength(tokenUpper, expectedUpper);
+            int commonSuffix = CommonSuffixLength(tokenUpper, expectedUpper);
+            CountLetterDifferences(tokenUpper, expectedUpper, out int letterTotal, out int letterDiffs);
+
+            if (isSerialLabeled && tokenUpper.Length >= 5)
+                return 84;
+
+            if (expectedUpper.Length >= 6 &&
+                (commonPrefix >= 3 || commonSuffix >= 2) &&
+                commonPrefix + commonSuffix >= 4 &&
+                letterDiffs <= Math.Max(2, letterTotal / 3))
+            {
+                return 82;
+            }
+
+            return 0;
+        }
+
+        private static bool SameCharClassPattern(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || a.Length != b.Length || !IsCode(a) || !IsCode(b))
+                return false;
+
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] == b[i])
+                    continue;
+                if (IsDigit(a[i]) && IsDigit(b[i]))
+                    continue;
+                if (IsAsciiLetter(a[i]) && IsAsciiLetter(b[i]))
+                    continue;
+                return false;
+            }
+            return true;
+        }
+
+        private static int CommonSuffixLength(string a, string b)
+        {
+            int max = Math.Min(a.Length, b.Length);
+            int count = 0;
+            while (count < max && a[a.Length - 1 - count] == b[b.Length - 1 - count])
+                count++;
+            return count;
+        }
+
+        private static void CountLetterDifferences(string a, string b, out int totalLetters, out int diffLetters)
+        {
+            totalLetters = 0;
+            diffLetters = 0;
+            int len = Math.Min(a.Length, b.Length);
+            for (int i = 0; i < len; i++)
+            {
+                if (IsAsciiLetter(a[i]) && IsAsciiLetter(b[i]))
+                {
+                    totalLetters++;
+                    if (a[i] != b[i])
+                        diffLetters++;
+                }
+            }
+        }
+
         private static int ScoreBodyMismatchCandidate(
             string tokenUpper,
             string expectedUpper,
@@ -1013,10 +1251,22 @@ namespace WindowsFormsApp3.Services
             if (expectedHasLetters != tokenHasLetters)
                 return 0;
 
-            if (!string.Equals(CollapseDigitRuns(tokenUpper), CollapseDigitRuns(expectedUpper), StringComparison.Ordinal))
-                return 0;
-
             int commonPrefixLen = CommonPrefixLength(tokenUpper, expectedUpper);
+            if (!string.Equals(CollapseDigitRuns(tokenUpper), CollapseDigitRuns(expectedUpper), StringComparison.Ordinal))
+            {
+                // 兼容同形态换批号字母的旧占位码（如 GEG21012BI8676V1 vs GEG21012CI2636V1）
+                if (SameCharClassPattern(tokenUpper, expectedUpper) && expectedUpper.Length >= 6)
+                {
+                    int commonSuffixLen = CommonSuffixLength(tokenUpper, expectedUpper);
+                    CountLetterDifferences(tokenUpper, expectedUpper, out int letterTotal, out int letterDiffs);
+                    if (letterDiffs <= Math.Max(2, letterTotal / 3) &&
+                        ((commonPrefixLen >= 4 && commonSuffixLen >= 1) || (isSerialLabeled && commonPrefixLen >= 2)))
+                    {
+                        return 82;
+                    }
+                }
+                return 0;
+            }
 
             // 1. 最高置信：同一编号仅在前导/中间补零位数上有差异（例如正文 V2026100001 少 1 个 0 vs 说明 V20261000001）
             if (IsZeroPaddingDrift(tokenUpper, expectedUpper) &&

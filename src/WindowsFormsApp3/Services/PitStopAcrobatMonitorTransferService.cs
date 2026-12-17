@@ -34,6 +34,7 @@ namespace WindowsFormsApp3.Services
     internal static class PitStopAcrobatMonitorTransferService
     {
         private const short PdSaveFull = 1;
+        private const short PdSaveFullCopy = 3; // PDSaveFull (1) | PDSaveCopy (2)：另存副本，不修改原文件也不切换文档路径
         private const int PdDocNeedsSaveFlag = 1;
 
         /// <summary>
@@ -329,6 +330,127 @@ namespace WindowsFormsApp3.Services
         }
 
         /// <summary>
+        /// 通过 Acrobat COM（PDSaveFull | PDSaveCopy）将当前在 Acrobat 中打开的文档（含未保存编辑）
+        /// 直接无损导出副本到本机暂存路径，绝不改写原路径文件，大幅降低局域网共享读写耗时。
+        /// 文档未在 Acrobat 中打开时返回 Success=true, DocumentWasOpen=false，由调用方读取磁盘原文件。
+        /// </summary>
+        public static AcrobatDocActionResult SaveCopyIfOpenInAcrobat(string filePath, string destinationCopyPath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(destinationCopyPath))
+                return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径或导出目标路径。" };
+
+            return RunOnStaThread(() => SaveCopyIfOpenInAcrobatOnSta(filePath, destinationCopyPath), timeoutMs: 12000,
+                timedOutFallback: new AcrobatDocActionResult
+                {
+                    Success = false,
+                    DocumentWasOpen = true,
+                    Message = "连接 Acrobat 导出副本超时（可能正有弹窗未关闭），请关闭 Acrobat 弹窗或手动保存后重试。"
+                });
+        }
+
+        private static AcrobatDocActionResult SaveCopyIfOpenInAcrobatOnSta(string filePath, string destinationCopyPath)
+        {
+            if (!IsAcrobatProcessRunning())
+            {
+                return new AcrobatDocActionResult
+                {
+                    Success = true,
+                    DocumentWasOpen = false,
+                    Message = "Acrobat 未运行，将直接读取磁盘文件。"
+                };
+            }
+
+            object appObj = null;
+            object avDocObj = null;
+            object pdDocObj = null;
+            try
+            {
+                appObj = TryAttachRunningAcrobatApp();
+                if (appObj == null)
+                {
+                    LogHelper.Warn("检测到 Acrobat 正在运行，但无法连接 AcroExch.App COM 接口（导出副本）。");
+                    if (IsFileWriteLocked(filePath))
+                    {
+                        return new AcrobatDocActionResult
+                        {
+                            Success = false,
+                            DocumentWasOpen = true,
+                            Message = "无法连接 Acrobat 导出副本（可能是管理员权限不一致），请先在 Acrobat 里手动保存后重试。"
+                        };
+                    }
+
+                    return new AcrobatDocActionResult
+                    {
+                        Success = true,
+                        DocumentWasOpen = false,
+                        Message = "文件未被 Acrobat 占用，将直接读取磁盘版本。"
+                    };
+                }
+
+                if (!TryFindOpenAvDoc(appObj, filePath, out avDocObj, out pdDocObj, allowFileNameFallback: false, out _, out string matchDiagnostics))
+                {
+                    if (IsFileWriteLocked(filePath))
+                    {
+                        LogHelper.Warn($"导出副本时文件仍被占用，但未在 Acrobat 打开列表中匹配到标签页：{filePath}（{matchDiagnostics}）");
+                        return new AcrobatDocActionResult
+                        {
+                            Success = false,
+                            DocumentWasOpen = true,
+                            Message = "未能定位 Acrobat 中对应的标签页，请先在 Acrobat 里按 Ctrl+S 保存后重试。"
+                        };
+                    }
+
+                    return new AcrobatDocActionResult
+                    {
+                        Success = true,
+                        DocumentWasOpen = false,
+                        Message = "该文件当前未在 Acrobat 中打开。"
+                    };
+                }
+
+                string destDir = Path.GetDirectoryName(destinationCopyPath);
+                if (!string.IsNullOrEmpty(destDir) && !Directory.Exists(destDir))
+                    Directory.CreateDirectory(destDir);
+
+                dynamic pdDoc = pdDocObj;
+                bool saved = (bool)pdDoc.Save(PdSaveFullCopy, destinationCopyPath);
+                if (saved && File.Exists(destinationCopyPath))
+                {
+                    WaitForFileReadable(destinationCopyPath, TimeSpan.FromSeconds(2));
+                    return new AcrobatDocActionResult
+                    {
+                        Success = true,
+                        DocumentWasOpen = true,
+                        Message = "已从 Acrobat 导出当前编辑副本。"
+                    };
+                }
+
+                return new AcrobatDocActionResult
+                {
+                    Success = false,
+                    DocumentWasOpen = true,
+                    Message = "Acrobat 导出编辑副本未成功，请先在 Acrobat 中按 Ctrl+S 保存后重试。"
+                };
+            }
+            catch (Exception ex)
+            {
+                LogHelper.Warn($"调用 Acrobat COM 导出文档副本失败：{ex.Message}");
+                return new AcrobatDocActionResult
+                {
+                    Success = false,
+                    DocumentWasOpen = true,
+                    Message = $"调用 Acrobat 导出副本失败：{ex.Message}"
+                };
+            }
+            finally
+            {
+                ReleaseComQuietly(pdDocObj);
+                ReleaseComQuietly(avDocObj);
+                ReleaseComQuietly(appObj);
+            }
+        }
+
+        /// <summary>
         /// 通过 Acrobat COM 精确关闭指定路径的文档标签页并等待文件句柄释放。
         /// 默认启用未保存保护（若文档仍有未保存修改或无法确认保存状态，则拒绝静默强关）。
         /// </summary>
@@ -344,7 +466,8 @@ namespace WindowsFormsApp3.Services
         public static async Task<AcrobatDocActionResult> CloseInAcrobatAndWaitUnlockAsync(
             string filePath,
             CancellationToken cancellationToken,
-            bool discardUnsavedChanges)
+            bool discardUnsavedChanges,
+            bool waitUnlock = true)
         {
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
@@ -359,6 +482,16 @@ namespace WindowsFormsApp3.Services
                 .ConfigureAwait(false);
             if (!closeStep.Success)
                 return closeStep;
+
+            if (!waitUnlock)
+            {
+                return new AcrobatDocActionResult
+                {
+                    Success = true,
+                    DocumentWasOpen = closeStep.DocumentWasOpen,
+                    Message = closeStep.DocumentWasOpen ? "已关闭 Acrobat 标签页。" : "文档未在 Acrobat 中打开。"
+                };
+            }
 
             // 等待 Acrobat 彻底释放文件锁（最多等待 5 秒，降低大文件关闭瞬间句柄未松手导致移动失败的概率）
             bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(5), cancellationToken)
@@ -469,7 +602,11 @@ namespace WindowsFormsApp3.Services
         /// 以防半成品读取的原子方式将 PDF 移动或复制到监控目录。
         /// 目标目录存在同名文件时自动添加 _1/_2 后缀避免静默覆盖。
         /// </summary>
-        public static MonitorTransferResult TransferToMonitorDirectory(string sourcePath, string monitorDirectory, bool copyMode)
+        public static MonitorTransferResult TransferToMonitorDirectory(
+            string sourcePath,
+            string monitorDirectory,
+            bool copyMode,
+            string targetFileNameOverride = null)
         {
             if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
             {
@@ -492,7 +629,7 @@ namespace WindowsFormsApp3.Services
                 string normalizedTargetDir = NormalizeDir(monitorDirectory);
                 bool sameDirectory = string.Equals(normalizedSourceDir, normalizedTargetDir, StringComparison.OrdinalIgnoreCase);
 
-                if (sameDirectory && !copyMode)
+                if (sameDirectory && !copyMode && string.IsNullOrWhiteSpace(targetFileNameOverride))
                 {
                     return new MonitorTransferResult
                     {
@@ -503,7 +640,9 @@ namespace WindowsFormsApp3.Services
                     };
                 }
 
-                string fileName = Path.GetFileName(sourcePath);
+                string fileName = string.IsNullOrWhiteSpace(targetFileNameOverride)
+                    ? Path.GetFileName(sourcePath)
+                    : Path.GetFileName(targetFileNameOverride);
                 string targetPath = GetUniqueTargetPath(monitorDirectory, fileName);
                 string sourceDeleteWarning = null;
 
@@ -594,7 +733,8 @@ namespace WindowsFormsApp3.Services
         }
 
         /// <summary>
-        /// 将 Acrobat JavaScript 返回的设备无关路径（如 /D/dir/file.pdf 或 //server/share/file.pdf）转换为标准 Windows 路径。
+        /// 将 Acrobat JavaScript 返回的设备无关路径（如 /D/dir/file.pdf、//server/share/file.pdf 或单斜杠 UNC /前台99/j/file.pdf）
+        /// 转换为标准 Windows 路径。
         /// </summary>
         internal static string NormalizeAcrobatJsPath(string jsPath)
         {
@@ -602,20 +742,30 @@ namespace WindowsFormsApp3.Services
                 return null;
 
             string trimmed = jsPath.Trim();
-            // 标准盘符格式：/D/folder/file.pdf -> D:\folder\file.pdf
-            if (trimmed.Length >= 3 && trimmed[0] == '/' && char.IsLetter(trimmed[1]) && trimmed[2] == '/')
+            // 标准盘符格式：/D/folder/file.pdf -> D:\folder\file.pdf（仅限 ASCII 盘符 A-Z，避免误伤单字中文主机名）
+            if (trimmed.Length >= 3 && trimmed[0] == '/' && IsAsciiDriveLetter(trimmed[1]) && trimmed[2] == '/')
             {
                 return $"{char.ToUpperInvariant(trimmed[1])}:\\{trimmed.Substring(3).Replace('/', '\\')}";
             }
 
-            // UNC 网络共享格式：//server/share/file.pdf -> \\server\share\file.pdf
+            // UNC 网络共享格式：Acrobat 在 Windows 下对局域网路径可能返回 //server/share/...，
+            // 也常按设备无关路径规范返回单斜杠 /前台99/j/... 或 /192.168.1.99/share/...；
+            // 若直接 Replace('/', '\\') 会变成 \前台99\j\...，再经 Path.GetFullPath 错拼成 C:\前台99\j\... 导致无法匹配标签页。
             if (trimmed.StartsWith("//", StringComparison.Ordinal))
             {
                 return trimmed.Replace('/', '\\');
             }
 
+            if (trimmed.Length >= 3 && trimmed[0] == '/' && trimmed.IndexOf('/', 1) > 0)
+            {
+                return @"\\" + trimmed.Substring(1).Replace('/', '\\');
+            }
+
             return trimmed.Replace('/', '\\');
         }
+
+        private static bool IsAsciiDriveLetter(char ch) =>
+            (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
 
         internal static string GetUniqueTargetPath(string targetDirectory, string fileName)
         {

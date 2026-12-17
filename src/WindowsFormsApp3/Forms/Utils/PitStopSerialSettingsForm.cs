@@ -20,6 +20,10 @@ namespace WindowsFormsApp3.Forms.Utils
         private readonly AntdUI.Checkbox _autoCopy;
         private readonly AntdUI.Checkbox _autoFillPreflight;
         private readonly AntdUI.Checkbox _includeDetectedPrefix;
+        private readonly AntdUI.Input _excelFileNameColumns;
+        private readonly AntdUI.Input _excelSerialRangeColumns;
+        private readonly AntdUI.Input _excelSpecColumns;
+        private readonly AntdUI.Input _excelQuantityColumns;
 
         public PitStopSerialSettingsForm(PitStopSerialOptions options, params string[] activeProtectedPaths)
         {
@@ -198,6 +202,27 @@ namespace WindowsFormsApp3.Forms.Utils
             advancedCard.Controls.AddRange(new Control[] { _width, _smartDiff });
             body.Controls.Add(advancedCard);
 
+            // 卡片 4：Excel 流水号对照表列名映射（留空自动识别默认列名）
+            var excelCard = CreateCard(cardWidth, 182);
+            excelCard.Controls.Add(CreateCardHeading("Excel 流水号对照表列名映射", 14, 10));
+            excelCard.Controls.Add(new Label
+            {
+                Text = "留空则按默认别名自动识别；多个候选列名请用逗号分隔",
+                Font = new Font("Microsoft YaHei UI", 8f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Bounds = new Rectangle(14, 31, cardWidth - 28, 16)
+            });
+            int excelHalfW = (cardWidth - 28 - 14) / 2;
+            _excelFileNameColumns = AddGridInput(excelCard, "文件名列（匹配当前 PDF）", options.ExcelFileNameColumns,
+                "PitStopExcelFileNameCols", 14, 52, excelHalfW, "默认：重命名后文件名, 文件名, PDF文件名");
+            _excelSerialRangeColumns = AddGridInput(excelCard, "流水号范围列（优先替代 PDF）", options.ExcelSerialRangeColumns,
+                "PitStopExcelSerialCols", 14 + excelHalfW + 14, 52, excelHalfW, "默认：计划跟踪号, 流水号范围, 流水号");
+            _excelSpecColumns = AddGridInput(excelCard, "规格/尺寸列（提取成品尺寸）", options.ExcelSpecColumns,
+                "PitStopExcelSpecCols", 14, 114, excelHalfW, "默认：规格型号, 成品尺寸, 尺寸");
+            _excelQuantityColumns = AddGridInput(excelCard, "数量列（辅助核对个数）", options.ExcelQuantityColumns,
+                "PitStopExcelQtyCols", 14 + excelHalfW + 14, 114, excelHalfW, "默认：采购数量, 订单数量, 数量");
+            body.Controls.Add(excelCard);
+
             // 底部固定保存栏
             var footer = new Panel
             {
@@ -254,7 +279,7 @@ namespace WindowsFormsApp3.Forms.Utils
             void ResizeToFit()
             {
                 presetCard.Height = presetFields.Visible ? 222 : 48;
-                int logicalHeight = header.Height + footer.Height + prefCard.Height + presetCard.Height + advancedCard.Height + 60;
+                int logicalHeight = header.Height + footer.Height + prefCard.Height + presetCard.Height + advancedCard.Height + excelCard.Height + 70;
                 var workArea = Screen.FromControl(this).WorkingArea;
                 int chromeH = Height - ClientSize.Height;
                 int maxClientH = Math.Max(360, workArea.Height - chromeH - 24);
@@ -367,6 +392,10 @@ namespace WindowsFormsApp3.Forms.Utils
             result.AutoFillPreflight = _autoFillPreflight.Checked;
             result.SmartDiff = _smartDiff.Checked;
             result.IncludeDetectedPrefix = _includeDetectedPrefix.Checked;
+            result.ExcelFileNameColumns = _excelFileNameColumns.Text.Trim();
+            result.ExcelSerialRangeColumns = _excelSerialRangeColumns.Text.Trim();
+            result.ExcelSpecColumns = _excelSpecColumns.Text.Trim();
+            result.ExcelQuantityColumns = _excelQuantityColumns.Text.Trim();
             return result;
         }
 
