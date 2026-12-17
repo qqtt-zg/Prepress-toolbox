@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using WindowsFormsApp3.Models;
 using WindowsFormsApp3.Controls;
+using WindowsFormsApp3.Forms.Controls;
 using WindowsFormsApp3.UI;
 
 namespace WindowsFormsApp3.Utils
@@ -98,6 +99,36 @@ namespace WindowsFormsApp3.Utils
             {
                 eventGroupsTree.ApplyTheme(_isDark);
                 // Allow recursion to theme ScrollBars if any
+            }
+
+            if (control.Tag?.ToString() == "custom_style")
+            {
+                return;
+            }
+
+            if (control.Tag?.ToString() == "theme_transparent")
+            {
+                control.BackColor = Color.Transparent;
+                control.ForeColor = _currentTheme.TextPrimary;
+                return;
+            }
+
+            if (control.Tag?.ToString() == "theme_background")
+            {
+                control.BackColor = _currentTheme.Background;
+                control.ForeColor = _currentTheme.TextPrimary;
+                return;
+            }
+
+            if (control is CleanCardPanel cleanCard)
+            {
+                cleanCard.BackColor = _currentTheme.Surface;
+                cleanCard.ForeColor = _currentTheme.TextPrimary;
+                if (!cleanCard.KeepBorderColor)
+                {
+                    cleanCard.BorderColor = _currentTheme.Border;
+                }
+                return;
             }
 
             // Handle UserControl (Settings controls, etc.)
@@ -404,7 +435,14 @@ namespace WindowsFormsApp3.Utils
                 // AntdUI.Label
                 else if (typeName == "Label")
                 {
-                    SetPropertySafe(control, "ForeColor", _currentTheme.TextPrimary);
+                    if (control.Tag?.ToString() == "custom_muted")
+                    {
+                        SetPropertySafe(control, "ForeColor", _currentTheme.TextSecondary);
+                    }
+                    else
+                    {
+                        SetPropertySafe(control, "ForeColor", _currentTheme.TextPrimary);
+                    }
                 }
                 // AntdUI.Tabs
                 else if (typeName == "Tabs")

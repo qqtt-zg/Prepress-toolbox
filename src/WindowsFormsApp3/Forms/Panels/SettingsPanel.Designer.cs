@@ -77,7 +77,7 @@ namespace WindowsFormsApp3.Forms.Panels
             this.tabsMain.Pages.Add(this.pageEvent);
             this.tabsMain.Pages.Add(this.pageTheme);
             this.tabsMain.Pages.Add(this.pageFontText);
-            this.tabsMain.SelectedIndex = 6;
+            this.tabsMain.SelectedIndex = 0;
             this.tabsMain.Size = new System.Drawing.Size(941, 557);
             this.tabsMain.Style = styleLine1;
             this.tabsMain.TabIndex = 0;

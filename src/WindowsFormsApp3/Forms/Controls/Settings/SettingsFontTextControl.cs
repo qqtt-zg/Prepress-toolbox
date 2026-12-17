@@ -29,10 +29,12 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
             if (LicenseManager.UsageMode != LicenseUsageMode.Designtime)
             {
                 LoadSettings();
+                pnlTextItems.SizeChanged += (s, e) => SyncTextItemRowWidths();
                 
                 // 在控件加载完成后刷新主题
                 this.Load += (s, e) =>
                 {
+                    SyncTextItemRowWidths();
                     RefreshRowThemes();
                     ApplyThemeToControls();
                 };
@@ -191,11 +193,26 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
             }
         }
 
+        private void SyncTextItemRowWidths()
+        {
+            if (pnlTextItems == null || pnlTextItems.IsDisposed)
+                return;
+
+            int targetWidth = Math.Max(180, pnlTextItems.ClientSize.Width - 10);
+            foreach (Control ctrl in pnlTextItems.Controls)
+            {
+                if (ctrl is Panel row && row.Width != targetWidth)
+                {
+                    row.Width = targetWidth;
+                }
+            }
+        }
+
         private void CreateRow(string text, bool isChecked)
         {
             var row = new Panel
             {
-                Size = new Size(pnlTextItems.Width - 25, 30),
+                Size = new Size(Math.Max(180, pnlTextItems.ClientSize.Width - 10), 30),
                 Margin = new Padding(0, 0, 0, 2),
                 AllowDrop = true,
                 Tag = "textItemRow"  // 标记为文字项行，用于主题应用
@@ -1112,8 +1129,8 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
                     {
                         // 渲染第一页为图像，使用 picPdfPreview 的实际尺寸
                         // 342x173 的控件尺寸，使用 2 倍 DPI 以获得更清晰的效果
-                        int renderWidth = picPdfPreview.Width * 2;
-                        int renderHeight = picPdfPreview.Height * 2;
+                        int renderWidth = Math.Max(120, picPdfPreview.Width * 2);
+                        int renderHeight = Math.Max(80, picPdfPreview.Height * 2);
                         
                         var image = pdfDocument.Render(0, renderWidth, renderHeight, 
                             PdfiumViewer.PdfRenderFlags.Annotations);

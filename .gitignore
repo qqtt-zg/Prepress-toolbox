@@ -1,4 +1,4 @@
-# Windows特殊文件
+# Windows鐗规畩鏂囦欢
 nul
 con
 prn
@@ -87,16 +87,16 @@ app_*.log
 
 # Installers
 installers/Output/
-installers/安装包/*.exe
-# 但保留 Setup.iss 配置文件（需要版本控制）
+installers/瀹夎�鍖�/*.exe
+# 浣嗕繚鐣� Setup.iss 閰嶇疆鏂囦欢锛堥渶瑕佺増鏈�帶鍒讹級
 !installers/Setup.iss
 
-# ��װ���ͷ����ļ�
-installers/��װ��/
+# 安装包和发布文件
+installers/安装包/
 publish/
 *.exe
 
-# Agent 和编辑器配置
+# Agent 鍜岀紪杈戝櫒閰嶇疆
 .agent/
 .claude/
 .claude-flow/
@@ -106,7 +106,7 @@ omc/
 .trae/
 .vscode/
 
-# 临时文件和缓存
+# 涓存椂鏂囦欢鍜岀紦瀛�
 *.db
 *.csx
 *.log
@@ -115,5 +115,11 @@ temp_analysis/
 TestResults/
 analyze_tool/
 
-# WorkBuddy AI 工作区数据（记忆、技能等，仅保留在本地）
+# WorkBuddy AI 宸ヤ綔鍖烘暟鎹�紙璁板繂銆佹妧鑳界瓑锛屼粎淇濈暀鍦ㄦ湰鍦帮級
 .workbuddy-ai/
+
+# Local UI prototypes, audit notes, and installer checksums
+docs/*.html
+docs/*-e2be887.md
+installers/**/*.sha256
+installers/**/*.exe

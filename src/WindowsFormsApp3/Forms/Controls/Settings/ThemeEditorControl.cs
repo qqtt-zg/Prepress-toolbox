@@ -42,6 +42,14 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
                     UpdatePreview();
                 }
             };
+
+            pnlPreview.SizeChanged += (s, e) =>
+            {
+                if (_editingTheme != null && pnlPreview.ClientSize.Width > 120)
+                {
+                    UpdatePreview();
+                }
+            };
             
             // 使用 lambda 绑定事件,避免委托类型匹配问题
             // ObjectNEventHandler: (object sender, object value)
@@ -304,7 +312,7 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
                 mainTablePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));  // 表头固定 28px
                 mainTablePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));  // 数据区域填充剩余空间
                 // 列定义 - 动态计算列宽以填充整个可用宽度
-                int availableWidth = pnlPreview.ClientSize.Width - 2; // 减去边框
+                int availableWidth = Math.Max(200, pnlPreview.ClientSize.Width - 2); // 减去边框
                 var headers = new[] 
                 { 
                     ("序号", (int)(availableWidth * 0.10)),      // 10%
@@ -1159,7 +1167,6 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
             AddGroupLabel(lblAccentGroup, "强调色组", "BgColorsOutlined", ref y);
             AddColorRow(lblPrimary, cpPrimary, "Primary:", ref y, labelWidth, pickerWidth, rowHeight);
             AddColorRow(lblSuccess, cpSuccess, "Success:", ref y, labelWidth, pickerWidth, rowHeight);
-            AddColorRow(lblWarning, cpWarning, "Warning:", ref y, labelWidth, pickerWidth, rowHeight);
             AddColorRow(lblWarning, cpWarning, "Warning:", ref y, labelWidth, pickerWidth, rowHeight);
             AddColorRow(lblError, cpError, "Error:", ref y, labelWidth, pickerWidth, rowHeight);
             

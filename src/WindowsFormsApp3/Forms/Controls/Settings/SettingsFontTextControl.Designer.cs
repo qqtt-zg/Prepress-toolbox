@@ -1,21 +1,29 @@
+using System.Drawing;
+using System.Windows.Forms;
+
 namespace WindowsFormsApp3.Forms.Controls.Settings
 {
     partial class SettingsFontTextControl
     {
         private System.ComponentModel.IContainer components = null;
 
-        // 文字项管理控件
-        private System.Windows.Forms.Panel grpTextSettings;
-        private System.Windows.Forms.FlowLayoutPanel pnlTextItems;
+        private Panel _canvas;
+        private TableLayoutPanel _splitLayout;
+        private CleanCardPanel _cardFontPreview;
+        private CleanCardPanel _pdfPreviewFrame;
+
+        // 文字项管理控件（保持原有字段名）
+        private CleanCardPanel grpTextSettings;
+        private FlowLayoutPanel pnlTextItems;
         private AntdUI.Input txtComboPreview;
-        
-        // 字体选择控件
+
+        // 字体选择控件（保持原有字段名）
         private AntdUI.Label lblFontFamily;
         private AntdUI.Select cmbFontFamily;
         private AntdUI.Button btnReloadFonts;
         private AntdUI.Input txtFontPreview;
         private AntdUI.Label lblPreviewHint;
-        private System.Windows.Forms.PictureBox picPdfPreview;
+        private PictureBox picPdfPreview;
 
         protected override void Dispose(bool disposing)
         {
@@ -28,120 +36,198 @@ namespace WindowsFormsApp3.Forms.Controls.Settings
 
         private void InitializeComponent()
         {
-            this.grpTextSettings = new System.Windows.Forms.Panel();
-            this.pnlTextItems = new System.Windows.Forms.FlowLayoutPanel();
+            this._canvas = new Panel();
+            this._splitLayout = new TableLayoutPanel();
+            this._cardFontPreview = new CleanCardPanel();
+            this._pdfPreviewFrame = new CleanCardPanel();
+
+            this.grpTextSettings = new CleanCardPanel();
+            this.pnlTextItems = new FlowLayoutPanel();
             this.txtComboPreview = new AntdUI.Input();
             this.lblFontFamily = new AntdUI.Label();
             this.cmbFontFamily = new AntdUI.Select();
             this.btnReloadFonts = new AntdUI.Button();
             this.txtFontPreview = new AntdUI.Input();
             this.lblPreviewHint = new AntdUI.Label();
-            this.picPdfPreview = new System.Windows.Forms.PictureBox();
+            this.picPdfPreview = new PictureBox();
+
             this.grpTextSettings.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.picPdfPreview)).BeginInit();
             this.SuspendLayout();
-            // 
-            // grpTextSettings
-            // 
-            this.grpTextSettings.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
-            this.grpTextSettings.Controls.Add(this.pnlTextItems);
-            this.grpTextSettings.Controls.Add(this.txtComboPreview);
-            this.grpTextSettings.Location = new System.Drawing.Point(438, 86);
+
+            this.Tag = "theme_background";
+            this.BackColor = Color.FromArgb(243, 245, 248);
+            this.Name = "SettingsFontTextControl";
+            this.Size = new Size(1000, 600);
+
+            this._canvas.Dock = DockStyle.Fill;
+            this._canvas.Padding = new Padding(16, 12, 16, 14);
+            this._canvas.Tag = "theme_background";
+            this._canvas.BackColor = Color.FromArgb(243, 245, 248);
+
+            this._splitLayout.Dock = DockStyle.Fill;
+            this._splitLayout.ColumnCount = 2;
+            this._splitLayout.RowCount = 1;
+            this._splitLayout.Tag = "theme_transparent";
+            this._splitLayout.BackColor = Color.Transparent;
+            this._splitLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            this._splitLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            this._splitLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+            // ==================== 左卡片：标识页字体与 PDF 实时渲染 ====================
+            this._cardFontPreview.Dock = DockStyle.Fill;
+            this._cardFontPreview.Margin = new Padding(0, 0, 8, 0);
+            this._cardFontPreview.Padding = new Padding(16, 12, 16, 14);
+            this._cardFontPreview.CornerRadius = 10;
+
+            var lblLeftTitle = new AntdUI.Label
+            {
+                Text = "标识页字体与 PDF 渲染效果预览",
+                Font = new Font("微软雅黑", 10F, FontStyle.Bold),
+                Dock = DockStyle.Top,
+                Height = 28
+            };
+
+            var tlpFontSelect = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 40,
+                ColumnCount = 3,
+                RowCount = 1,
+                Tag = "theme_transparent",
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 4, 0, 4)
+            };
+            tlpFontSelect.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88F));
+            tlpFontSelect.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            tlpFontSelect.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96F));
+
+            this.lblFontFamily.Name = "lblFontFamily";
+            this.lblFontFamily.Text = "标识页字体:";
+            this.lblFontFamily.Font = new Font("微软雅黑", 8.75F);
+            this.lblFontFamily.Dock = DockStyle.Fill;
+            this.lblFontFamily.TextAlign = ContentAlignment.MiddleLeft;
+
+            this.cmbFontFamily.Name = "cmbFontFamily";
+            this.cmbFontFamily.MaxCount = 24;
+            this.cmbFontFamily.Radius = 6;
+            this.cmbFontFamily.Dock = DockStyle.Fill;
+            this.cmbFontFamily.Margin = new Padding(0, 0, 8, 0);
+            this.cmbFontFamily.SelectedIndexChanged += new AntdUI.IntEventHandler(this.CmbFontFamily_SelectedIndexChanged);
+
+            this.btnReloadFonts.Name = "btnReloadFonts";
+            this.btnReloadFonts.Text = "重新加载";
+            this.btnReloadFonts.Radius = 6;
+            this.btnReloadFonts.Dock = DockStyle.Fill;
+            this.btnReloadFonts.Click += new System.EventHandler(this.BtnReloadFonts_Click);
+
+            tlpFontSelect.Controls.Add(this.lblFontFamily, 0, 0);
+            tlpFontSelect.Controls.Add(this.cmbFontFamily, 1, 0);
+            tlpFontSelect.Controls.Add(this.btnReloadFonts, 2, 0);
+
+            this.lblPreviewHint.Name = "lblPreviewHint";
+            this.lblPreviewHint.Text = "输入测试文本，下方实时显示实际 PDF 渲染效果：";
+            this.lblPreviewHint.Font = new Font("微软雅黑", 8.25F);
+            this.lblPreviewHint.Tag = "custom_muted";
+            this.lblPreviewHint.ForeColor = Color.FromArgb(100, 116, 139);
+            this.lblPreviewHint.Dock = DockStyle.Top;
+            this.lblPreviewHint.Height = 26;
+
+            this.txtFontPreview.Name = "txtFontPreview";
+            this.txtFontPreview.Multiline = true;
+            this.txtFontPreview.PlaceholderText = "在此输入测试文本...";
+            this.txtFontPreview.Text = "字体预览: 中文测试 ABC 123";
+            this.txtFontPreview.Radius = 6;
+            this.txtFontPreview.Dock = DockStyle.Top;
+            this.txtFontPreview.Height = 80;
+            this.txtFontPreview.TextChanged += new System.EventHandler(this.TxtFontPreview_TextChanged);
+
+            var previewGap = new Panel { Dock = DockStyle.Top, Height = 10, Tag = "theme_transparent", BackColor = Color.Transparent };
+
+            this._pdfPreviewFrame.Dock = DockStyle.Fill;
+            this._pdfPreviewFrame.CornerRadius = 8;
+            this._pdfPreviewFrame.Padding = new Padding(8);
+
+            this.picPdfPreview.Name = "picPdfPreview";
+            this.picPdfPreview.BorderStyle = BorderStyle.None;
+            this.picPdfPreview.Dock = DockStyle.Fill;
+            this.picPdfPreview.SizeMode = PictureBoxSizeMode.Zoom;
+            this.picPdfPreview.BackColor = Color.White;
+
+            this._pdfPreviewFrame.Controls.Add(this.picPdfPreview);
+
+            this._cardFontPreview.Controls.Add(this._pdfPreviewFrame);
+            this._cardFontPreview.Controls.Add(previewGap);
+            this._cardFontPreview.Controls.Add(this.txtFontPreview);
+            this._cardFontPreview.Controls.Add(this.lblPreviewHint);
+            this._cardFontPreview.Controls.Add(tlpFontSelect);
+            this._cardFontPreview.Controls.Add(lblLeftTitle);
+
+            // ==================== 右卡片：标识文字项勾选与拖拽排序 ====================
             this.grpTextSettings.Name = "grpTextSettings";
-            this.grpTextSettings.Size = new System.Drawing.Size(310, 428);
-            this.grpTextSettings.TabIndex = 8;
-            // 
-            // pnlTextItems
-            // 
+            this.grpTextSettings.Dock = DockStyle.Fill;
+            this.grpTextSettings.Margin = new Padding(8, 0, 0, 0);
+            this.grpTextSettings.Padding = new Padding(16, 12, 16, 14);
+            this.grpTextSettings.CornerRadius = 10;
+
+            var lblRightTitle = new AntdUI.Label
+            {
+                Text = "标识文字项勾选与排序（按住 ☰ 拖动调顺序）",
+                Font = new Font("微软雅黑", 10F, FontStyle.Bold),
+                Dock = DockStyle.Top,
+                Height = 28
+            };
+
+            this.pnlTextItems.Name = "pnlTextItems";
             this.pnlTextItems.AllowDrop = true;
             this.pnlTextItems.AutoScroll = true;
-            this.pnlTextItems.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
-            this.pnlTextItems.FlowDirection = System.Windows.Forms.FlowDirection.TopDown;
-            this.pnlTextItems.Location = new System.Drawing.Point(20, 16);
-            this.pnlTextItems.Name = "pnlTextItems";
-            this.pnlTextItems.Size = new System.Drawing.Size(270, 304);
-            this.pnlTextItems.TabIndex = 0;
+            this.pnlTextItems.BorderStyle = BorderStyle.None;
+            this.pnlTextItems.FlowDirection = FlowDirection.TopDown;
             this.pnlTextItems.WrapContents = false;
-            // 
-            // txtComboPreview
-            // 
-            this.txtComboPreview.Location = new System.Drawing.Point(20, 323);
-            this.txtComboPreview.Multiline = true;
+            this.pnlTextItems.Dock = DockStyle.Fill;
+            this.pnlTextItems.Tag = "theme_transparent";
+            this.pnlTextItems.BackColor = Color.Transparent;
+            this.pnlTextItems.Padding = new Padding(0, 6, 0, 6);
+
+            var comboWrap = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 114,
+                Padding = new Padding(0, 8, 0, 0),
+                Tag = "theme_transparent",
+                BackColor = Color.Transparent
+            };
+
+            var lblComboTitle = new AntdUI.Label
+            {
+                Text = "组合输出实时预览:",
+                Font = new Font("微软雅黑", 8.5F, FontStyle.Bold),
+                Dock = DockStyle.Top,
+                Height = 22
+            };
+
             this.txtComboPreview.Name = "txtComboPreview";
+            this.txtComboPreview.Multiline = true;
             this.txtComboPreview.ReadOnly = true;
-            this.txtComboPreview.Size = new System.Drawing.Size(270, 100);
-            this.txtComboPreview.TabIndex = 3;
-            // 
-            // lblFontFamily
-            // 
-            this.lblFontFamily.Location = new System.Drawing.Point(20, 20);
-            this.lblFontFamily.Name = "lblFontFamily";
-            this.lblFontFamily.Size = new System.Drawing.Size(100, 32);
-            this.lblFontFamily.TabIndex = 0;
-            this.lblFontFamily.Text = "标识页字体:";
-            // 
-            // cmbFontFamily
-            // 
-            this.cmbFontFamily.Location = new System.Drawing.Point(130, 20);
-            this.cmbFontFamily.MaxCount = 24;
-            this.cmbFontFamily.Name = "cmbFontFamily";
-            this.cmbFontFamily.Size = new System.Drawing.Size(200, 32);
-            this.cmbFontFamily.TabIndex = 1;
-            this.cmbFontFamily.SelectedIndexChanged += new AntdUI.IntEventHandler(this.CmbFontFamily_SelectedIndexChanged);
-            // 
-            // btnReloadFonts
-            // 
-            this.btnReloadFonts.Location = new System.Drawing.Point(350, 20);
-            this.btnReloadFonts.Name = "btnReloadFonts";
-            this.btnReloadFonts.Size = new System.Drawing.Size(100, 32);
-            this.btnReloadFonts.TabIndex = 2;
-            this.btnReloadFonts.Text = "重新加载";
-            this.btnReloadFonts.Click += new System.EventHandler(this.BtnReloadFonts_Click);
-            // 
-            // txtFontPreview
-            // 
-            this.txtFontPreview.Location = new System.Drawing.Point(20, 85);
-            this.txtFontPreview.Multiline = true;
-            this.txtFontPreview.Name = "txtFontPreview";
-            this.txtFontPreview.PlaceholderText = "在此输入测试文本...";
-            this.txtFontPreview.Size = new System.Drawing.Size(354, 84);
-            this.txtFontPreview.TabIndex = 4;
-            this.txtFontPreview.Text = "字体预览: 中文测试 ABC 123";
-            this.txtFontPreview.TextChanged += new System.EventHandler(this.TxtFontPreview_TextChanged);
-            // 
-            // lblPreviewHint
-            // 
-            this.lblPreviewHint.Location = new System.Drawing.Point(20, 60);
-            this.lblPreviewHint.Name = "lblPreviewHint";
-            this.lblPreviewHint.Size = new System.Drawing.Size(600, 20);
-            this.lblPreviewHint.TabIndex = 3;
-            this.lblPreviewHint.Text = "字体预览（左侧输入测试文本，右侧显示实际PDF渲染效果）:";
-            // 
-            // picPdfPreview
-            // 
-            this.picPdfPreview.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
-            this.picPdfPreview.Location = new System.Drawing.Point(25, 177);
-            this.picPdfPreview.Name = "picPdfPreview";
-            this.picPdfPreview.Size = new System.Drawing.Size(342, 173);
-            this.picPdfPreview.SizeMode = System.Windows.Forms.PictureBoxSizeMode.Zoom;
-            this.picPdfPreview.TabIndex = 5;
-            this.picPdfPreview.TabStop = false;
-            // 
-            // SettingsFontTextControl
-            // 
-            this.Controls.Add(this.lblFontFamily);
-            this.Controls.Add(this.cmbFontFamily);
-            this.Controls.Add(this.btnReloadFonts);
-            this.Controls.Add(this.lblPreviewHint);
-            this.Controls.Add(this.txtFontPreview);
-            this.Controls.Add(this.picPdfPreview);
-            this.Controls.Add(this.grpTextSettings);
-            this.Name = "SettingsFontTextControl";
-            this.Size = new System.Drawing.Size(800, 600);
+            this.txtComboPreview.Radius = 6;
+            this.txtComboPreview.Dock = DockStyle.Fill;
+
+            comboWrap.Controls.Add(this.txtComboPreview);
+            comboWrap.Controls.Add(lblComboTitle);
+
+            this.grpTextSettings.Controls.Add(this.pnlTextItems);
+            this.grpTextSettings.Controls.Add(comboWrap);
+            this.grpTextSettings.Controls.Add(lblRightTitle);
+
+            this._splitLayout.Controls.Add(this._cardFontPreview, 0, 0);
+            this._splitLayout.Controls.Add(this.grpTextSettings, 1, 0);
+
+            this._canvas.Controls.Add(this._splitLayout);
+            this.Controls.Add(this._canvas);
+
             this.grpTextSettings.ResumeLayout(false);
             ((System.ComponentModel.ISupportInitialize)(this.picPdfPreview)).EndInit();
             this.ResumeLayout(false);
-
         }
     }
 }

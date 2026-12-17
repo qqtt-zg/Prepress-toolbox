@@ -13,6 +13,9 @@ namespace WindowsFormsApp3.Forms.Panels
         public override string DisplayName => "综合设置";
         public override string IconName => "SettingOutlined";
 
+        private AntdUI.Label _lblSaveStatus;
+        private Panel _bottomPanel;
+
         public SettingsPanel()
         {
             InitializeComponent();
@@ -37,47 +40,53 @@ namespace WindowsFormsApp3.Forms.Panels
         /// </summary>
         private void CreateSaveButtonPanel()
         {
-            // 创建底部面板 (颜色将由 ThemeHelper 自动设置)
-            var bottomPanel = new Panel
+            _bottomPanel = new Panel
             {
-                Height = 50,
+                Name = "_bottomPanel",
+                Height = 52,
                 Dock = DockStyle.Bottom,
-                Padding = new Padding(10),
-                Tag = "bottomPanel" // Mark for identification if needed
+                BackColor = Color.White,
+                Padding = new Padding(16, 8, 18, 8),
+                Tag = "bottomPanel"
             };
-            
-            // 创建保存按钮
+            _bottomPanel.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(226, 232, 240), 1))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, _bottomPanel.Width, 0);
+                }
+            };
+
+            _lblSaveStatus = new AntdUI.Label
+            {
+                Name = "_lblSaveStatus",
+                Dock = DockStyle.Fill,
+                Text = "● 修改任意设置后点击右侧「保存所有设置」即时生效",
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("微软雅黑", 8.75F),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Tag = "custom_muted"
+            };
+
             var btnSaveAll = new AntdUI.Button
             {
+                Name = "_btnSaveAllSettings",
                 Text = "保存所有设置",
                 Type = AntdUI.TTypeMini.Primary,
-                Size = new Size(140, 36),
-                Anchor = AnchorStyles.Right
+                Radius = 6,
+                Size = new Size(142, 34),
+                Dock = DockStyle.Right,
+                Font = new Font("微软雅黑", 9F, FontStyle.Bold)
             };
-            btnSaveAll.Location = new Point(bottomPanel.Width - btnSaveAll.Width - 20, 7);
             btnSaveAll.Click += (s, e) => SaveAllSettings();
-            
-            // 调整布局 - 让 tabsMain 不再填充整个区域
-            tabsMain.Dock = DockStyle.None;
-            tabsMain.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            
-            // 添加控件
-            bottomPanel.Controls.Add(btnSaveAll);
-            this.Controls.Add(bottomPanel);
-            
-            // 调整 tabsMain 尺寸
-            tabsMain.Location = new Point(0, 0);
-            tabsMain.Size = new Size(this.Width, this.Height - bottomPanel.Height);
-            
-            // 确保控件 Z 顺序正确
-            bottomPanel.BringToFront();
-            
-            // 处理尺寸变化
-            this.Resize += (s, e) => 
-            {
-                tabsMain.Size = new Size(this.Width, this.Height - bottomPanel.Height);
-                btnSaveAll.Location = new Point(bottomPanel.Width - btnSaveAll.Width - 20, 7);
-            };
+
+            _bottomPanel.Controls.Add(_lblSaveStatus);
+            _bottomPanel.Controls.Add(btnSaveAll);
+
+            tabsMain.Dock = DockStyle.Fill;
+            this.Controls.Add(_bottomPanel);
+            _bottomPanel.SendToBack();
+            tabsMain.BringToFront();
         }
         
         /// <summary>
@@ -164,11 +173,22 @@ namespace WindowsFormsApp3.Forms.Panels
                     mainForm.UpdateHotkeys();
                 }
                 
-                MessageBox.Show("所有设置已保存", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (_lblSaveStatus != null)
+                {
+                    _lblSaveStatus.Tag = "custom_style";
+                    _lblSaveStatus.ForeColor = Color.FromArgb(4, 120, 87);
+                    _lblSaveStatus.Text = $"✓ 已保存所有设置（{DateTime.Now:HH:mm:ss} 已同步生效）";
+                }
             }
             catch (System.Exception ex)
             {
                 LogHelper.Error("保存设置失败", ex);
+                if (_lblSaveStatus != null)
+                {
+                    _lblSaveStatus.Tag = "custom_style";
+                    _lblSaveStatus.ForeColor = Color.FromArgb(220, 38, 38);
+                    _lblSaveStatus.Text = $"⚠ 保存失败: {ex.Message}";
+                }
                 MessageBox.Show($"保存失败: {ex.Message}", "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
