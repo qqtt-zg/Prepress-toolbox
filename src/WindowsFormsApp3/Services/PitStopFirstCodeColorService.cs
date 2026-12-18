@@ -927,7 +927,9 @@ namespace WindowsFormsApp3.Services
                     return true;
 
                 float gap = next.Start - End;
-                if (gap > Math.Max(_spaceWidth * 10f, 18f))
+                // 与 PdfRegionTextExtractor 保持同一水平分栏阈值（3 倍空格宽），避免左右分栏稿件把左侧正文表格与右侧「更改内容：」粘成同一行导致整页误判为说明区；
+                // 成品正文区内若存在大字距拆分的首码，后续会由 StitchSameRowLines 在正文区内独立拼接。
+                if (gap > Math.Max(_spaceWidth, next._spaceWidth) * 3f)
                     return false;
 
                 if (gap > _spaceWidth * 0.45f && !Text.EndsWith(" ") && !next.Text.StartsWith(" "))

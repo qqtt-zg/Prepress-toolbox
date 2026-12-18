@@ -182,16 +182,22 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
-            return RunOnStaThread(() => SaveIfOpenInAcrobatOnSta(filePath), timeoutMs: 12000,
-                timedOutFallback: new AcrobatDocActionResult
+            return RunOnStaThreadWithDynamicTimeout(
+                controller => SaveIfOpenInAcrobatOnSta(filePath, controller),
+                initialTimeoutMs: 15000,
+                buildTimedOutFallback: controller => new AcrobatDocActionResult
                 {
                     Success = false,
                     DocumentWasOpen = true,
-                    Message = "连接 Acrobat 超时（可能正有弹窗未关闭），请关闭 Acrobat 弹窗或手动 Ctrl+S 保存后重试。"
+                    Message = controller.EnteredSavePhase
+                        ? $"Acrobat 保存大文档超时（已等待 {controller.CurrentTimeoutSeconds} 秒" +
+                          (controller.PageCount > 0 ? $"，约 {controller.PageCount} 页" : "") +
+                          "），请等待 Acrobat 右下角保存进度结束后再重试。"
+                        : "连接 Acrobat 超时（可能正有弹窗未关闭），请关闭 Acrobat 弹窗或手动 Ctrl+S 保存后重试。"
                 });
         }
 
-        private static AcrobatDocActionResult SaveIfOpenInAcrobatOnSta(string filePath)
+        private static AcrobatDocActionResult SaveIfOpenInAcrobatOnSta(string filePath, StaTimeoutController timeoutController)
         {
             if (!IsAcrobatProcessRunning())
             {
@@ -254,6 +260,10 @@ namespace WindowsFormsApp3.Services
                 dynamic pdDoc = pdDocObj;
                 if (!TryReadNeedsSave(pdDocObj, out bool needsSave) || needsSave)
                 {
+                    int pageCount = TryReadPageCount(pdDocObj);
+                    int saveTimeoutMs = ComputeSaveTimeoutMs(pageCount);
+                    timeoutController?.EnterSavePhase(pageCount, saveTimeoutMs);
+
                     var beforeStamp = TryReadFileStamp(filePath);
                     bool saved = false;
                     try
@@ -281,7 +291,8 @@ namespace WindowsFormsApp3.Services
                             bool menuOk = (bool)app.MenuItemExecute("Save");
                             if (menuOk)
                             {
-                                saved = WaitForAcrobatSaveFlush(pdDocObj, filePath, beforeStamp, TimeSpan.FromSeconds(6));
+                                int flushWaitSec = Math.Max(15, Math.Min(120, saveTimeoutMs / 2000));
+                                saved = WaitForAcrobatSaveFlush(pdDocObj, filePath, beforeStamp, TimeSpan.FromSeconds(flushWaitSec));
                             }
                         }
                         catch (Exception ex)
@@ -291,7 +302,7 @@ namespace WindowsFormsApp3.Services
                     }
                     else
                     {
-                        WaitForFileReadable(filePath, TimeSpan.FromSeconds(2));
+                        WaitForFileReadable(filePath, TimeSpan.FromSeconds(5));
                     }
 
                     return new AcrobatDocActionResult
@@ -339,16 +350,22 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(destinationCopyPath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径或导出目标路径。" };
 
-            return RunOnStaThread(() => SaveCopyIfOpenInAcrobatOnSta(filePath, destinationCopyPath), timeoutMs: 12000,
-                timedOutFallback: new AcrobatDocActionResult
+            return RunOnStaThreadWithDynamicTimeout(
+                controller => SaveCopyIfOpenInAcrobatOnSta(filePath, destinationCopyPath, controller),
+                initialTimeoutMs: 15000,
+                buildTimedOutFallback: controller => new AcrobatDocActionResult
                 {
                     Success = false,
                     DocumentWasOpen = true,
-                    Message = "连接 Acrobat 导出副本超时（可能正有弹窗未关闭），请关闭 Acrobat 弹窗或手动保存后重试。"
+                    Message = controller.EnteredSavePhase
+                        ? $"Acrobat 导出大文档副本超时（已等待 {controller.CurrentTimeoutSeconds} 秒" +
+                          (controller.PageCount > 0 ? $"，约 {controller.PageCount} 页" : "") +
+                          "），请等待 Acrobat 写入结束后再重试。"
+                        : "连接 Acrobat 导出副本超时（可能正有弹窗未关闭），请关闭 Acrobat 弹窗或手动保存后重试。"
                 });
         }
 
-        private static AcrobatDocActionResult SaveCopyIfOpenInAcrobatOnSta(string filePath, string destinationCopyPath)
+        private static AcrobatDocActionResult SaveCopyIfOpenInAcrobatOnSta(string filePath, string destinationCopyPath, StaTimeoutController timeoutController)
         {
             if (!IsAcrobatProcessRunning())
             {
@@ -413,10 +430,14 @@ namespace WindowsFormsApp3.Services
                     Directory.CreateDirectory(destDir);
 
                 dynamic pdDoc = pdDocObj;
+                int pageCount = TryReadPageCount(pdDocObj);
+                int saveTimeoutMs = ComputeSaveTimeoutMs(pageCount);
+                timeoutController?.EnterSavePhase(pageCount, saveTimeoutMs);
+
                 bool saved = (bool)pdDoc.Save(PdSaveFullCopy, destinationCopyPath);
                 if (saved && File.Exists(destinationCopyPath))
                 {
-                    WaitForFileReadable(destinationCopyPath, TimeSpan.FromSeconds(2));
+                    WaitForFileReadable(destinationCopyPath, TimeSpan.FromSeconds(5));
                     return new AcrobatDocActionResult
                     {
                         Success = true,
@@ -472,12 +493,12 @@ namespace WindowsFormsApp3.Services
             if (string.IsNullOrWhiteSpace(filePath))
                 return new AcrobatDocActionResult { Success = false, Message = "未指定 PDF 路径。" };
 
-            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath, discardUnsavedChanges), timeoutMs: 10000,
+            var closeStep = await Task.Run(() => RunOnStaThread(() => CloseInAcrobatOnSta(filePath, discardUnsavedChanges), timeoutMs: 30000,
                     timedOutFallback: new AcrobatDocActionResult
                     {
                         Success = false,
                         DocumentWasOpen = true,
-                        Message = "关闭 Acrobat 标签页超时（可能正有弹窗未关闭），请手动关闭后重试。"
+                        Message = "关闭 Acrobat 标签页超时（可能大文件正在释放内存或正有弹窗未关闭），请手动关闭后重试。"
                     }), cancellationToken)
                 .ConfigureAwait(false);
             if (!closeStep.Success)
@@ -493,12 +514,12 @@ namespace WindowsFormsApp3.Services
                 };
             }
 
-            // 等待 Acrobat 彻底释放文件锁（最多等待 5 秒，降低大文件关闭瞬间句柄未松手导致移动失败的概率）
-            bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(5), cancellationToken)
+            // 等待 Acrobat 彻底释放文件锁（大文件关闭释放句柄较慢，最多等待 15 秒）
+            bool unlocked = await WaitForFileUnlockedAsync(filePath, TimeSpan.FromSeconds(15), cancellationToken)
                 .ConfigureAwait(false);
             if (!unlocked)
             {
-                LogHelper.Warn($"关闭 Acrobat 标签页后文件在 5 秒内仍被占用：{filePath}");
+                LogHelper.Warn($"关闭 Acrobat 标签页后文件在 15 秒内仍被占用：{filePath}");
                 return new AcrobatDocActionResult
                 {
                     Success = false,
@@ -846,11 +867,87 @@ namespace WindowsFormsApp3.Services
             }
         }
 
-        /// <summary>确保 Acrobat OLE COM 调用在 STA 线程上执行，并带超时保护，避免 Acrobat 弹窗或卡顿时永久挂死。</summary>
-        private static T RunOnStaThread<T>(Func<T> action, int timeoutMs = 10000, T timedOutFallback = default)
+        /// <summary>
+        /// 按文档页数动态计算 Acrobat 保存/导出超时时间：小文档保底 60 秒，千页级大文档自动按页数加宽至最长 5 分钟（300 秒），
+        /// 避免 3000+ 页大 PDF 正在正常写盘时被 12 秒短超时误判失败。
+        /// </summary>
+        internal static int ComputeSaveTimeoutMs(int pageCount)
         {
+            if (pageCount <= 0)
+                return 90000;
+            long ms = 60000L + pageCount * 35L;
+            if (ms < 60000L)
+                return 60000;
+            if (ms > 300000L)
+                return 300000;
+            return (int)ms;
+        }
+
+        internal sealed class StaTimeoutController
+        {
+            private readonly object _gate = new object();
+            private DateTime _deadlineUtc;
+            private int _timeoutMs;
+            private bool _enteredSavePhase;
+            private int _pageCount;
+
+            public StaTimeoutController(int initialTimeoutMs)
+            {
+                _timeoutMs = Math.Max(100, initialTimeoutMs);
+                _deadlineUtc = DateTime.UtcNow.AddMilliseconds(_timeoutMs);
+            }
+
+            public DateTime DeadlineUtc
+            {
+                get { lock (_gate) return _deadlineUtc; }
+            }
+
+            public bool EnteredSavePhase
+            {
+                get { lock (_gate) return _enteredSavePhase; }
+            }
+
+            public int PageCount
+            {
+                get { lock (_gate) return _pageCount; }
+            }
+
+            public int CurrentTimeoutSeconds
+            {
+                get { lock (_gate) return Math.Max(1, (int)Math.Round(_timeoutMs / 1000.0)); }
+            }
+
+            public void EnterSavePhase(int pageCount, int saveTimeoutMs)
+            {
+                lock (_gate)
+                {
+                    _enteredSavePhase = true;
+                    _pageCount = Math.Max(0, pageCount);
+                    _timeoutMs = Math.Max(100, saveTimeoutMs);
+                    DateTime nextDeadline = DateTime.UtcNow.AddMilliseconds(_timeoutMs);
+                    if (nextDeadline > _deadlineUtc)
+                        _deadlineUtc = nextDeadline;
+                }
+            }
+        }
+
+        /// <summary>确保 Acrobat OLE COM 调用在 STA 线程上执行，并带超时保护，避免 Acrobat 弹窗或卡顿时永久挂死。</summary>
+        private static T RunOnStaThread<T>(Func<T> action, int timeoutMs = 10000, T timedOutFallback = default) =>
+            RunOnStaThreadWithDynamicTimeout(_ => action(), timeoutMs, _ => timedOutFallback);
+
+        /// <summary>
+        /// 两阶段动态超时 STA 执行器：
+        /// 1. 连接/定位标签页阶段维持较短超时（如 15 秒），若 Acrobat 真有模态弹窗卡死可快速报错；
+        /// 2. 一旦定位成功并进入大文件保存阶段，由 STA 线程调用 <see cref="StaTimeoutController.EnterSavePhase"/> 动态延长至分钟级超时。
+        /// </summary>
+        internal static T RunOnStaThreadWithDynamicTimeout<T>(
+            Func<StaTimeoutController, T> action,
+            int initialTimeoutMs,
+            Func<StaTimeoutController, T> buildTimedOutFallback)
+        {
+            var controller = new StaTimeoutController(initialTimeoutMs);
             if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
-                return action();
+                return action(controller);
 
             T result = default;
             Exception captured = null;
@@ -858,7 +955,7 @@ namespace WindowsFormsApp3.Services
             {
                 try
                 {
-                    result = action();
+                    result = action(controller);
                 }
                 catch (Exception ex)
                 {
@@ -871,15 +968,40 @@ namespace WindowsFormsApp3.Services
             };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
-            if (!thread.Join(timeoutMs))
+
+            while (true)
             {
-                LogHelper.Warn($"Acrobat COM STA 调用超时（>{timeoutMs}ms），已跳过本次等待避免阻塞。");
-                return timedOutFallback;
+                TimeSpan remaining = controller.DeadlineUtc - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    LogHelper.Warn($"Acrobat COM STA 调用超时（阶段={(controller.EnteredSavePhase ? "保存" : "连接")}，等待>{controller.CurrentTimeoutSeconds}s，页数={controller.PageCount}），已跳过本次等待避免阻塞。");
+                    return buildTimedOutFallback(controller);
+                }
+
+                int sliceMs = (int)Math.Min(250, Math.Max(15, remaining.TotalMilliseconds));
+                if (thread.Join(sliceMs))
+                    break;
             }
 
             if (captured != null)
                 throw new InvalidOperationException(captured.Message, captured);
             return result;
+        }
+
+        private static int TryReadPageCount(object pdDocObj)
+        {
+            if (pdDocObj == null)
+                return 0;
+            try
+            {
+                dynamic pdDoc = pdDocObj;
+                int pages = (int)pdDoc.GetNumPages();
+                return pages > 0 ? pages : 0;
+            }
+            catch
+            {
+                return 0;
+            }
         }
 
         private static bool TryReadNeedsSave(object pdDocObj, out bool needsSave)

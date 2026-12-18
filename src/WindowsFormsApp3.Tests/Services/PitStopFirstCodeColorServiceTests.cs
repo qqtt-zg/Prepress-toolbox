@@ -1225,6 +1225,62 @@ namespace WindowsFormsApp3.Tests.Services
             canvas.EndText();
         }
 
+        [Fact]
+        public void RecolorFirstCode_LeftRightSplitSameBaselineAsAnchor_DoesNotMergeAcrossGutter()
+        {
+            string fontPath = FindAvailableTrueTypeFont();
+            if (fontPath == null)
+                return;
+
+            string pdfPath = Path.Combine(_tempDir, "lr_same_baseline_anchor.pdf");
+            string outPath = Path.Combine(_tempDir, "lr_same_baseline_anchor_out.pdf");
+
+            using (var writer = new PdfWriter(pdfPath))
+            using (var pdf = new PdfDocument(writer))
+            {
+                var page = pdf.AddNewPage(new PageSize(595, 564));
+                var latinFont = PdfFontFactory.CreateFont(StandardFonts.HELVETICA);
+                var cjkFont = PdfFontFactory.CreateFont(fontPath, PdfEncodings.IDENTITY_H, PdfFontFactory.EmbeddingStrategy.FORCE_EMBEDDED);
+                var canvas = new PdfCanvas(page);
+                canvas.SetFillColor(ColorConstants.BLACK);
+
+                // 左侧表格内容与右侧「更改内容：」处于同一水平基线（约 24pt 跨栏间距），不能拼成一条横行
+                canvas.BeginText();
+                canvas.SetFontAndSize(latinFont, 7);
+                canvas.SetTextMatrix(140, 440);
+                canvas.ShowText("XPO Logistics,");
+                canvas.SetTextMatrix(60, 380);
+                canvas.ShowText("ABX050.BRU");
+                canvas.SetTextMatrix(150, 380);
+                canvas.ShowText("0863136001001 46");
+                canvas.SetTextMatrix(150, 310);
+                canvas.ShowText("26.12.2026");
+                canvas.SetTextMatrix(232, 260);
+                canvas.ShowText("1-100");
+                canvas.EndText();
+
+                canvas.BeginText();
+                canvas.SetFontAndSize(cjkFont, 16);
+                canvas.SetTextMatrix(290, 380);
+                canvas.ShowText("更改内容：");
+                canvas.SetTextMatrix(290, 310);
+                canvas.ShowText("Carton No.：1-100到100-100");
+                canvas.EndText();
+            }
+
+            var anchors = new[] { "更改内容", "修改内容", "铭牌尺寸", "贴纸尺寸", "条码尺寸", "流水号编辑", "流水号由", "编辑内容" };
+            var res = PitStopFirstCodeColorService.RecolorFirstCode(
+                pdfPath, 1, "1-100", "", RectangleF.Empty, RectangleF.Empty, anchors,
+                outputPath: outPath);
+
+            Assert.Equal(PitStopFirstCodeColorStatus.Success, res.Status);
+            Assert.Equal(1, res.MatchedCount);
+
+            var runs = InspectTextColors(outPath, 1);
+            Assert.Contains(runs, r => r.LeftX < 260 && r.Text.Contains("1-100") && r.IsTargetM88);
+            Assert.All(runs.Where(r => r.LeftX >= 280), r => Assert.False(r.IsTargetM88));
+        }
+
         private void CreateLabelWithNotePdf(string path, string productLine, string noteLine)
         {
             string fontPath = FindAvailableTrueTypeFont();

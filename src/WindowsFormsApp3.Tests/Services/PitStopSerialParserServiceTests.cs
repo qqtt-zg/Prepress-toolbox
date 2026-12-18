@@ -865,5 +865,42 @@ namespace WindowsFormsApp3.Tests.Services
             Assert.Equal(new[] { "2CI" }, lotNo.BodyValues);
             Assert.Equal(new[] { "2CI" }, lotNo.InstructionValues);
         }
+
+        [Fact]
+        public void AnalyzePo_StopsAtWrappedBestBeforeHeaderBesideProductionDate()
+        {
+            var anchors = new[] { "更改内容", "修改内容", "铭牌尺寸" };
+            var lines = new[]
+            {
+                new PitStopPdfTextLine("XPO Logistics,", new RectangleF(0.24f, 0.22f, 0.10f, 0.015f)),
+                new PitStopPdfTextLine("Sales Unit GTIN (EAN)", new RectangleF(0.09f, 0.45f, 0.10f, 0.01f)),
+                new PitStopPdfTextLine("Cust. Order No.", new RectangleF(0.21f, 0.45f, 0.07f, 0.01f)),
+                new PitStopPdfTextLine("Production Date", new RectangleF(0.30f, 0.45f, 0.07f, 0.01f)),
+                new PitStopPdfTextLine("Best Before", new RectangleF(0.38f, 0.45f, 0.05f, 0.01f)),
+                new PitStopPdfTextLine("Date", new RectangleF(0.38f, 0.46f, 0.02f, 0.01f)),
+                new PitStopPdfTextLine("4337255297128 73843958", new RectangleF(0.09f, 0.48f, 0.19f, 0.015f)),
+                new PitStopPdfTextLine("26.12.2026", new RectangleF(0.30f, 0.48f, 0.06f, 0.015f)),
+                new PitStopPdfTextLine("N/A", new RectangleF(0.40f, 0.48f, 0.02f, 0.015f)),
+                new PitStopPdfTextLine("Lot No.", new RectangleF(0.40f, 0.58f, 0.04f, 0.01f)),
+                new PitStopPdfTextLine("2BXII", new RectangleF(0.40f, 0.60f, 0.04f, 0.015f)),
+                new PitStopPdfTextLine("更改内容：", new RectangleF(0.49f, 0.32f, 0.15f, 0.04f)),
+                new PitStopPdfTextLine("Cust. Order No:73843958", new RectangleF(0.49f, 0.37f, 0.37f, 0.04f)),
+                new PitStopPdfTextLine("Production Date：26.12.2026", new RectangleF(0.49f, 0.41f, 0.42f, 0.04f)),
+                new PitStopPdfTextLine("Lot No.：2BXII", new RectangleF(0.49f, 0.49f, 0.21f, 0.04f))
+            };
+
+            var result = PitStopSerialParserService.AnalyzePo(lines, RectangleF.Empty, RectangleF.Empty, anchors);
+            Assert.True(result.IsAutoSplit);
+            Assert.Equal(PitStopPoStatus.Consistent, result.Status);
+            Assert.Equal(new[] { "73843958" }, result.BodyValues);
+
+            var prodDate = Assert.Single(result.AdditionalChecks, c => c.FieldName == "生产日期");
+            Assert.Equal(PitStopPoStatus.Consistent, prodDate.Status);
+            Assert.Equal(new[] { "26.12.2026" }, prodDate.BodyValues);
+            Assert.Equal(new[] { "26.12.2026" }, prodDate.InstructionValues);
+
+            var lotNo = Assert.Single(result.AdditionalChecks, c => c.FieldName == "批号");
+            Assert.Equal(PitStopPoStatus.Consistent, lotNo.Status);
+        }
     }
 }

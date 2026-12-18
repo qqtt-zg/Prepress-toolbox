@@ -1394,12 +1394,15 @@ namespace WindowsFormsApp3.Presenters
             try
             {
                 string verifyTargetPath = currentPath;
+                long expectedPagesHint = TargetPageCount ?? 0;
                 if (copyMode)
                 {
                     // 1A. 复制模式：直接通过 PDSaveFull|PDSaveCopy 将 Acrobat 编辑结果无损导出到本机 SSD 暂存文件，
                     //     原路径（如局域网共享目录）完全不改动，同时避免多次跨局域网读写造成十几秒延迟。
                     copyStagingPath = CreateLocalStagingPdfPath();
-                    _view.ShowStatus("正在从 Acrobat 导出编辑副本…");
+                    _view.ShowStatus(expectedPagesHint >= 500
+                        ? $"正在从 Acrobat 导出大文档副本（约 {expectedPagesHint} 页，请稍候）…"
+                        : "正在从 Acrobat 导出编辑副本…");
                     var exportResult = await Task.Run(() => _saveCopyInAcrobat(currentPath, copyStagingPath), token);
                     token.ThrowIfCancellationRequested();
                     if (!exportResult.Success)
@@ -1421,7 +1424,9 @@ namespace WindowsFormsApp3.Presenters
                 else
                 {
                     // 1B. 移动模式：通过 Acrobat COM 保存当前已读文档
-                    _view.ShowStatus("正在保存 Acrobat 文档…");
+                    _view.ShowStatus(expectedPagesHint >= 500
+                        ? $"正在保存 Acrobat 大文档（约 {expectedPagesHint} 页，请耐心等待）…"
+                        : "正在保存 Acrobat 文档…");
                     var saveResult = await Task.Run(() => _saveInAcrobat(currentPath), token);
                     token.ThrowIfCancellationRequested();
                     if (!saveResult.Success)
@@ -3297,6 +3302,11 @@ namespace WindowsFormsApp3.Presenters
                     LogHelper.Error("PitStop 局部 PO 补识别失败。", error);
                     _view.ShowStatus("单侧 PO 仍缺失，请核对原稿。");
                 }
+            }
+            // 若手动框选了明确的正文/说明两区且此前尚未自动标色，立即按框选区域补标专色 PitStop
+            if (!_disposed && Options.AutoTagFirstCodeColor && !_firstCodeTagged && CanRecolorCurrentFirstCode())
+            {
+                await RecolorFirstCodeAsync(isAuto: true, reopenInAcrobatIfWasOpen: true, token);
             }
         }
 

@@ -66,6 +66,44 @@ namespace WindowsFormsApp3.Tests.Services
         }
 
         [Fact]
+        public void ComputeSaveTimeoutMs_ScalesForLargeDocumentsAndClamps()
+        {
+            Assert.Equal(90000, PitStopAcrobatMonitorTransferService.ComputeSaveTimeoutMs(0));
+            Assert.True(PitStopAcrobatMonitorTransferService.ComputeSaveTimeoutMs(100) >= 60000);
+            Assert.Equal(165000, PitStopAcrobatMonitorTransferService.ComputeSaveTimeoutMs(3000));
+            Assert.Equal(300000, PitStopAcrobatMonitorTransferService.ComputeSaveTimeoutMs(10000));
+        }
+
+        [Fact]
+        public async Task RunOnStaThreadWithDynamicTimeout_ExtendsDeadlineAfterEnteringSavePhase()
+        {
+            // 1. 仍在连接阶段卡住时，按初始短超时快速返回（不误延长）
+            string fastTimeout = await Task.Run(() =>
+                PitStopAcrobatMonitorTransferService.RunOnStaThreadWithDynamicTimeout(
+                    _ =>
+                    {
+                        Thread.Sleep(600);
+                        return "DONE";
+                    },
+                    initialTimeoutMs: 120,
+                    buildTimedOutFallback: c => c.EnteredSavePhase ? "SAVE_TIMEOUT" : "CONNECT_TIMEOUT"));
+            Assert.Equal("CONNECT_TIMEOUT", fastTimeout);
+
+            // 2. 定位成功进入保存阶段后，动态延长的超时足以等待大文件写盘完成
+            string extendedOk = await Task.Run(() =>
+                PitStopAcrobatMonitorTransferService.RunOnStaThreadWithDynamicTimeout(
+                    controller =>
+                    {
+                        controller.EnterSavePhase(3000, 1200);
+                        Thread.Sleep(350);
+                        return "SAVED_3000P";
+                    },
+                    initialTimeoutMs: 120,
+                    buildTimedOutFallback: c => c.EnteredSavePhase ? "SAVE_TIMEOUT" : "CONNECT_TIMEOUT"));
+            Assert.Equal("SAVED_3000P", extendedOk);
+        }
+
+        [Fact]
         public void TransferToMonitorDirectory_HandlesCopyMoveAndDuplicateNames()
         {
             string fileA = Path.Combine(_sourceDir, "稿件A.pdf");

@@ -20,7 +20,7 @@ namespace WindowsFormsApp3.Services
         private const string LotLabel =
             @"(?<![A-Z0-9_])(?:LOT[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|:)|BATCH[ \t]*(?:NO\.?(?![A-Z_])[ \t]*[:.]?|#[:]?|:)|(?:生产)?批号[ \t]*:?)";
         private const string KnownTableHeaderStop =
-            @"(?<![A-Z0-9_])(?:P\.?[ \t]*O\.?[ \t]*(?:NO\.?|#|号)?|CUST(?:OMER)?\.?[ \t]+ORDER[ \t]*(?:NO\.?|#)?|客户订单号|PROD(?:UCTION)?\.?[ \t]+DATE|MFG\.?[ \t]+DATE|生产日期|制造日期|BEST[ \t]+BEFORE[ \t]+DATE|LOT[ \t]*(?:NO\.?|#)?|BATCH[ \t]*(?:NO\.?|#)?|(?:生产)?批号)(?![A-Z0-9_])";
+            @"(?<![A-Z0-9_])(?:P\.?[ \t]*O\.?[ \t]*(?:NO\.?|#|号)?|CUST(?:OMER)?\.?[ \t]+ORDER[ \t]*(?:NO\.?|#)?|客户订单号|PROD(?:UCTION)?\.?[ \t]+DATE|MFG\.?[ \t]+DATE|生产日期|制造日期|BEST[ \t]+BEFORE(?:[ \t]+DATE)?|LOT[ \t]*(?:NO\.?|#)?|BATCH[ \t]*(?:NO\.?|#)?|(?:生产)?批号)(?![A-Z0-9_])";
         private const string OtherField = @"(?:MODEL[ \t]+(?:NO\.?|NUMBER)|型号|尺寸|日期|数量|[A-Z][A-Z \t\.]{0,30})[ \t]*:";
         private const string InlineSerialPrefix = @"(?:SERIAL(?:[ \t]+(?:NO\.?|NUMBER))?|(?<!\.)S[/.]N\.?|(?<![A-Z0-9_])SN\.?(?=[ \t]*:))[ \t]*:?[ \t]*";
         // 箱号/件号说明标签（常见于外箱/装箱贴，正文里常与号码分作表格上下两行，因此不默认作为同行前缀拼进流水号）
@@ -1991,38 +1991,52 @@ namespace WindowsFormsApp3.Services
                 return false;
 
             candidatesBelow.Sort((a, b) => a.Bounds.Top.CompareTo(b.Bounds.Top));
-            float firstRowTop = candidatesBelow[0].Bounds.Top;
             float rowBandTolerance = Math.Max(0.014f, hb.Height * 0.85f);
-            var rowLines = candidatesBelow
-                .Where(c => Math.Abs(c.Bounds.Top - firstRowTop) <= rowBandTolerance)
-                .OrderBy(c => c.Bounds.Left)
-                .ToList();
 
-            var alignedTokens = new List<(float Left, string Text)>();
-            foreach (var rowLine in rowLines)
+            // 按纵坐标逐行带向下扫描：若邻列表头折行产生高于本列数据行的文字（如旁列 "Best Before" 折出的 "Date"），
+            // 该行带在本列内没有对齐词，继续检查下一行带（如真正位于本列正下方的 "26.12.2026"），
+            // 一旦在本列内命中对齐词或遇到新表头即停止，防止跨行误拾。
+            int cursor = 0;
+            while (cursor < candidatesBelow.Count)
             {
-                foreach (var token in TokenizeLineHorizontally(rowLine))
+                float bandTop = candidatesBelow[cursor].Bounds.Top;
+                var rowLines = new List<PitStopPdfTextLine>();
+                while (cursor < candidatesBelow.Count &&
+                       candidatesBelow[cursor].Bounds.Top - bandTop <= rowBandTolerance)
                 {
-                    float tCenter = (token.Left + token.Right) * 0.5f;
-                    float overlap = Math.Min(hRight, token.Right) - Math.Max(hLeft, token.Left);
-                    float minW = Math.Max(0.002f, Math.Min(hWidth, token.Right - token.Left));
-                    bool insideColumn = tCenter >= colLeftLimit && tCenter <= colRightLimit;
-                    bool strongOverlap = overlap > 0f && overlap / minW >= 0.40f;
-                    if (!insideColumn && !strongOverlap)
-                        continue;
-                    string normToken = NormalizeWidth(token.Text);
-                    if (KnownTableHeaderStopRegex.IsMatch(normToken) || PoValueStop.IsMatch(normToken))
-                        return false;
-                    alignedTokens.Add((token.Left, token.Text));
+                    rowLines.Add(candidatesBelow[cursor]);
+                    cursor++;
+                }
+                rowLines.Sort((a, b) => a.Bounds.Left.CompareTo(b.Bounds.Left));
+
+                var alignedTokens = new List<(float Left, string Text)>();
+                foreach (var rowLine in rowLines)
+                {
+                    foreach (var token in TokenizeLineHorizontally(rowLine))
+                    {
+                        float tCenter = (token.Left + token.Right) * 0.5f;
+                        float overlap = Math.Min(hRight, token.Right) - Math.Max(hLeft, token.Left);
+                        float minW = Math.Max(0.002f, Math.Min(hWidth, token.Right - token.Left));
+                        bool insideColumn = tCenter >= colLeftLimit && tCenter <= colRightLimit;
+                        bool strongOverlap = overlap > 0f && overlap / minW >= 0.40f;
+                        if (!insideColumn && !strongOverlap)
+                            continue;
+                        string normToken = NormalizeWidth(token.Text);
+                        if (KnownTableHeaderStopRegex.IsMatch(normToken) || PoValueStop.IsMatch(normToken))
+                            return false;
+                        alignedTokens.Add((token.Left, token.Text));
+                    }
+                }
+
+                if (alignedTokens.Count > 0)
+                {
+                    alignedTokens.Sort((a, b) => a.Left.CompareTo(b.Left));
+                    cellValue = string.Join(" ", alignedTokens.Select(t => t.Text)).Trim();
+                    return cellValue.Length > 0;
                 }
             }
 
-            if (alignedTokens.Count == 0)
-                return false;
-
-            alignedTokens.Sort((a, b) => a.Left.CompareTo(b.Left));
-            cellValue = string.Join(" ", alignedTokens.Select(t => t.Text)).Trim();
-            return cellValue.Length > 0;
+            return false;
         }
 
         private static void ResolveHeaderColumnBounds(
